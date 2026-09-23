@@ -1,0 +1,79 @@
+name: Claude Review Retry
+
+# 사용량 한도로 보류된 Claude Code Review 실행을 한도 해제 이후 재실행한다.
+# 주의: schedule 트리거는 기본 브랜치에 병합된 워크플로우 파일에서만 동작한다.
+on:
+  schedule:
+    - cron: "*/30 * * * *" # 30분 간격으로 보류 건을 점검
+  workflow_dispatch:
+
+permissions:
+  actions: write        # 아티팩트 삭제, 워크플로우 재실행
+  contents: read
+  pull-requests: read   # PR 상태 및 head SHA 조회
+
+concurrency:
+  group: claude-review-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    env:
+      # GITHUB_TOKEN으로 재실행이 거부(403)되면 actions 쓰기 권한이 있는 PAT로 교체한다.
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SAFETY_MARGIN_SECONDS: "120" # 해제 시각 직후의 경계 오차 방지
+    steps:
+      - name: Re-run deferred reviews
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+
+          gh api --paginate \
+            "repos/$GH_REPO/actions/artifacts?name=claude-usage-limit&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | [.id, .workflow_run.id] | @tsv' \
+          | while IFS=$'\t' read -r artifact_id run_id; do
+              echo "::group::artifact=$artifact_id run=$run_id"
+              dir="$RUNNER_TEMP/marker-$artifact_id"
+
+              if ! gh run download "$run_id" -n claude-usage-limit -D "$dir"; then
+                echo "마커를 내려받지 못했다. 건너뛴다."
+                echo "::endgroup::"; continue
+              fi
+
+              marker="$dir/claude-usage-limit.json"
+              pr=$(jq -r '.pr' "$marker")
+              marker_sha=$(jq -r '.head_sha' "$marker")
+              resets_at=$(jq -r '.resets_at' "$marker")
+
+              # 1) 한도 해제 전이면 대기
+              if [ "$now" -lt $(( resets_at + SAFETY_MARGIN_SECONDS )) ]; then
+                echo "PR #$pr: 해제 시각 전이다 ($(date -u -d "@$resets_at" '+%F %T UTC'))."
+                echo "::endgroup::"; continue
+              fi
+
+              # 2) PR이 닫혔거나 이후 새 커밋이 푸시되었으면 재실행하지 않는다.
+              #    (새 커밋은 synchronize 이벤트로 별도 실행이 이미 생성된다.)
+              read -r state head_sha < <(gh pr view "$pr" --json state,headRefOid \
+                                           --jq '[.state, .headRefOid] | @tsv')
+              if [ "$state" != "OPEN" ] || [ "$head_sha" != "$marker_sha" ]; then
+                echo "PR #$pr: 닫혔거나 head가 변경되었다. 마커만 삭제한다."
+                gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$artifact_id"
+                echo "::endgroup::"; continue
+              fi
+
+              # 3) 대상 실행이 진행 중이면 다음 주기에 처리한다.
+              run_status=$(gh run view "$run_id" --json status --jq '.status')
+              if [ "$run_status" != "completed" ]; then
+                echo "run $run_id 가 아직 진행 중이다 ($run_status)."
+                echo "::endgroup::"; continue
+              fi
+
+              # 4) 마커를 먼저 삭제한 뒤 재실행한다.
+              #    재실행 시 이전 시도의 아티팩트가 그대로 보이므로 삭제하지 않으면 중복 재실행된다.
+              gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$artifact_id"
+              gh run rerun "$run_id"
+              echo "PR #$pr: run $run_id 재실행을 요청했다."
+              echo "::endgroup::"
+            done
