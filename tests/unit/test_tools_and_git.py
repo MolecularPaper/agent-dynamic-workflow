@@ -9,7 +9,7 @@ from adw.gitops import naming
 from adw.gitops.pr import parse_github_remote
 from adw.gitops.service import GitService
 from adw.tools.base import ToolAudit, ToolDenied
-from adw.tools.fs import Sandbox
+from adw.tools.fs import Sandbox, fs_tools
 from adw.tools.permissions import toolbox_for
 from tests.conftest import sh
 
@@ -29,6 +29,32 @@ def test_sandbox_blocks_escapes(tmp_path: Path):
     (tmp_path / "link").symlink_to("/etc")
     with pytest.raises(ToolDenied):
         box.resolve("link/passwd")
+
+
+async def test_file_tools_do_not_follow_symlinks_out_of_the_worktree(tmp_path: Path):
+    root, outside = tmp_path / "wt", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.env").write_text("TOKEN=hunter2\n")
+    (root / "linkdir").symlink_to(outside)  # a checked-out repository may contain symlinks
+    (root / "linkfile").symlink_to(outside / "secret.env")
+    (root / "a.py").write_text("x = 1\nx = 2\n")
+    tools = {t.name: t.func for t in fs_tools(root, writable=True)}
+
+    assert await tools["list_files"]() == "a.py"
+    assert await tools["grep"](pattern="TOKEN") == "(no matches)"
+    for path in ("linkdir/secret.env", "linkfile"):
+        with pytest.raises(ToolDenied):
+            await tools["read_file"](path=path)
+        with pytest.raises(ToolDenied):
+            await tools["write_file"](path=path, content="overwritten")
+    assert (outside / "secret.env").read_text() == "TOKEN=hunter2\n"
+
+    assert "matched 2 times" in await tools["edit_file"](path="a.py", old="x = ", new="y = ")
+    assert "does not exist" in await tools["edit_file"](path="b.py", old="a", new="b")
+    assert await tools["delete_file"](path="a.py") == "deleted a.py" and not (root / "a.py").exists()
+    assert "does not exist" in await tools["delete_file"](path="a.py")
+    assert (await tools["grep"](pattern="(")).startswith("error: invalid regex")
 
 
 async def test_only_workers_get_write_tools(git: GitService, repo: Path):
