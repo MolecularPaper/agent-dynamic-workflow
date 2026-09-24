@@ -189,6 +189,10 @@ class DiscordMessenger(Messenger):
 
         self.tree.add_command(group)
 
+        @self.tree.error
+        async def on_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+            await report_command_error(interaction, error)
+
     def _require_commands(self) -> CommandSink:
         if self.commands is None:
             raise RuntimeError("no command sink attached")
@@ -347,6 +351,18 @@ class DiscordMessenger(Messenger):
         self._webhooks[channel.id] = hook
         self._trusted_webhooks.add(hook.id)
         return hook
+
+
+async def report_command_error(interaction: Any, error: Exception) -> None:
+    """Tell the user a slash command failed: the commands defer ("thinking...") first, so without a
+    follow-up the failure would leave that indicator hanging with no explanation."""
+    cause = getattr(error, "original", error)  # CommandInvokeError wraps the handler's exception
+    log.error("slash command failed: %r", cause, exc_info=cause)
+    text = f"error: {cause}"[:1990]
+    if interaction.response.is_done():
+        await interaction.followup.send(text)
+    else:
+        await interaction.response.send_message(text, ephemeral=True)
 
 
 @dataclass

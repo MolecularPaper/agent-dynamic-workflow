@@ -231,3 +231,44 @@ async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     with pytest.raises(RuntimeError, match="Missing Access"):
         await asyncio.wait_for(setup_failed.start(handler), timeout=5)
     setup_failed._client_task.cancel()
+
+
+async def test_a_failing_slash_command_reports_the_error_to_the_user():
+    from types import SimpleNamespace
+
+    from discord import app_commands
+
+    from adw.messaging.discord_transport import report_command_error
+
+    sent = []
+
+    class Response:
+        def __init__(self, done):
+            self.done = done
+
+        def is_done(self):
+            return self.done
+
+        async def send_message(self, text, ephemeral=False):
+            sent.append(("response", text, ephemeral))
+
+    class Followup:
+        async def send(self, text):
+            sent.append(("followup", text))
+
+    deferred = SimpleNamespace(response=Response(True), followup=Followup())
+    wrapped = app_commands.CommandInvokeError.__new__(app_commands.CommandInvokeError)
+    wrapped.original = RuntimeError("run r9 has no DIRECTIVE")
+    await report_command_error(deferred, wrapped)
+    fresh = SimpleNamespace(response=Response(False), followup=Followup())
+    await report_command_error(fresh, app_commands.AppCommandError("x" * 3000))
+    assert sent[0] == ("followup", "error: run r9 has no DIRECTIVE")
+    assert sent[1][0] == "response" and sent[1][2] is True and len(sent[1][1]) == 1990
+
+
+def test_the_command_tree_reports_errors():
+    from adw.config import DiscordConfig
+    from adw.messaging.discord_transport import DiscordMessenger
+
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1))
+    assert messenger.tree.on_error.__name__ == "on_command_error"
