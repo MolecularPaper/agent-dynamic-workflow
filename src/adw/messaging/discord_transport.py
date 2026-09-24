@@ -85,6 +85,7 @@ class DiscordMessenger(Messenger):
         self._guild: discord.Guild | None = None
         self._webhooks: dict[int, discord.Webhook] = {}
         self._threads: dict[tuple[str, str], discord.Thread] = {}
+        self._channels: dict[str, discord.abc.GuildChannel] = {}
         self._cache: dict[str, list[StoredMessage]] = {}
         self._channel_of: dict[str, int] = {}  # envelope id -> channel/thread id of its message
         self._seen: set[str] = set()
@@ -253,12 +254,14 @@ class DiscordMessenger(Messenger):
     # ------------------------------------------------------------------ helpers
     async def _channel(self, name: str, forum: bool = False) -> discord.abc.GuildChannel:
         assert self._guild is not None
+        if name in self._channels:
+            return self._channels[name]
         for ch in await self._guild.fetch_channels():
-            if ch.name == name:
-                return ch
-        if forum:
-            return await self._guild.create_forum(name=name)
-        return await self._guild.create_text_channel(name=name)
+            self._channels.setdefault(ch.name, ch)
+        if name not in self._channels:
+            created = await (self._guild.create_forum(name=name) if forum else self._guild.create_text_channel(name=name))
+            self._channels[name] = created
+        return self._channels[name]
 
     async def _thread_for(self, run: str, dest: Destination) -> discord.Thread:
         key = (run, dest.thread_name)
