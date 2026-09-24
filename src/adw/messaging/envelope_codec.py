@@ -41,7 +41,8 @@ def header(env: Envelope) -> str:
 
 def encode(env: Envelope, limit: int = DISCORD_CONTENT_LIMIT) -> EncodedPost:
     head = header(env)
-    summary = env.summary.strip()
+    # Model-written summaries must not open a fence that could be mistaken for the envelope block.
+    summary = env.summary.strip().replace("```", "'''")
     data = env.model_dump_json(exclude_none=True)
     inline = f"{head}\n{summary}\n```adw\n{data}\n```" if summary else f"{head}\n```adw\n{data}\n```"
     if len(inline) <= limit:
@@ -59,10 +60,10 @@ def decode(content: str, attachments: dict[str, bytes] | None = None) -> Envelop
             return Envelope.model_validate_json(attachments[ATTACHMENT_NAME])
         except (ValueError, TypeError):
             return None
-    match = _BLOCK_RE.search(content or "")
-    if not match:
+    blocks = _BLOCK_RE.findall(content or "")
+    if not blocks:
         return None
-    try:
-        return Envelope.model_validate(json.loads(match.group("json")))
+    try:  # the envelope is always the last block of a post
+        return Envelope.model_validate(json.loads(blocks[-1]))
     except (ValueError, TypeError):
         return None

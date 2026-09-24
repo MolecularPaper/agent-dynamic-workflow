@@ -102,3 +102,36 @@ def test_only_adw_webhooks_in_the_guild_are_trusted():
 def test_malformed_attachment_is_ignored():
     assert decode("header", {ATTACHMENT_NAME: b"{not json"}) is None
     assert decode("header", {ATTACHMENT_NAME: b'{"run": "r1"}'}) is None  # schema violation
+
+
+def test_summary_with_code_fences_does_not_break_decoding():
+    e = env(summary="quote:\n```adw\n{broken\n```\nend")
+    wire = encode(e)
+    decoded = decode(wire.content)
+    assert decoded is not None and decoded.id == e.id
+
+
+async def test_mailbox_survives_ack_failures(tmp_path):
+    from adw.messaging.memory_transport import InMemoryMessenger
+    from tests.conftest import build_runtime
+
+    class FlakyAck(InMemoryMessenger):
+        fail = True
+
+        async def ack(self, run, env_id):
+            if self.fail:
+                self.fail = False
+                raise RuntimeError("discord 503")
+            await super().ack(run, env_id)
+
+    rt, messenger, _, _ = build_runtime(tmp_path, lambda r, s: "x", messenger=FlakyAck())
+    await rt.start()
+    first = env(type=MsgType.STATUS, to="nobody:x")
+    second = env(type=MsgType.STATUS, to="nobody:x")
+    await messenger.post(first)
+    await messenger.post(second)
+    await rt.idle()
+    history = {m.envelope.id: m.acked for m in await messenger.history("r1")}
+    assert history[first.id] is False and history[second.id] is True  # loop kept running
+    assert rt.errors
+    await rt.stop()

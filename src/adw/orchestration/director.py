@@ -14,6 +14,13 @@ from adw.orchestration.status import render_status
 ME = "director"
 
 
+def next_free_id(taken: set[str]) -> str:
+    n = 1
+    while f"W{n}" in taken:
+        n += 1
+    return f"W{n}"
+
+
 def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set[str]) -> list[dict]:
     """Make model-proposed follow-up work orders safe to schedule.
 
@@ -25,10 +32,7 @@ def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set
     taken = set(known)
     renamed: dict[str, str] = {}
     for wo in accepted:
-        new_id = wo["id"]
-        n = len(taken) + 1
-        while new_id in taken:
-            new_id, n = f"W{n}", n + 1
+        new_id = wo["id"] if wo["id"] not in taken else next_free_id(taken)
         renamed[wo["id"]] = new_id
         wo["id"] = new_id
         taken.add(new_id)
@@ -166,7 +170,7 @@ class DirectorAgent(AgentHandler):
         )
         if org_changed and not any(o["division"] == HR_DIVISION for o in orders):
             orders.append({
-                "id": f"W{len(orders) + 1}", "division": HR_DIVISION,
+                "id": next_free_id({o["id"] for o in orders}), "division": HR_DIVISION,
                 "objective": "Update the human readable organization chart (.adw/org/ORG_CHART.md) to reflect "
                              "the organization changes made in this run, including the rationale of each change.",
                 "deliverables": [".adw/org/ORG_CHART.md"], "acceptance_criteria": ["chart matches registry.yaml"],

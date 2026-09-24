@@ -134,3 +134,12 @@ def test_follow_up_work_orders_are_made_schedulable():
         known={"W1"}, divisions={"hr"},
     )
     assert all(w["depends_on"] == [] for w in cyclic)
+
+
+def test_next_free_id_skips_gaps():
+    from adw.orchestration.director import next_free_id, normalize_follow_ups
+
+    assert next_free_id({"W1", "W2", "W4"}) == "W3"
+    out = normalize_follow_ups([{"id": "W1", "division": "hr", "depends_on": []}],
+                               known={"W1", "W2", "W4"}, divisions={"hr"})
+    assert out[0]["id"] == "W3"

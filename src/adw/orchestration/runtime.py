@@ -159,6 +159,11 @@ class Runtime:
             self._inflight.add(stored.envelope.id)
             try:
                 await self._process(stored)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep the mailbox alive; the message stays unacked
+                log.exception("mailbox %s failed on %s; left unacked for resume", address, stored.envelope.id)
+                self.errors.append(f"{address} mailbox: {exc}")
             finally:
                 self._inflight.discard(stored.envelope.id)
                 queue.task_done()
