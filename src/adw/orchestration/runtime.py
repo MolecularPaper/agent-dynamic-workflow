@@ -21,7 +21,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from adw.agents.executor import AgentExecutor, Check
+from adw.agents.executor import AgentError, AgentExecutor, Check
 from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
@@ -190,7 +190,8 @@ class Runtime:
             self.errors.append(f"{env.to} {env.type}: {exc}")
             await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
                             summary=f"{env.to} failed while handling {env.type}: {exc}",
-                            payload={"error": str(exc)})
+                            payload={"error": str(exc)},
+                            usage=exc.usage if isinstance(exc, AgentError) else None)
         await self.messenger.ack(env.run, env.id)
 
     # ------------------------------------------------------------------ messaging helpers

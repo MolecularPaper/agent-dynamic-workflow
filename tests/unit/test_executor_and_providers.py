@@ -211,3 +211,21 @@ async def test_cached_input_tokens_are_counted_in_cost():
     assert usage.input_tokens == 6100
     expected = (100 * 4 + 10 * 20 + 1000 * 4 * 1.25 + 5000 * 4 * 0.1) / 1e6
     assert usage.usd == pytest.approx(expected)
+
+
+async def test_agent_error_carries_spend_so_far():
+    ex = AgentExecutor({"fake": FakeProvider(lambda r, s: "no")}, CAT, max_turns=3)
+    with pytest.raises(AgentError) as info:
+        await ex.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.usage.input_tokens == 300 and info.value.usage.usd > 0
+
+    class Broken(FakeProvider):
+        async def complete(self, request):
+            if request.messages[-1].role == "tool":
+                raise RuntimeError("provider exploded")
+            return await super().complete(request)
+
+    ex = AgentExecutor({"fake": Broken(lambda r, s: [("submit", {"verdict": "MAYBE", "comments": ""})])}, CAT)
+    with pytest.raises(AgentError) as info:
+        await ex.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.usage.input_tokens == 1000 and isinstance(info.value.__cause__, RuntimeError)

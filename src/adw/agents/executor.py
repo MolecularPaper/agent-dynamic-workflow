@@ -27,7 +27,11 @@ Check = Callable[[Any], Awaitable[str | None]]
 
 
 class AgentError(RuntimeError):
-    pass
+    """A turn failed; ``usage`` carries what was spent before the failure so it still reaches the ledger."""
+
+    def __init__(self, message: str, usage: Usage | None = None):
+        super().__init__(message)
+        self.usage = usage
 
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -76,52 +80,57 @@ class AgentExecutor:
         messages: list[ChatMessage] = [ChatMessage(role="user", content=prompt)]
         usage = Usage(model=model)
         effort = effort if info.supports_effort else None
-
-        for _ in range(self.max_turns):
-            request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
-                                        effort=effort, metadata=metadata or {})
-            completion = await self._complete(info.provider, provider, request)
-            u = completion.usage
-            usage = usage + Usage(model=model, input_tokens=u.total_input,
-                                  output_tokens=completion.usage.output_tokens,
-                                  usd=info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens))
-            messages.append(ChatMessage(role="assistant", content=completion.text,
-                                        tool_calls=completion.tool_calls, raw=completion.raw))
-            if not completion.tool_calls:
-                messages.append(ChatMessage(role="user", content=(
-                    f"Finish this turn by calling the `{SUBMIT}` tool with the required fields.")))
-                continue
-            results: list[ChatMessage] = []
-            final: T | None = None
-            for call in completion.tool_calls:
-                if call.name == SUBMIT:
-                    try:
-                        candidate = output.model_validate(call.arguments)
-                        problem = await check(candidate) if check else None
-                    except ValidationError as exc:
-                        candidate, problem = None, f"invalid submission: {exc.errors(include_url=False)}"
-                    if problem:
-                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                                   content=f"error: {problem}", is_error=True))
-                    else:
-                        final = candidate
-                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                                   content="accepted"))
+        try:
+            for _ in range(self.max_turns):
+                request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
+                                            effort=effort, metadata=metadata or {})
+                completion = await self._complete(info.provider, provider, request)
+                u = completion.usage
+                usage = usage + Usage(model=model, input_tokens=u.total_input,
+                                      output_tokens=completion.usage.output_tokens,
+                                      usd=info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens))
+                messages.append(ChatMessage(role="assistant", content=completion.text,
+                                            tool_calls=completion.tool_calls, raw=completion.raw))
+                if not completion.tool_calls:
+                    messages.append(ChatMessage(role="user", content=(
+                        f"Finish this turn by calling the `{SUBMIT}` tool with the required fields.")))
                     continue
-                try:
-                    if toolbox is None:
-                        raise ToolDenied(f"tool {call.name!r} is not available")
-                    if "__invalid_json__" in call.arguments:
-                        raise ValueError("tool arguments were not valid JSON")
-                    text = await toolbox.call(call.name, call.arguments)
-                    results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text))
-                except (ToolDenied, TypeError, ValueError, OSError) as exc:
-                    results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                               content=f"error: {exc}", is_error=True))
-            if final is not None:
-                return final, usage
-            messages.extend(results)
-        raise AgentError(f"{agent} did not submit a valid result within {self.max_turns} turns")
+                results: list[ChatMessage] = []
+                final: T | None = None
+                for call in completion.tool_calls:
+                    if call.name == SUBMIT:
+                        try:
+                            candidate = output.model_validate(call.arguments)
+                            problem = await check(candidate) if check else None
+                        except ValidationError as exc:
+                            candidate, problem = None, f"invalid submission: {exc.errors(include_url=False)}"
+                        if problem:
+                            results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
+                                                       content=f"error: {problem}", is_error=True))
+                        else:
+                            final = candidate
+                            results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
+                                                       content="accepted"))
+                        continue
+                    try:
+                        if toolbox is None:
+                            raise ToolDenied(f"tool {call.name!r} is not available")
+                        if "__invalid_json__" in call.arguments:
+                            raise ValueError("tool arguments were not valid JSON")
+                        text = await toolbox.call(call.name, call.arguments)
+                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text))
+                    except (ToolDenied, TypeError, ValueError, OSError) as exc:
+                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
+                                                   content=f"error: {exc}", is_error=True))
+                if final is not None:
+                    return final, usage
+                messages.extend(results)
+            raise AgentError(f"{agent} did not submit a valid result within {self.max_turns} turns")
+        except AgentError as exc:
+            exc.usage = usage
+            raise
+        except Exception as exc:
+            raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 
     async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest):
         attempt = 0

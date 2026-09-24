@@ -141,3 +141,15 @@ async def test_concurrent_handlers_share_one_run_context(repo):
     rt._build_context = counting
     contexts = await asyncio.gather(*(rt.context(run) for _ in range(5)))
     assert len(built) == 1 and all(c is contexts[0] for c in contexts)
+
+
+async def test_failed_turn_spend_is_recorded_on_the_error(repo):
+    rt, messenger, provider, pr = build_runtime(repo, lambda req, step: "I will not call submit")
+    await rt.start()
+    run = await rt.start_run("main", "Build a calculator")
+    await rt.idle()
+    await rt.stop()
+    view = RunView(await messenger.history(run))
+    error = next(e for e in view.of_type(MsgType.ERROR))
+    assert error.usage is not None and error.usage.input_tokens > 0 and error.usage.usd > 0
+    assert view.total_usage().usd == error.usage.usd
