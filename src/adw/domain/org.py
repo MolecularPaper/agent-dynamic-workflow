@@ -243,8 +243,11 @@ class OrgRegistry(BaseModel):
                 continue
             src = self.department(src_id)
             for team in src.teams:
-                if tgt.has_team(team.id):
-                    team.id = f"{team.id}-{src.id}"
+                if tgt.has_team(team.id):  # keep team ids unique: they are addresses and branch names
+                    candidate, n = f"{team.id}-{src.id}", 2
+                    while tgt.has_team(candidate):
+                        candidate, n = f"{team.id}-{src.id}-{n}", n + 1
+                    team.id = candidate
                 tgt.teams.append(team)
             self.departments.remove(src)
         self._drop_empty_divisions()

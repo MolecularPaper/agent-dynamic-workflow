@@ -147,3 +147,17 @@ def test_next_free_id_skips_gaps():
                                       {"id": "W9", "division": "hr", "depends_on": ["fix/auth"]}],
                                      known={"W1"}, divisions={"hr"})
     assert [w["id"] for w in malformed] == ["W2", "W9"] and malformed[1]["depends_on"] == ["W2"]
+
+
+def test_merging_departments_keeps_team_ids_unique():
+    from adw.domain.seed import default_registry
+
+    org = default_registry()
+    org.add_department("ops", "Ops", "operations", "engineering")
+    org.add_department("infra", "Infra", "infrastructure", "engineering")
+    org.add_team("ops", "core", "Core", "x")
+    org.add_team("ops", "core-infra", "Core Infra", "y")
+    org.add_team("infra", "core", "Core", "z")
+    org.merge_departments(["infra"], "ops", "Ops", "ops")
+    ids = [t.id for t in org.department("ops").teams]
+    assert len(ids) == len(set(ids)) and "core-infra-2" in ids
