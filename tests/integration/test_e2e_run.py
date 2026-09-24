@@ -197,3 +197,29 @@ async def test_cleanup_deletes_intermediate_branches_unless_kept(repo):
     remaining = sh("git", "for-each-ref", "--format=%(refname:short)", f"refs/heads/adw/{run}/", cwd=repo).split()
     assert remaining == [ctx.work_branch]
     assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+
+
+async def test_slash_commands_load_history_after_a_restart(repo):
+    from adw.messaging.memory_transport import InMemoryMessenger
+
+    class ColdCache(InMemoryMessenger):
+        """Like DiscordMessenger after a restart: history is empty until load_run fetches it."""
+
+        def __init__(self):
+            super().__init__()
+            self.loaded: set[str] = set()
+
+        async def history(self, run):
+            return await super().history(run) if run in self.loaded else []
+
+        async def load_run(self, run):
+            self.loaded.add(run)
+
+    messenger = ColdCache()
+    rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
+    run = await rt.start_run("main", "Build a calculator")
+    await rt.send(run, MsgType.QUESTION, "director", "user", summary="Budget reached", payload={"kind": "budget"})
+    assert await rt.answer(None, "go on", budget_usd=5) == f"answer recorded for run `{run}`"
+    assert "Build a calculator" in await rt.status(run)
+    view = RunView(await messenger.history(run))
+    assert view.approved_budget_increase() == 5

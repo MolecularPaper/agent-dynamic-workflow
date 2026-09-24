@@ -402,10 +402,17 @@ class Runtime:
                         payload={"instruction": instruction, "base_branch": base_branch, "requested_by": requested_by})
         return run
 
+    async def loaded_view(self, run: str) -> RunView:
+        """View of a run, fetching its history from the messenger first when this process has none
+        (e.g. a slash command after ``adw serve`` restarted)."""
+        if not await self.messenger.history(run):
+            await self.messenger.load_run(run)
+        return await self.view(run)
+
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
         runs = [run] if run else await self.messenger.list_runs()
         for candidate in reversed(runs):
-            view = await self.view(candidate)
+            view = await self.loaded_view(candidate)
             open_q = [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
             if open_q:
                 q = open_q[-1]
@@ -418,6 +425,7 @@ class Runtime:
         return "no open question"
 
     async def cancel(self, run: str) -> str:
+        await self.loaded_view(run)
         await self.send(run, MsgType.CANCEL, "user", "director", summary="cancelled by user")
         return f"run `{run}` cancelled"
 
@@ -427,4 +435,4 @@ class Runtime:
         runs = [run] if run else (await self.messenger.list_runs())[-1:]
         if not runs:
             return "no runs"
-        return render_status(await self.view(runs[0]))
+        return render_status(await self.loaded_view(runs[0]))
