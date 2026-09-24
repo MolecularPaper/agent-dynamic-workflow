@@ -223,3 +223,17 @@ async def test_slash_commands_load_history_after_a_restart(repo):
     assert "Build a calculator" in await rt.status(run)
     view = RunView(await messenger.history(run))
     assert view.approved_budget_increase() == 5
+
+
+async def test_cancelling_a_run_removes_its_worktrees(repo):
+    rt, messenger, provider, pr = build_runtime(repo, Scenario())
+    run = await rt.start_run("main", "Build a calculator")
+    ctx = await rt.context(run)
+    worker = f"adw/{run}/develop.w1/core/alice.k1"
+    await rt.git.create_branch(worker, ctx.work_branch)
+    await rt.git.ensure_worktree(worker)
+    await rt.cancel(run)
+    await rt.start()
+    await rt.idle()
+    await rt.stop()
+    assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)

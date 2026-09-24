@@ -69,8 +69,10 @@ class DirectorAgent(AgentHandler):
                 await self.on_org_assessment(env)
             case MsgType.SUBMISSION:
                 await self.on_submission(env)
+            case MsgType.CANCEL:
+                await self.cleanup(await self.ctx(env))
             case _:
-                return  # CANCEL, ESCALATION and informational messages need no action
+                return  # ESCALATION and informational messages need no action
 
     # ------------------------------------------------------------------ intake
     async def _analyze(self, env: Envelope, answers: list[dict] | None = None) -> None:
@@ -270,7 +272,12 @@ class DirectorAgent(AgentHandler):
                            summary=summary[:1800],
                            payload={**report.model_dump(), "checks": checks, "pr_url": pr_url,
                                     "delivery_error": delivery_error})
+        await self.cleanup(ctx)
+
+    async def cleanup(self, ctx: RunContext) -> None:
+        """Release the run's worktrees when it is delivered or cancelled (a stalled run is released by
+        cancelling it)."""
         try:
             await self.rt.cleanup_run(ctx)
-        except Exception:  # noqa: BLE001 - cleanup must not fail a delivered run
+        except Exception:  # noqa: BLE001 - cleanup must not fail the run
             log.exception("cleanup of run %s failed", ctx.run)
