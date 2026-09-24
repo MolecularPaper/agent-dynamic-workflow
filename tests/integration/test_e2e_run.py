@@ -191,12 +191,18 @@ async def test_cleanup_deletes_intermediate_branches_unless_kept(repo):
     run = await rt.start_run("main", "Build a calculator")
     ctx = await rt.context(run)
     worker = f"adw/{run}/develop.w1/core/_team"
+    unmerged = f"adw/{run}/develop.w1/core/bob.k2"
     await rt.git.create_branch(worker, ctx.work_branch)
+    await rt.git.create_branch(unmerged, ctx.work_branch)
     await rt.git.ensure_worktree(worker)
+    wt = await rt.git.ensure_worktree(unmerged)
+    (wt / "wip.py").write_text("x = 1\n")
+    await rt.git.commit_all(wt, "work in progress", "wkr:develop/core/bob")
     await rt.cleanup_run(ctx)
     remaining = sh("git", "for-each-ref", "--format=%(refname:short)", f"refs/heads/adw/{run}/", cwd=repo).split()
-    assert remaining == [ctx.work_branch]
-    assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+    assert sorted(remaining) == sorted([ctx.work_branch, unmerged])  # unmerged commits are never deleted
+    worktrees = sh("git", "worktree", "list", "--porcelain", cwd=repo)
+    assert worker not in worktrees and unmerged not in worktrees
 
 
 async def test_slash_commands_load_history_after_a_restart(repo):

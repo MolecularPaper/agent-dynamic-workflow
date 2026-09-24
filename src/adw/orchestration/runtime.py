@@ -372,14 +372,15 @@ class Runtime:
 
     async def cleanup_run(self, ctx: RunContext) -> None:
         """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
-        intermediate branches (already merged upward). The run branch itself is always kept."""
+        intermediate branches that are already merged into the run branch. Unmerged branches (e.g. of
+        a cancelled run) and the run branch itself are always kept."""
         branches = await self.git.list_branches(f"adw/{ctx.run}/")
         for branch in branches:
             await self.git.remove_worktree(branch)
         await self.git.run("worktree", "prune", check=False)
         if not self.cfg.git.keep_branches:
             for branch in branches:
-                if branch != ctx.work_branch:
+                if branch != ctx.work_branch and await self.git.is_ancestor(branch, ctx.work_branch):
                     await self.git.delete_branch(branch)
 
     # ------------------------------------------------------------------ resume / commands
