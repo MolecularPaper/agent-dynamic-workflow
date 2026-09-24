@@ -23,7 +23,7 @@ import io
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import discord
 from discord import app_commands
@@ -294,10 +294,10 @@ class DiscordMessenger(Messenger):
             if key in self._threads:
                 return self._threads[key]
             channel = await self._channel(dest.channel_name, forum=dest.kind == "run")
-            for t in getattr(channel, "threads", []):
-                if t.name == dest.thread_name:
-                    self._threads[key] = t
-                    return t
+            found = await find_thread(channel, dest.thread_name)
+            if found is not None:
+                self._threads[key] = found
+                return found
             if isinstance(channel, discord.ForumChannel):
                 created = await channel.create_thread(name=dest.thread_name, content=f"ADW run `{run}`")
                 thread = created.thread
@@ -320,6 +320,19 @@ class DiscordMessenger(Messenger):
         self._webhooks[channel.id] = hook
         self._trusted_webhooks.add(hook.id)
         return hook
+
+
+async def find_thread(channel: Any, name: str) -> Any:
+    """Existing thread of ``channel`` named ``name``, active or archived (an archived one is reopened),
+    so a run keeps one thread per destination after Discord auto-archives it."""
+    for t in getattr(channel, "threads", []):
+        if t.name == name:
+            return t
+    async for t in channel.archived_threads(limit=None):
+        if t.name == name:
+            await t.edit(archived=False)
+            return t
+    return None
 
 
 AsyncFactory = Callable[[], Awaitable[Messenger]]

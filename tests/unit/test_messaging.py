@@ -135,3 +135,27 @@ async def test_mailbox_survives_ack_failures(tmp_path):
     assert history[first.id] is False and history[second.id] is True  # loop kept running
     assert rt.errors
     await rt.stop()
+
+
+async def test_archived_threads_are_reused_and_reopened():
+    from types import SimpleNamespace
+
+    from adw.messaging.discord_transport import find_thread
+
+    edits = []
+
+    class Thread(SimpleNamespace):
+        async def edit(self, **kwargs):
+            edits.append((self.name, kwargs))
+
+    class Channel:
+        threads = [Thread(name="active")]
+
+        async def archived_threads(self, limit=None):
+            for t in (Thread(name="old"), Thread(name="dept-w1")):
+                yield t
+
+    assert (await find_thread(Channel(), "active")).name == "active" and edits == []
+    assert (await find_thread(Channel(), "dept-w1")).name == "dept-w1"
+    assert edits == [("dept-w1", {"archived": False})]
+    assert await find_thread(Channel(), "missing") is None
