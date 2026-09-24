@@ -1,0 +1,36 @@
+# 08. 설정
+
+## 1. 파일
+| 파일 | 위치 | 용도 |
+|---|---|---|
+| `.adw/config.yaml` | 대상 프로젝트(커밋) | 프로젝트 설정. 예시: `src/adw/resources/adw.example.yaml`(`adw init`이 복사) |
+| `.adw/org/registry.yaml` | 대상 프로젝트(커밋) | 조직 레지스트리 |
+| `.adw/models.yaml` | 대상 프로젝트(선택) | 추가 모델 카탈로그(`adw models sync` 결과 + 운영자 점수) |
+| `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙. 모든 에이전트 프롬프트에 주입(`rules.paths`) |
+
+## 2. 주요 항목(`src/adw/config.py`)
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
+| `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
+| `models.management_model` | `claude-opus-5` | Management 모델(Anthropic 모델만 허용) |
+| `models.management_effort` | `high` | Management effort |
+| `models.strategy` | `balanced` | 하위 계층 선택 전략 |
+| `models.providers.<name>` | anthropic, openai, gemini | `kind`, `api_key_env`, `base_url`, `max_tokens_param` |
+| `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
+| `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
+| `workflow.budget_usd` | 20 | run 예산 |
+| `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR 생성 |
+| `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
+| `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
+
+- Management 기본 모델을 `claude-opus-5`로 둔 근거: 사용자가 모델명을 지정하지 않았고, `claude-api` 스킬의 기본 모델 지침이 `claude-opus-5`이다(출처 R1). `claude-opus-5-5`나 `claude-fable-5-1`로 바꿀 수 있다.
+
+## 3. 환경 변수
+| 변수 | 용도 |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude(필수: Management) |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, 사용자 정의(`DEEPSEEK_API_KEY` 등) | 하위 계층 프로바이더 |
+| `DISCORD_BOT_TOKEN` | Discord 봇 |
+| `GITHUB_TOKEN` | PR 생성 |
+| `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |

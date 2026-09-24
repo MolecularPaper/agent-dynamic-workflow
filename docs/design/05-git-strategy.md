@@ -1,0 +1,53 @@
+# 05. Git 전략
+
+## 1. 브랜치 명명(`src/adw/gitops/naming.py`)
+| 단위 | 이름 | 분기 기준 |
+|---|---|---|
+| 작업용 | `adw/<run>/_base` | 사용자가 지정한 브랜치 |
+| Department | `adw/<run>/<dept>.<w>/_dept` | 작업용 브랜치(작업 시작 시점) |
+| Team | `adw/<run>/<dept>.<w>/<team>/_team` | Department 브랜치 |
+| Worker | `adw/<run>/<dept>.<w>/<team>/<worker>.<k>` | Team 브랜치 |
+
+- git은 ref를 파일로 저장하므로 `a/b`와 `a/b/c` 브랜치는 공존할 수 없다(출처 R8).
+  - 통합 브랜치의 리프 이름을 `_base`/`_dept`/`_team`으로 두어 어떤 브랜치 이름도 다른 브랜치의 디렉터리 접두어가 되지 않게 했다.
+  - 이 성질은 `tests/unit/test_tools_and_git.py::test_branch_names_never_collide`와 `test_branches_can_coexist_in_git`로 검증한다.
+- 구성 요소는 `[a-z0-9][a-z0-9.-]*`만 허용하고, `..`와 `.lock` 접미어는 거부한다.
+- 생성 순서는 기획서와 같다: 사용자 브랜치 → 작업용 → Department → Team → Worker
+
+## 2. 병합(`src/adw/gitops/service.py`)
+- 순서는 기획서와 같다.
+  1. Worker → Team: Leader 승인 시
+  2. Team → Department: Manager 승인 시
+  3. Department → 작업용: Division 승인 시
+  4. 작업용 → 사용자 브랜치: PR
+- 통합 브랜치는 worktree 없이 병합한다.
+  1. `git merge-tree --write-tree --name-only`로 병합 트리를 계산하고 충돌을 판정한다(출처 R7). 이 옵션은 git 2.38 이상에서 사용할 수 있으며, 개발 환경은 2.43이다.
+  2. `git commit-tree <tree> -p <target> -p <source>`로 두 부모를 가진 병합 커밋을 만든다.
+  3. `git update-ref refs/heads/<target> <new> <old>`로 반영한다. `<old>` 값을 비교해 동시 갱신을 방지한다(CAS).
+- 이미 포함된 브랜치는 병합하지 않는다(`is_ancestor`).
+- ref를 바꾸는 모든 작업은 단일 asyncio 락으로 직렬화한다.
+- worktree는 Worker 브랜치에만 만든다(출처 R9). 경로는 `~/.adw/worktrees/<project>/<branch 치환>`이다.
+
+## 3. 충돌 해결(자식 브랜치 쪽에서 해결)
+| 충돌 지점 | 감지 | 해결 |
+|---|---|---|
+| Worker → Team | Leader 승인 후 병합 실패 | Runtime이 Team 브랜치를 Worker worktree에 병합해 충돌 마커를 남긴다. 같은 Worker에게 `TASK(kind=conflict)`를 보낸다. |
+| Team → Department | Manager의 `can_merge` 사전 확인 | `REVIEW(FEEDBACK, conflict.sync_ref=Department 브랜치)`를 보낸다. Leader가 동기화 과제 `S<n>`을 만든다. |
+| Department → 작업용 | Division의 `can_merge` 사전 확인 | `REVIEW(FEEDBACK, conflict.sync_ref=작업용 브랜치)`를 보낸다. Manager, Leader를 거쳐 동기화 과제를 만든다. |
+
+- 동기화 과제에서는 sync_ref를 Worker 브랜치에 병합하므로, 이후 상향 병합이 충돌 없이 진행된다.
+- Worker 제출 시 해당 파일에 충돌 마커(`<<<<<<<`, `=======`, `>>>>>>>`)가 남아 있으면 제출을 거부한다(`files_with_markers`).
+- 모든 파일 수정은 Worker가 한다. Runtime은 `git merge`를 실행해 충돌 마커를 남기는 일까지만 한다.
+
+## 4. 커밋 주체
+| 커밋 | 작성자 |
+|---|---|
+| Worker 산출물 | `adw wkr:<dept>/<team>/<worker>`(Runtime이 Worker 제출 후 `git add -A && git commit`) |
+| 병합 커밋 | `adw-runtime` |
+| 조직 레지스트리 | `adw-runtime`(임시 인덱스로 worktree 없이 커밋, `commit_file`) |
+
+## 5. PR 생성(`src/adw/gitops/pr.py`)
+- 완료 시 작업용 브랜치를 `git push -u <remote> <branch>`로 올린다.
+- 그다음 GitHub REST `POST /repos/{owner}/{repo}/pulls`로 PR(head=작업용, base=사용자 브랜치)을 생성한다(출처 R10).
+- 토큰은 `GITHUB_TOKEN`이다.
+- GitHub가 아닌 원격 저장소는 현재 지원하지 않는다. push까지만 수행하고, 최종 보고서에 사유를 기록한다.

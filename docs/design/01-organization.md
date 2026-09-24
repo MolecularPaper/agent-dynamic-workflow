@@ -1,0 +1,64 @@
+# 01. 조직 모델
+
+## 1. 소속과 역할
+| 소속 | 역할 | 메신저 주소 | 모델 | 도구 |
+|---|---|---|---|---|
+| Management | Director | `director` | Claude(`management_model`) | git 읽기 |
+| Management | HR | `hr` | Claude | git 읽기 |
+| Management | Division | `div:<division>` | Claude | git 읽기 |
+| Department | Manager | `mgr:<dept>` | 자동 선택. Division을 겸임하면 Claude | git 읽기 |
+| Department | Planner | `pln:<dept>` | 자동 선택 | git 읽기 |
+| Team | Leader | `ldr:<dept>/<team>` | 자동 선택 | git 읽기 |
+| Team | Worker | `wkr:<dept>/<team>/<worker>` | 자동 선택 | 파일 읽기/쓰기, 허용 명령 실행 |
+
+구현: `src/adw/domain/org.py`의 `Role`, `Tier`, `ROLE_TIER`, `OrgRegistry.division_head()`
+
+## 2. Division 책임자 결정 규칙(`OrgRegistry.division_head`)
+1. HR Division의 책임자는 `hr`이다. 기획서의 "HR은 인사 Department 부서들에 대한 Division 역할을 담당한다"를 따른다.
+2. Department가 1개인 Division의 책임자는 그 Department의 Manager(`mgr:<dept>`)이다. 기획서의 "Division에 소속된 Department가 단 1개일경우, 해당 Department의 Manager가 Division을 담당한다"를 따른다.
+3. 그 외 Division의 책임자는 Division 에이전트(`div:<id>`)이다.
+
+`OrgRegistry.normalize()`는 조직이 바뀔 때마다 위 규칙에 맞춰 Division 에이전트를 생성하거나 제거한다.
+
+## 3. 기본 조직(`src/adw/domain/seed.py`)
+기획서는 HR, Develop, QA, Document, Rule Department가 반드시 있어야 한다고 정한다.
+
+| Division | Department | 책임자 |
+|---|---|---|
+| hr | hr | `hr` |
+| engineering | develop, qa | `div:engineering` |
+| governance | document, rule | `div:governance` |
+
+필수 Department가 사라지는 변경(예: 통폐합)은 `Runtime.apply_org()`가 거부한다(`REQUIRED_DEPARTMENTS`).
+
+## 4. 조직 레지스트리
+- 저장 위치: 대상 프로젝트의 `.adw/org/registry.yaml`
+- 기록 주체: Runtime의 **시스템 커밋**(author `adw-runtime`)이 작업용 브랜치(`adw/<run>/_base`)에 기록한다. 따라서 조직 변경 내역이 PR에 포함되어 검토 대상이 된다.
+- "파일 쓰기는 Worker만" 원칙은 LLM 에이전트에 적용된다. 결정론적 코드인 Runtime은 예외이다.
+- 사람이 읽는 조직도 `.adw/org/ORG_CHART.md`는 HR Division에 배정된 작업지시를 통해 HR Department의 Worker가 작성한다. 기획서 HR 절의 "조직도를 문서로 작성하고 업데이트한다"를 따른다.
+- run 시작 시 사용자 지정 브랜치의 레지스트리를 읽는다. 파일이 없으면 기본 조직으로 시작한다.
+
+## 5. 동적 조직 변경 절차
+| 변경 | 제안자 | 1차 검토 | 최종 승인 | 적용 |
+|---|---|---|---|---|
+| Department 생성·통폐합, Division 생성 | HR (`ORG_PROPOSAL`) | — | Director (APPROVE/FEEDBACK) | Director 승인 시 `apply_changes` 실행 |
+| Team 생성 | Manager (`TEAM_PROPOSAL`) | — | HR (APPROVE/FEEDBACK/REJECT) | HR 승인 시 `add_team` 실행 |
+| Worker 생성 | Leader (`WORKER_PROPOSAL`) | Manager | HR | HR 승인 시 `add_worker` 실행 |
+
+- 모든 제안에는 근거(`rationale`)가 필수 필드이다(`agents/schemas.py`).
+- 변경은 레지스트리 사본에 적용한 뒤 다음 항목을 검증하고, 통과한 경우에만 교체·커밋한다.
+  - 필수 Department가 존재하는가.
+  - 모델 서열 규칙을 지키는가(`ModelRouter.validate_hierarchy`).
+- HR의 피드백은 Manager를 거쳐 Leader에게 전달된다(`ManagerAgent.forward_worker_review`). 기획서 Manager 절 4.3을 따른다.
+
+## 6. 성능 서열 규칙(`src/adw/llm/router.py`)
+- `performance_score`는 운영자가 카탈로그에 기록하는 순위 값이다. 벤치마크 결과가 아니다.
+- 적용 규칙
+  - Management 모델은 Anthropic 프로바이더의 모델이어야 한다. 다른 모델을 지정하면 `ModelRouter` 생성 단계에서 거부한다.
+  - Department 에이전트의 점수는 Management 모델 점수보다 낮아야 한다.
+  - Team 에이전트의 점수는 소속 Department Manager의 점수보다 낮아야 한다. Manager가 Division을 겸임하면 Management 점수보다 낮아야 한다.
+- 예시(Anthropic 키만 있는 경우, `adw models check` 실제 출력)
+  - Director, Division: `claude-opus-5`(95)
+  - Manager: `claude-sonnet-5`(85)
+  - Planner: `claude-haiku-4-5`(70)
+  - Leader, Worker: 85 미만 모델(`claude-sonnet-4-6` 80 또는 `claude-haiku-4-5` 70)
