@@ -243,3 +243,44 @@ async def test_cancelling_a_run_removes_its_worktrees(repo):
     await rt.idle()
     await rt.stop()
     assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+
+
+async def test_worktrees_created_while_a_cancel_arrives_are_released(repo):
+    rt, messenger, provider, pr = build_runtime(repo, Scenario())
+    run = await rt.start_run("main", "Build a calculator")
+    ctx = await rt.context(run)
+    worker = f"adw/{run}/develop.w1/core/alice.k1"
+
+    class SlowWorker:  # a turn that was already running when the user cancelled
+        async def handle(self, env):
+            await rt.cancel(run)
+            await rt.git.create_branch(worker, ctx.work_branch)
+            await rt.git.ensure_worktree(worker)
+
+    rt.handlers["wkr"] = SlowWorker()
+    task = await rt.send(run, MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/x/K1")
+    stored = next(m for m in await messenger.history(run) if m.envelope.id == task.id)
+    await rt._process(stored)
+    assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+
+
+async def test_runless_answer_only_fetches_the_newest_run(repo):
+    from adw.messaging.memory_transport import InMemoryMessenger
+
+    class ColdCache(InMemoryMessenger):
+        def __init__(self):
+            super().__init__()
+            self.loaded: list[str] = []
+
+        async def history(self, run):
+            return await super().history(run) if run in self.loaded else []
+
+        async def load_run(self, run):
+            self.loaded.append(run)
+
+    messenger = ColdCache()
+    rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
+    for run in ("r1", "r2", "r3"):
+        await rt.send(run, MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x"})
+    assert "latest run" in await rt.answer(None, "hello")
+    assert messenger.loaded == ["r3"]

@@ -192,7 +192,15 @@ class Runtime:
                             summary=f"{env.to} failed while handling {env.type}: {exc}",
                             payload={"error": str(exc)},
                             usage=exc.usage if isinstance(exc, AgentError) else None)
+        if env.type != MsgType.CANCEL and (await self.view(env.run)).cancelled:
+            await self._release_cancelled(env.run)  # the run was cancelled while this handler ran
         await self.messenger.ack(env.run, env.id)
+
+    async def _release_cancelled(self, run: str) -> None:
+        try:
+            await self.cleanup_run(await self.context(run))
+        except Exception:  # noqa: BLE001 - cleanup must not break message processing
+            log.exception("cleanup of cancelled run %s failed", run)
 
     # ------------------------------------------------------------------ messaging helpers
     async def view(self, run: str) -> RunView:
@@ -412,8 +420,10 @@ class Runtime:
 
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
         runs = [run] if run else await self.messenger.list_runs()
-        for candidate in reversed(runs):
-            view = await self.loaded_view(candidate)
+        for i, candidate in enumerate(reversed(runs)):
+            # Only the named or newest run is fetched from the server; older runs are checked in the
+            # cache, since loading a run's history scans the whole guild.
+            view = await (self.loaded_view(candidate) if i == 0 else self.view(candidate))
             open_q = [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
             if open_q:
                 q = open_q[-1]
@@ -423,7 +433,7 @@ class Runtime:
                 await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=q.id,
                                 summary=text[:1500], payload=payload)
                 return f"answer recorded for run `{candidate}`"
-        return "no open question"
+        return "no open question" if run else "no open question in the latest run (pass run:<id> for an older run)"
 
     async def cancel(self, run: str) -> str:
         await self.loaded_view(run)
