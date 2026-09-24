@@ -167,7 +167,7 @@ class LeaderAgent(AgentHandler):
             await self.maybe_submit(ctx, env.to, twi)
 
     async def _merge_worker(self, ctx: RunContext, env: Envelope, kwi: str, team_branch: str,
-                            worker_branch: str) -> bool:
+                            worker_branch: str, retried: bool = False) -> bool:
         result = await self.rt.git.merge(team_branch, worker_branch, f"Merge {kwi} into team")
         if result.merged:
             await self.rt.send(env.run, MsgType.MERGE_NOTICE, env.to, "log", work_item=kwi, branch=team_branch,
@@ -175,8 +175,10 @@ class LeaderAgent(AgentHandler):
             return True
         worktree = await self.rt.git.ensure_worktree(worker_branch)
         conflicts = await self.rt.git.merge_into_worktree(worktree, team_branch, f"adw {env.sender}")
-        if not conflicts:  # git resolved it inside the worktree; retry
-            return await self._merge_worker(ctx, env, kwi, team_branch, worker_branch)
+        if not conflicts:  # git resolved it inside the worktree; retry once
+            if retried:
+                raise RuntimeError(f"merging {worker_branch} into {team_branch} keeps failing without conflicts")
+            return await self._merge_worker(ctx, env, kwi, team_branch, worker_branch, retried=True)
         await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
                            summary=f"Approved, but it conflicts with the team branch in {conflicts}. Resolve them.",
                            payload={"kind": "conflict", "conflicts": conflicts,

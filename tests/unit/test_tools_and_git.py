@@ -121,3 +121,12 @@ def test_parse_github_remote():
     assert parse_github_remote("git@github.com:owner/repo.git") == ("owner", "repo")
     assert parse_github_remote("https://github.com/owner/repo") == ("owner", "repo")
     assert parse_github_remote("http://127.0.0.1:1234/git/owner/repo") is None
+
+
+async def test_merge_into_worktree_reports_non_conflict_failures(git: GitService):
+    from adw.gitops.service import GitError
+
+    await git.create_branch("adw/r1/d.w1/t/a.k1", "main")
+    wt = await git.ensure_worktree("adw/r1/d.w1/t/a.k1")
+    with pytest.raises(GitError):
+        await git.merge_into_worktree(wt, "adw/r1/does-not-exist", "adw test")

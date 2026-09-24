@@ -184,13 +184,17 @@ class GitService:
     async def merge_into_worktree(self, worktree: Path, ref: str, author: str) -> list[str]:
         """``git merge ref`` inside a worker worktree. Returns conflicted paths (empty → merged & committed)."""
         async with self.lock:
-            code, _, _ = await self.run(
+            code, stdout, stderr = await self.run(
                 "merge", "--no-ff", "--no-edit", ref, cwd=worktree, env=self.author_env(author), check=False
             )
             if code == 0:
                 return []
             text = await self.out("diff", "--name-only", "--diff-filter=U", cwd=worktree)
-            return [p for p in text.splitlines() if p]
+            conflicts = [p for p in text.splitlines() if p]
+            if not conflicts:  # failed for another reason (dirty tree, bad ref, ...): report it
+                await self.run("merge", "--abort", cwd=worktree, check=False)
+                raise GitError(f"git merge {ref} failed in {worktree}: {stderr.strip() or stdout.strip()}")
+            return conflicts
 
     @staticmethod
     def files_with_markers(worktree: Path, paths: list[str]) -> list[str]:
