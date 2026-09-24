@@ -39,8 +39,14 @@ class ChatMessage:
 
 @dataclass
 class TokenUsage:
-    input_tokens: int = 0
+    input_tokens: int = 0  # uncached input tokens
     output_tokens: int = 0
+    cache_write_tokens: int = 0  # Anthropic cache_creation_input_tokens
+    cache_read_tokens: int = 0  # Anthropic cache_read_input_tokens
+
+    @property
+    def total_input(self) -> int:
+        return self.input_tokens + self.cache_write_tokens + self.cache_read_tokens
 
 
 @dataclass

@@ -81,9 +81,10 @@ class AgentExecutor:
             request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
                                         effort=effort, metadata=metadata or {})
             completion = await self._complete(info.provider, provider, request)
-            usage = usage + Usage(model=model, input_tokens=completion.usage.input_tokens,
+            u = completion.usage
+            usage = usage + Usage(model=model, input_tokens=u.total_input,
                                   output_tokens=completion.usage.output_tokens,
-                                  usd=info.cost(completion.usage.input_tokens, completion.usage.output_tokens))
+                                  usd=info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens))
             messages.append(ChatMessage(role="assistant", content=completion.text,
                                         tool_calls=completion.tool_calls, raw=completion.raw))
             if not completion.tool_calls:

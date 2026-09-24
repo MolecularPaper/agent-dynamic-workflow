@@ -2,7 +2,8 @@
 #
 # performance_score: operator-maintained ranking (0-100) used ONLY to enforce the
 #   hierarchy rule "Management > Department > Team". It is not a benchmark result.
-# Prices: USD per 1M tokens (input / output).
+# Prices: USD per 1M tokens (input / output). Cache writes default to 1.25x and cache reads to 0.1x
+# of the input price unless price_cache_write / price_cache_read are given.
 #
 # Anthropic entries (IDs, prices, context) follow the Claude API model table
 # (claude-api skill, cached 2026-06-24). Entries with performance_score: null are
@@ -15,6 +16,7 @@ models:
     context: 1000000
     price_in: 10.0
     price_out: 50.0
+    price_cache_read: 0.25
     performance_score: 99
     supports_effort: true
     server_fallbacks: true
@@ -24,6 +26,7 @@ models:
     context: 1000000
     price_in: 4.0
     price_out: 20.0
+    price_cache_read: 0.20
     performance_score: 96
     supports_effort: true
     server_fallbacks: true

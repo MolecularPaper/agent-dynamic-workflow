@@ -22,8 +22,16 @@ class ModelInfo(BaseModel):
     vision: bool = False
     domains: list[str] = Field(default_factory=lambda: ["general"])
 
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        return round((input_tokens * self.price_in + output_tokens * self.price_out) / 1_000_000, 6)
+    price_cache_write: float | None = None  # default 1.25 x price_in
+    price_cache_read: float | None = None  # default 0.1 x price_in
+
+    def cost(self, input_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
+             cache_read_tokens: int = 0) -> float:
+        write = self.price_cache_write if self.price_cache_write is not None else self.price_in * 1.25
+        read = self.price_cache_read if self.price_cache_read is not None else self.price_in * 0.1
+        total = (input_tokens * self.price_in + output_tokens * self.price_out
+                 + cache_write_tokens * write + cache_read_tokens * read)
+        return round(total / 1_000_000, 6)
 
 
 class ModelCatalog:

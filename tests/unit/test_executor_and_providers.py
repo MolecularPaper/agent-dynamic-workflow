@@ -188,3 +188,26 @@ async def test_anthropic_request_shape_and_refusal():
     provider = AnthropicProvider(client=_fake_anthropic(refused, []))
     with pytest.raises(RefusalError):
         await provider.complete(req)
+
+
+async def test_cached_input_tokens_are_counted_in_cost():
+    from adw.llm.anthropic_provider import AnthropicProvider
+    from adw.llm.base import CompletionRequest
+
+    msg = SimpleNamespace(
+        stop_reason="tool_use", model="m",
+        content=[SimpleNamespace(type="tool_use", id="t1", name="submit",
+                                 input={"verdict": "APPROVE", "comments": ""})],
+        usage=SimpleNamespace(input_tokens=100, output_tokens=10, cache_creation_input_tokens=1000,
+                              cache_read_input_tokens=5000),
+    )
+    provider = AnthropicProvider(client=_fake_anthropic(msg, []))
+    out = await provider.complete(CompletionRequest(model="m", system="s", messages=[ChatMessage(role="user", content="x")],
+                                                    tools=[]))
+    assert out.usage.total_input == 6100
+    cat = ModelCatalog([ModelInfo(id="m", provider="anthropic", performance_score=50, price_in=4, price_out=20)])
+    ex = AgentExecutor({"anthropic": provider}, cat)
+    _, usage = await ex.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert usage.input_tokens == 6100
+    expected = (100 * 4 + 10 * 20 + 1000 * 4 * 1.25 + 5000 * 4 * 0.1) / 1e6
+    assert usage.usd == pytest.approx(expected)

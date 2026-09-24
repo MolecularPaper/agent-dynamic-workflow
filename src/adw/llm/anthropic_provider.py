@@ -113,7 +113,11 @@ class AnthropicProvider(LLMProvider):
             text=text,
             tool_calls=calls,
             stop_reason=str(message.stop_reason),
-            usage=TokenUsage(message.usage.input_tokens, message.usage.output_tokens),
+            usage=TokenUsage(
+                message.usage.input_tokens, message.usage.output_tokens,
+                getattr(message.usage, "cache_creation_input_tokens", 0) or 0,
+                getattr(message.usage, "cache_read_input_tokens", 0) or 0,
+            ),
             raw=[b for b in blocks if getattr(b, "type", "") != "fallback"],
             model=message.model,
         )
