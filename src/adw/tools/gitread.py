@@ -47,12 +47,13 @@ def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
         return await git.log(rng)
 
     def safe(func):
-        """Git failures (e.g. a ref that does not exist) become tool errors the model can correct."""
+        """Git failures (e.g. a ref that does not exist) and invalid regexes (e.g. a glob such as
+        ``*.py``) become tool errors the model can correct."""
         @functools.wraps(func)
         async def wrapper(**kwargs):
             try:
                 return await func(**kwargs)
-            except GitError as exc:
+            except (GitError, re.error) as exc:
                 return f"error: {exc}"
         return wrapper
 

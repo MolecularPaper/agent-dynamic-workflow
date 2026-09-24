@@ -139,3 +139,5 @@ async def test_gitread_missing_ref_is_a_tool_error(git: GitService):
                        ("git_log", {"ref": "adw/r1/missing/_team"})):
         out = await box.call(tool, args)
         assert out.startswith("error:"), (tool, out)
+    out = await box.call("list_files_at", {"ref": "main", "pattern": "*.py"})  # a glob is not a valid regex
+    assert out.startswith("error:") and "repeat" in out
