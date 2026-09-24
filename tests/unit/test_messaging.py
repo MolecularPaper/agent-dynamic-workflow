@@ -142,20 +142,26 @@ async def test_archived_threads_are_reused_and_reopened():
 
     from adw.messaging.discord_transport import find_thread
 
-    edits = []
+    edits, scans = [], []
 
     class Thread(SimpleNamespace):
         async def edit(self, **kwargs):
             edits.append((self.name, kwargs))
 
     class Channel:
+        id = 7
         threads = [Thread(name="active")]
 
         async def archived_threads(self, limit=None):
+            scans.append(limit)
             for t in (Thread(name="old"), Thread(name="dept-w1")):
                 yield t
 
-    assert (await find_thread(Channel(), "active")).name == "active" and edits == []
-    assert (await find_thread(Channel(), "dept-w1")).name == "dept-w1"
+    cache: dict = {}
+    channel = Channel()
+    assert (await find_thread(channel, "active", cache)).name == "active" and edits == [] and scans == []
+    assert (await find_thread(channel, "dept-w1", cache)).name == "dept-w1"
     assert edits == [("dept-w1", {"archived": False})]
-    assert await find_thread(Channel(), "missing") is None
+    assert await find_thread(channel, "missing", cache) is None
+    assert await find_thread(channel, "missing-too", cache) is None
+    assert scans == [None]  # the archive is scanned once per channel
