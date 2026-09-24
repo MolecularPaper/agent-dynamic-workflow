@@ -14,6 +14,8 @@ import yaml
 from pydantic import BaseModel, Field
 
 REGISTRY_PATH = ".adw/org/registry.yaml"
+# Files only the runtime may change: organization changes must go through HR and the Director.
+RUNTIME_OWNED_PATHS = (REGISTRY_PATH,)
 HR_DIVISION = "hr"
 HR_DEPARTMENT = "hr"
 

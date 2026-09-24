@@ -3,7 +3,8 @@
 ## 1. 보안 경계
 | 위협 | 대책 | 구현 |
 |---|---|---|
-| Worker의 작업 디렉터리 밖 파일 변경 | 경로 정규화 후 worktree 루트 포함 여부 확인. 절대경로, `..`, 심볼릭 링크, `.git` 차단 | `tools/fs.py`의 `Sandbox` |
+| Worker의 작업 디렉터리 밖 파일 변경 | 경로 정규화 후 worktree 루트 포함 여부 확인. 절대경로, `..`, 심볼릭 링크, `.git` 차단(대소문자 무시, `.git.`·`GIT~1` 같은 Windows 정규화 형태 포함) | `tools/fs.py`의 `Sandbox` |
+| Worker가 조직 레지스트리(`.adw/org/registry.yaml`)를 직접 수정해 HR·Director 승인을 우회 | 파일 도구가 쓰기를 거부하고, 명령 실행(테스트 등)으로 바뀐 경우에도 `commit_all`이 커밋 직전 기준 버전(병합 중이면 `MERGE_HEAD`)으로 되돌린다 | `domain/org.py`의 `RUNTIME_OWNED_PATHS`, `tools/fs.py`, `gitops/service.py` |
 | 임의 명령 실행 | shell 미사용(argv 실행), 허용목록 접두어, 연산자 문자 거부, 타임아웃 | `tools/shell.py` |
 | 비밀값 유출 | 명령 실행 환경에서 KEY/TOKEN/SECRET/PASSWORD 변수 제거. 비밀값은 환경 변수로만 읽고 설정 파일이나 메시지에 쓰지 않음 | `tools/shell.py`의 `scrubbed_env`, `config.py` |
 | 비-Worker의 파일 변경 | 쓰기 도구 미부여. 호출하면 `ToolDenied` | `tools/permissions.py` |

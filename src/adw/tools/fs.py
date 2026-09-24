@@ -6,28 +6,39 @@ import fnmatch
 import re
 from pathlib import Path
 
+from adw.domain.org import RUNTIME_OWNED_PATHS
 from adw.tools.base import Tool, ToolDenied, schema
+
+
+def _is_git_dir(name: str) -> bool:
+    """`.git` as case-insensitive filesystems and Windows path normalization see it
+    (`.GIT`, `.git.`, `.git `, the 8.3 name `GIT~1`)."""
+    folded = name.casefold().rstrip(". ")
+    return folded == ".git" or folded.startswith("git~")
 
 
 class Sandbox:
     def __init__(self, root: Path):
         self.root = root.resolve()
 
-    def resolve(self, rel: str) -> Path:
+    def resolve(self, rel: str, write: bool = False) -> Path:
         if not rel or Path(rel).is_absolute():
             raise ToolDenied("paths must be relative to the repository root")
         target = (self.root / rel).resolve()
         if target != self.root and self.root not in target.parents:
             raise ToolDenied(f"path escapes the worktree: {rel}")
-        parts = target.relative_to(self.root).parts
-        if parts and parts[0] == ".git":
+        relative = target.relative_to(self.root)
+        if relative.parts and _is_git_dir(relative.parts[0]):
             raise ToolDenied(".git is not accessible")
+        if write and relative.as_posix().casefold() in {p.casefold() for p in RUNTIME_OWNED_PATHS}:
+            raise ToolDenied(f"{relative.as_posix()} is maintained by the runtime; propose organization "
+                             "changes through your Leader instead")
         return target
 
     def iter_files(self):
         for p in sorted(self.root.rglob("*")):
             rel = p.relative_to(self.root)
-            if rel.parts and rel.parts[0] == ".git":
+            if rel.parts and _is_git_dir(rel.parts[0]):
                 continue
             if p.is_file() and not p.is_symlink():
                 yield rel.as_posix(), p
@@ -68,13 +79,13 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
         return "\n".join(hits) or "(no matches)"
 
     async def write_file(path: str, content: str) -> str:
-        f = box.resolve(path)
+        f = box.resolve(path, write=True)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(content, encoding="utf-8")
         return f"wrote {path} ({len(content)} chars)"
 
     async def edit_file(path: str, old: str, new: str) -> str:
-        f = box.resolve(path)
+        f = box.resolve(path, write=True)
         if not f.is_file():
             return f"error: {path} does not exist"
         text = f.read_text(encoding="utf-8")
@@ -85,7 +96,7 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
         return f"edited {path}"
 
     async def delete_file(path: str) -> str:
-        f = box.resolve(path)
+        f = box.resolve(path, write=True)
         if not f.is_file():
             return f"error: {path} does not exist"
         f.unlink()

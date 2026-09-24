@@ -152,3 +152,51 @@ async def test_remove_worktree_also_deletes_a_recreated_directory(git: GitServic
     (wt / "src" / "late.py").write_text("x = 1\n")
     await git.remove_worktree(branch)
     assert not wt.exists()
+
+
+def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
+    box = Sandbox(tmp_path)
+    for alias in (".GIT/config", ".git./config", ".Git", "GIT~1/HEAD"):  # case-insensitive / Windows forms
+        with pytest.raises(ToolDenied):
+            box.resolve(alias)
+    registry = ".adw/org/registry.yaml"
+    assert box.resolve(registry) == (tmp_path / registry).resolve()  # readable
+    for path in (registry, ".ADW/org/Registry.yaml"):
+        with pytest.raises(ToolDenied):
+            box.resolve(path, write=True)
+    box.resolve(".adw/org/ORG_CHART.md", write=True)  # the HR worker writes the chart
+
+
+async def test_commit_discards_worker_changes_to_the_registry(git: GitService, repo: Path):
+    registry = ".adw/org/registry.yaml"
+    await git.commit_file("main", registry, "version: runtime-1\n", "registry")
+    await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
+    wt = await git.ensure_worktree("adw/r1/develop.w1/core/alice.k1")
+    (wt / registry).write_text("version: forged\n")  # e.g. written by a test run, not by the file tools
+    (wt / "calc.py").write_text("x = 1\n")
+    (wt / ".adw/org/new.yaml").write_text("extra\n")
+    sha = await git.commit_all(wt, "work", "wkr", protected=(registry, ".adw/org/new.yaml"))
+    assert sha is not None
+    assert await git.read_file(sha, registry) == "version: runtime-1\n"
+    assert await git.read_file(sha, "calc.py") == "x = 1\n"
+    assert await git.read_file(sha, ".adw/org/new.yaml") is None and not (wt / ".adw/org/new.yaml").exists()
+
+
+async def test_commit_keeps_registry_updates_merged_from_the_parent(git: GitService, repo: Path):
+    registry = ".adw/org/registry.yaml"
+    await git.commit_file("main", registry, "version: runtime-1\n", "registry")
+    await git.commit_file("main", "shared.txt", "base\n", "shared")
+    worker = "adw/r1/develop.w1/core/alice.k1"
+    await git.create_branch(worker, "main")
+    wt = await git.ensure_worktree(worker)
+    (wt / "shared.txt").write_text("worker\n")
+    await git.commit_all(wt, "worker edit", "wkr")
+    await git.commit_file("main", "shared.txt", "parent\n", "parent edit")
+    await git.commit_file("main", registry, "version: runtime-2\n", "registry update")
+    conflicts = await git.merge_into_worktree(wt, "main", "wkr")
+    assert conflicts == ["shared.txt"]
+    (wt / "shared.txt").write_text("resolved\n")
+    (wt / registry).write_text("version: forged\n")
+    sha = await git.commit_all(wt, "resolve", "wkr", protected=(registry,))
+    assert await git.read_file(sha, registry) == "version: runtime-2\n"
+    assert await git.read_file(sha, "shared.txt") == "resolved\n"

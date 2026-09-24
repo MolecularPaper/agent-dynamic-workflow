@@ -10,12 +10,15 @@ Ref-changing operations are serialized with one asyncio lock.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
@@ -138,16 +141,36 @@ class GitService:
                 await self.run("worktree", "remove", "--force", str(wt), check=False)
             shutil.rmtree(self.worktree_path(branch), ignore_errors=True)
 
-    async def commit_all(self, worktree: Path, message: str, author: str) -> str | None:
-        """Stage everything in ``worktree`` and commit; returns the new sha or None when clean."""
+    async def commit_all(self, worktree: Path, message: str, author: str,
+                         protected: tuple[str, ...] = ()) -> str | None:
+        """Stage everything in ``worktree`` and commit; returns the new sha or None when clean.
+
+        ``protected`` paths are put back to the version the commit is based on (``MERGE_HEAD``
+        while a merge is in progress, so updates coming from the parent branch are kept), which
+        also catches changes made by commands such as a test run rather than by the file tools.
+        """
         async with self.lock:
             await self.run("add", "-A", cwd=worktree)
-            code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
+            for path in protected:
+                await self._restore(worktree, path, "MERGE_HEAD" if merging else "HEAD")
+            code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             if code == 0 and not merging:
                 return None
             await self.run("commit", "--no-verify", "-m", message, cwd=worktree, env=self.author_env(author))
             return await self.out("rev-parse", "HEAD", cwd=worktree)
+
+    async def _restore(self, worktree: Path, path: str, ref: str) -> None:
+        differs = (await self.run("diff", "--cached", "--quiet", ref, "--", path, cwd=worktree, check=False))[0] != 0
+        if not differs:
+            return
+        log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
+        exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
+        if exists:
+            await self.run("checkout", ref, "--", path, cwd=worktree)
+        else:
+            await self.run("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, cwd=worktree)
+            (worktree / path).unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ merging
     async def merge(self, target: str, source: str, message: str) -> MergeResult:

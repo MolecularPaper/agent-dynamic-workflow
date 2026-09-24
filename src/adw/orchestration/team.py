@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
 from adw.domain.envelope import Envelope, MsgType, Verdict
-from adw.domain.org import slugify
+from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
 from adw.gitops import naming
 from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, history_of
@@ -255,7 +255,8 @@ class WorkerAgent(AgentHandler):
         ])
         result, usage = await self.rt.llm(ctx, env.to, "worker_execute", prompt, WorkerResult, work_item=kwi,
                                           worktree=worktree, check=check if conflicts else None)
-        commit = await self.rt.git.commit_all(worktree, f"{kwi}: {result.summary}"[:200], f"adw {env.to}")
+        commit = await self.rt.git.commit_all(worktree, f"{kwi}: {result.summary}"[:200], f"adw {env.to}",
+                                              protected=RUNTIME_OWNED_PATHS)
         head = commit or await self.rt.git.rev(branch)
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, usage=usage, summary=result.summary[:1500],
