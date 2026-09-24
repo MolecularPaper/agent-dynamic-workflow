@@ -257,3 +257,18 @@ async def test_gemini_maps_retryable_errors_to_transient():
             await provider_raising(APIError(code)).complete(req)
     with pytest.raises(APIError):
         await provider_raising(APIError(400)).complete(req)
+
+
+def test_resume_does_not_wait_on_runs_that_cannot_finish():
+    from adw.orchestration.runtime import resume_wait_reason
+
+    directive = _msg(type=MsgType.DIRECTIVE)
+    assert resume_wait_reason(RunView([directive]), dispatched=3) is None
+    assert "no pending" in resume_wait_reason(RunView([directive]), dispatched=0)
+    assert "finished" in resume_wait_reason(RunView([directive, _msg(type=MsgType.FINAL_REPORT)]), 0)
+    assert "cancelled" in resume_wait_reason(RunView([directive, _msg(type=MsgType.CANCEL)]), 2)
+    question = StoredMessage(envelope=Envelope(run="r", sender="director", to="user", type=MsgType.QUESTION,
+                                               payload={"kind": "budget"}), message_id="q")
+    assert "answer" in resume_wait_reason(RunView([directive, question]), 2)
+    answered = _msg(type=MsgType.ANSWER, reply_to=question.envelope.id)
+    assert resume_wait_reason(RunView([directive, question, answered]), 2) is None

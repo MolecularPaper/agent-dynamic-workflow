@@ -111,8 +111,12 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
 
 
 @app.command()
-def resume(run_id: str, project: Path = ProjectOpt) -> None:
+def resume(run_id: str,
+           timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
+           project: Path = ProjectOpt) -> None:
     """Rebuild a run from its Discord history and continue unprocessed messages."""
+    from adw.orchestration.runtime import resume_wait_reason
+
     root = _root(project)
 
     async def go() -> None:
@@ -120,8 +124,16 @@ def resume(run_id: str, project: Path = ProjectOpt) -> None:
         await runtime.start()
         count = await runtime.resume(run_id)
         typer.echo(f"re-dispatched {count} pending messages")
-        await runtime.wait_finished(run_id)
+        reason = resume_wait_reason(await runtime.view(run_id), count)
+        if reason:
+            typer.echo(f"not waiting: {reason}")
+        else:
+            try:
+                await runtime.wait_finished(run_id, timeout or None)
+            except TimeoutError:
+                typer.echo(f"still running after {timeout:g}s; `adw serve` continues it")
         typer.echo(await runtime.status(run_id))
+        await runtime.messenger.close()
 
     asyncio.run(go())
 
