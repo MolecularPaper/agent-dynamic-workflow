@@ -74,6 +74,11 @@ async def test_full_workflow(repo):
     assert not view.unacked_actionable()
     assert view.total_usage().usd > 0
 
+    # worker worktrees were removed at the end of the run; branches are kept by default
+    assert f"adw/{run}/" not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+    assert "adw__" not in " ".join(p.name for p in (repo.parent / "worktrees").glob("*"))
+    assert len(sh("git", "for-each-ref", "--format=%(refname)", f"refs/heads/adw/{run}/", cwd=repo).split()) > 1
+
     # the run branch was pushed to the remote
     assert sh("git", "ls-remote", "origin", base, cwd=repo)
     assert calc.strip().startswith("def add") and CALC_RESOLVED.split("\n")[-2] in calc
@@ -178,3 +183,17 @@ async def test_department_merge_race_sends_the_leader_down_the_sync_path(repo):
     review = view.last(MsgType.REVIEW, work_item="W1/develop/core")
     assert review.payload["verdict"] == Verdict.FEEDBACK.value
     assert review.payload["conflict"]["files"] == ["calc.py"] and review.payload["conflict"]["sync_ref"].endswith("/_dept")
+
+
+async def test_cleanup_deletes_intermediate_branches_unless_kept(repo):
+    rt, messenger, provider, pr = build_runtime(repo, Scenario())
+    rt.cfg.git.keep_branches = False
+    run = await rt.start_run("main", "Build a calculator")
+    ctx = await rt.context(run)
+    worker = f"adw/{run}/develop.w1/core/_team"
+    await rt.git.create_branch(worker, ctx.work_branch)
+    await rt.git.ensure_worktree(worker)
+    await rt.cleanup_run(ctx)
+    remaining = sh("git", "for-each-ref", "--format=%(refname:short)", f"refs/heads/adw/{run}/", cwd=repo).split()
+    assert remaining == [ctx.work_branch]
+    assert worker not in sh("git", "worktree", "list", "--porcelain", cwd=repo)

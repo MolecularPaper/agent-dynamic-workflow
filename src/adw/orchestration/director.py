@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
@@ -14,6 +15,7 @@ from adw.orchestration.runtime import RunContext, render
 from adw.orchestration.status import render_status
 
 ME = "director"
+log = logging.getLogger(__name__)
 
 
 WORK_ORDER_ID = re.compile(r"W[0-9]+")
@@ -268,3 +270,7 @@ class DirectorAgent(AgentHandler):
                            summary=summary[:1800],
                            payload={**report.model_dump(), "checks": checks, "pr_url": pr_url,
                                     "delivery_error": delivery_error})
+        try:
+            await self.rt.cleanup_run(ctx)
+        except Exception:  # noqa: BLE001 - cleanup must not fail a delivered run
+            log.exception("cleanup of run %s failed", ctx.run)

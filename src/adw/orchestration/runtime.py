@@ -370,6 +370,18 @@ class Runtime:
             return None
         return await self.pr_creator.create(remote, ctx.work_branch, ctx.base_branch, title, body)
 
+    async def cleanup_run(self, ctx: RunContext) -> None:
+        """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
+        intermediate branches (already merged upward). The run branch itself is always kept."""
+        branches = await self.git.list_branches(f"adw/{ctx.run}/")
+        for branch in branches:
+            await self.git.remove_worktree(branch)
+        await self.git.run("worktree", "prune", check=False)
+        if not self.cfg.git.keep_branches:
+            for branch in branches:
+                if branch != ctx.work_branch:
+                    await self.git.delete_branch(branch)
+
     # ------------------------------------------------------------------ resume / commands
     async def resume(self, run: str) -> int:
         await self.messenger.load_run(run)

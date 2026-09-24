@@ -27,6 +27,7 @@
 - 이미 포함된 브랜치는 병합하지 않는다(`is_ancestor`).
 - ref를 바꾸는 모든 작업은 단일 asyncio 락으로 직렬화한다.
 - worktree는 Worker 브랜치에만 만든다(출처 R9). 경로는 `~/.adw/worktrees/<project>/<branch 치환>`이다.
+- run이 끝나면(`DirectorAgent.finalize` → `Runtime.cleanup_run`) 그 run의 worktree를 모두 제거한다. `git.keep_branches: false`이면 이미 상위로 병합된 중간 브랜치(Department·Team·Worker)도 삭제한다. 작업용 브랜치(`adw/<run>/_base`)는 PR의 head이므로 항상 남긴다.
 
 ## 3. 충돌 해결(자식 브랜치 쪽에서 해결)
 | 충돌 지점 | 감지 | 해결 |
