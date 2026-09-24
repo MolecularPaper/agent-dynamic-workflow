@@ -130,3 +130,12 @@ async def test_merge_into_worktree_reports_non_conflict_failures(git: GitService
     wt = await git.ensure_worktree("adw/r1/d.w1/t/a.k1")
     with pytest.raises(GitError):
         await git.merge_into_worktree(wt, "adw/r1/does-not-exist", "adw test")
+
+
+async def test_gitread_missing_ref_is_a_tool_error(git: GitService):
+    box = toolbox_for(Role.MANAGER, "mgr:x", git=git, run="r1", base_branch="main")
+    for tool, args in (("view_diff", {"base": "main", "head": "adw/r1/missing/_team"}),
+                       ("list_files_at", {"ref": "adw/r1/missing/_team"}),
+                       ("git_log", {"ref": "adw/r1/missing/_team"})):
+        out = await box.call(tool, args)
+        assert out.startswith("error:"), (tool, out)

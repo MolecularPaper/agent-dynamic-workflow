@@ -6,9 +6,10 @@ reviewer cannot be steered into reading unrelated history or passing options.
 
 from __future__ import annotations
 
+import functools
 import re
 
-from adw.gitops.service import GitService
+from adw.gitops.service import GitError, GitService
 from adw.tools.base import Tool, ToolDenied, schema
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._/@^~-]+$")
@@ -44,6 +45,20 @@ def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
     async def git_log(ref: str, since: str = "") -> str:
         rng = f"{check(since)}..{check(ref)}" if since else check(ref)
         return await git.log(rng)
+
+    def safe(func):
+        """Git failures (e.g. a ref that does not exist) become tool errors the model can correct."""
+        @functools.wraps(func)
+        async def wrapper(**kwargs):
+            try:
+                return await func(**kwargs)
+            except GitError as exc:
+                return f"error: {exc}"
+        return wrapper
+
+    view_diff, read_file_at, list_files_at, grep_at, git_log = (
+        safe(view_diff), safe(read_file_at), safe(list_files_at), safe(grep_at), safe(git_log)
+    )
 
     return [
         Tool("view_diff", "Show the diff introduced by `head` relative to its merge-base with `base`.",
