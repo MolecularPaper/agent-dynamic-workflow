@@ -43,3 +43,16 @@ def test_status_and_cancel_do_not_need_llm_keys(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["status", "r1", "--project", str(root)])
     assert result.exit_code == 0, result.output
+
+
+def test_models_sync_explains_a_provider_that_cannot_list_models(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from adw.llm.claude_code_provider import ClaudeCodeProvider
+
+    root = _project(tmp_path)
+    monkeypatch.setattr("adw.agents.factory.build_providers",
+                        lambda cfg, catalog: {"anthropic": ClaudeCodeProvider(sdk=SimpleNamespace())})
+    result = runner.invoke(app, ["models", "sync", "--project", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "claude_code cannot list models; add them to the catalog by hand" in result.output

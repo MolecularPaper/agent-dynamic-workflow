@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import re
+from typing import Any
 
 from adw.gitops.service import GitError, GitService
 from adw.tools.base import Tool, ToolDenied, schema
@@ -46,7 +47,7 @@ def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
         rng = f"{check(since)}..{check(ref)}" if since else check(ref)
         return await git.log(rng)
 
-    def safe(func):
+    def safe(func: Any) -> Any:
         """Git failures (e.g. a ref that does not exist) and invalid regexes (e.g. a glob such as
         ``*.py``) become tool errors the model can correct."""
         @functools.wraps(func)

@@ -120,6 +120,7 @@ class DivisionLogic(AgentHandler):
             decision, usage = await self.rt.llm(ctx, head, "division_review", prompt, ReviewDecision, work_item=wi,
                                                 extra_role=self.extra_role(head))
             verdict, comments = await self.enforce_limits(env, view, wi, head, decision.verdict, decision.comments)
+        commit = None
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(ctx.work_branch, dept_branch, f"Merge {wi} into run branch")
             if not result.merged:  # raced with another merge
@@ -129,12 +130,13 @@ class DivisionLogic(AgentHandler):
                                                               "conflict": {"sync_ref": ctx.work_branch,
                                                                            "files": result.conflicts}})
                 return
+            commit = result.commit
         await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,
                            summary=comments[:1500], payload={"verdict": verdict.value, "comments": comments})
         if verdict == Verdict.APPROVE:
             await self.rt.send(env.run, MsgType.MERGE_NOTICE, head, "log", work_item=wi, branch=ctx.work_branch,
                                summary=env.payload.get("summary", "")[:1000],
-                               payload={"source": dept_branch, "target": ctx.work_branch, "commit": result.commit})
+                               payload={"source": dept_branch, "target": ctx.work_branch, "commit": commit})
         elif verdict == Verdict.REJECT:
             await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
         await self.schedule(ctx, head, parent_wi)

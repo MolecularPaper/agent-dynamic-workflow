@@ -125,3 +125,6 @@ class AgentLoopProvider(ABC):
     @abstractmethod
     async def run_agent(self, *, model: str, system: str, prompt: str, handlers: list[ToolHandler],
                         effort: str | None, max_turns: int, done: Callable[[], bool]) -> AgentLoopOutcome: ...
+
+    async def list_models(self) -> list[str]:
+        raise LLMError(f"{self.name} cannot list models; add them to the catalog by hand")

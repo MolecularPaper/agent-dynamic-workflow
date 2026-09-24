@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from adw.agents.schemas import NewTeamSpec, NewWorkerSpec, OrgAssessment, ReviewDecision
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
 from adw.domain.org import HR_DIVISION
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.division import DivisionLogic
@@ -72,7 +72,7 @@ class HRAgent(AgentHandler):
         await self.assess(env, feedback=env.payload)
 
     # ------------------------------------------------------------------ team / worker creation
-    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict) -> tuple[Verdict, str, object]:
+    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict) -> tuple[Verdict, str, Usage]:
         ctx = await self.ctx(env)
         view = await self.view(env)
         prompt = render(f"A {kind} creation plan was submitted. Review it.", [

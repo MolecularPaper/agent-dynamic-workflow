@@ -178,8 +178,7 @@ class DirectorAgent(AgentHandler):
         orders = [w.model_dump() for w in plan.work_orders]
         org_changed = any(
             e.type == MsgType.REVIEW and e.payload.get("scope") == "org" and e.verdict == Verdict.APPROVE
-            and view.get(e.reply_to or "") is not None
-            and view.get(e.reply_to or "").type == MsgType.ORG_PROPOSAL
+            and getattr(view.get(e.reply_to or ""), "type", None) == MsgType.ORG_PROPOSAL
             for e in view.envelopes
         )
         if org_changed and not any(o["division"] == HR_DIVISION for o in orders):

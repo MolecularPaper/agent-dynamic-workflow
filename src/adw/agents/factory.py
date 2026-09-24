@@ -8,7 +8,7 @@ from adw.agents.executor import AgentExecutor
 from adw.config import AdwConfig
 from adw.gitops.pr import GitHubPullRequests
 from adw.gitops.service import GitService
-from adw.llm.base import LLMProvider
+from adw.llm.base import AgentLoopProvider, LLMProvider
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
@@ -19,8 +19,8 @@ def load_catalog(cfg: AdwConfig, project_root: Path) -> ModelCatalog:
     return ModelCatalog.load(extra if extra.is_absolute() else project_root / extra)
 
 
-def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvider]:
-    providers: dict[str, LLMProvider] = {}
+def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvider | AgentLoopProvider]:
+    providers: dict[str, LLMProvider | AgentLoopProvider] = {}
     fallback_models = frozenset(m.id for m in catalog.all() if m.server_fallbacks)
     for name, pc in cfg.models.providers.items():
         if not pc.available():
