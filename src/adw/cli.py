@@ -255,7 +255,8 @@ def models_sync(project: Path = ProjectOpt) -> None:
     providers = build_providers(cfg, catalog)
     path = root / (cfg.models.catalog_path or ".adw/models.yaml")
     data = yaml.safe_load(path.read_text()) if path.exists() else {}
-    data = data or {"models": []}
+    data = data if isinstance(data, dict) else {}  # load_catalog above already rejected other shapes
+    data["models"] = data.get("models") or []  # the operator may have emptied or dropped the list
     known = {m["id"] for m in data["models"]} | {m.id for m in catalog.all()}
 
     async def go() -> int:
@@ -290,11 +291,7 @@ def models_check(project: Path = ProjectOpt) -> None:
     cfg = AdwConfig.load(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
-    try:
-        router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
-    except SetupError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
     if not available:

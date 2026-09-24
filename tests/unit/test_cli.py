@@ -146,3 +146,24 @@ def test_an_invalid_operator_model_catalog_is_reported_in_one_line(tmp_path, mon
             result = runner.invoke(app, [*args, "--project", str(root)])
             assert result.exit_code == 1, (text, args, result.output)
             assert result.output.startswith(f"error: {catalog}:") and "Traceback" not in result.output
+
+
+def test_models_sync_accepts_an_emptied_operator_catalog(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import yaml
+
+    root = _project(tmp_path)
+    catalog = root / ".adw/models.yaml"
+
+    async def list_models():
+        return ["new-model"]
+
+    monkeypatch.setattr("adw.agents.factory.build_providers",
+                        lambda cfg, catalog: {"local": SimpleNamespace(list_models=list_models)})
+    for text in ("models:\n", "models: {}\n", "other: 1\n"):  # emptied list, empty mapping, key dropped
+        catalog.write_text(text)
+        result = runner.invoke(app, ["models", "sync", "--project", str(root)])
+        assert result.exit_code == 0, (text, result.output)
+        added = yaml.safe_load(catalog.read_text())["models"]
+        assert added == [{"id": "new-model", "provider": "local", "performance_score": None}]
