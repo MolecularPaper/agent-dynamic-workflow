@@ -103,6 +103,10 @@ def test_openai_wire_format():
     assert wire[0] == {"role": "system", "content": "sys"}
     assert wire[2]["tool_calls"][0]["function"]["arguments"] == '{"path": "a"}'
     assert wire[3] == {"role": "tool", "tool_call_id": "c1", "content": "data"}
+    assert wire[2]["content"] is None  # null is valid next to tool_calls
+
+    empty = openai_compat_provider._to_wire("sys", [ChatMessage(role="assistant", content="")])
+    assert empty[1] == {"role": "assistant", "content": "(no text)"}  # neither text nor tool calls
 
 
 def _msg(**kw) -> StoredMessage:

@@ -30,7 +30,10 @@ def _to_wire(system: str, messages: list[ChatMessage]) -> list[dict[str, Any]]:
         if msg.role == "tool":
             wire.append({"role": "tool", "tool_call_id": msg.tool_call_id, "content": msg.content})
         elif msg.role == "assistant":
-            item: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
+            # content may only be null next to tool_calls; an empty turn (the executor nudges after it)
+            # gets a placeholder, as in the Anthropic adapter
+            item: dict[str, Any] = {"role": "assistant",
+                                    "content": msg.content or (None if msg.tool_calls else "(no text)")}
             if msg.tool_calls:
                 item["tool_calls"] = [
                     {"id": c.id, "type": "function",
