@@ -167,6 +167,36 @@ async def test_archived_threads_are_reused_and_reopened():
     assert scans == [None]  # the archive is scanned once per channel
 
 
+async def test_a_thread_archived_after_the_scan_is_still_found():
+    from types import SimpleNamespace
+
+    from adw.messaging.discord_transport import find_thread
+
+    scans = []
+
+    class Thread(SimpleNamespace):
+        async def edit(self, **kwargs):
+            pass
+
+    class Channel:
+        id = 7
+        threads = [Thread(name="dept-w1")]
+        archive: list = []
+
+        async def archived_threads(self, limit=None):
+            scans.append(limit)
+            for t in self.archive:
+                yield t
+
+    cache: dict = {}
+    channel = Channel()
+    assert await find_thread(channel, "new-run", cache) is None  # the first scan sees dept-w1 as active
+    channel.archive, channel.threads = channel.threads, []  # Discord auto-archives it days later
+    assert (await find_thread(channel, "dept-w1", cache)).name == "dept-w1"
+    assert await find_thread(channel, "another-new-run", cache) is None
+    assert len(scans) == 2  # rescanned only for the thread that was active at the first scan
+
+
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     from adw.config import DiscordConfig
     from adw.messaging.discord_transport import DiscordMessenger

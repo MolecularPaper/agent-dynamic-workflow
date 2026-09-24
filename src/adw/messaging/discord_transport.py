@@ -101,7 +101,7 @@ class DiscordMessenger(Messenger):
         self._webhooks: dict[int, discord.Webhook] = {}
         self._trusted_webhooks: set[int] = set()
         self._threads: dict[tuple[str, str], discord.Thread] = {}
-        self._archived: dict[int, dict[str, discord.Thread]] = {}  # channel id -> archived threads by name
+        self._archived: dict[int, ArchiveSnapshot] = {}  # channel id -> archived threads by name
         self._channels: dict[str, discord.abc.GuildChannel] = {}
         self._cache: dict[str, list[StoredMessage]] = {}
         self._channel_of: dict[str, int] = {}  # envelope id -> channel/thread id of its message
@@ -349,20 +349,35 @@ class DiscordMessenger(Messenger):
         return hook
 
 
-async def find_thread(channel: Any, name: str, archived: dict[int, dict[str, Any]]) -> Any:
+@dataclass
+class ArchiveSnapshot:
+    """A channel's archived threads by name, and the names that were still active when it was taken."""
+
+    threads: dict[str, Any]
+    active: set[str]
+
+
+async def _snapshot(channel: Any) -> ArchiveSnapshot:
+    return ArchiveSnapshot({t.name: t async for t in channel.archived_threads(limit=None)},
+                           {t.name for t in getattr(channel, "threads", [])})
+
+
+async def find_thread(channel: Any, name: str, archived: dict[int, ArchiveSnapshot]) -> Any:
     """Existing thread of ``channel`` named ``name``, active or archived (an archived one is reopened),
     so a run keeps one thread per destination after Discord auto-archives it.
 
     The archive is scanned once per channel and kept in ``archived``: a new run looks up threads
     that do not exist yet, and rescanning an ever-growing archive for each would slow every run
-    down (the caller holds the messenger-wide thread lock).
+    down (the caller holds the messenger-wide thread lock). It is rescanned only when the missing
+    thread was active at the last scan, i.e. Discord archived it since (a run resumed after days).
     """
     for t in getattr(channel, "threads", []):
         if t.name == name:
             return t
-    if channel.id not in archived:
-        archived[channel.id] = {t.name: t async for t in channel.archived_threads(limit=None)}
-    found = archived[channel.id].pop(name, None)
+    snapshot = archived.get(channel.id)
+    if snapshot is None or (name not in snapshot.threads and name in snapshot.active):
+        snapshot = archived[channel.id] = await _snapshot(channel)
+    found = snapshot.threads.pop(name, None)
     if found is not None:
         await found.edit(archived=False)
     return found
