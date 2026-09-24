@@ -45,16 +45,3 @@ def worker_branch(run: str, work_item: str, worker_id: str) -> str:
     wo, dept, team, task = work_item.split("/")[:4]
     _check(worker_id, task.lower())
     return f"{team_branch(run, f'{wo}/{dept}/{team}').rsplit('/', 1)[0]}/{worker_id}.{task.lower()}"
-
-
-def branch_for(run: str, work_item: str, worker_id: str | None = None) -> str:
-    n = work_item.count("/") + 1
-    if n == 1:
-        return base_branch(run)
-    if n == 2:
-        return dept_branch(run, work_item)
-    if n == 3:
-        return team_branch(run, work_item)
-    if worker_id is None:
-        raise ValueError("worker branches need the worker id")
-    return worker_branch(run, work_item, worker_id)

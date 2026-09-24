@@ -200,3 +200,35 @@ async def test_commit_keeps_registry_updates_merged_from_the_parent(git: GitServ
     sha = await git.commit_all(wt, "resolve", "wkr", protected=(registry,))
     assert await git.read_file(sha, registry) == "version: runtime-2\n"
     assert await git.read_file(sha, "shared.txt") == "resolved\n"
+
+
+async def test_pull_request_creation_is_idempotent_and_reports_github_errors():
+    import httpx
+
+    from adw.gitops.pr import GitHubPullRequests
+
+    seen: list[httpx.Request] = []
+
+    def github(existing: list[dict], status: int = 422):
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            if request.method == "POST":
+                if status == 201:
+                    return httpx.Response(201, json={"html_url": "https://github.com/o/r/pull/1"})
+                return httpx.Response(status, json={"message": "Validation Failed",
+                                                    "errors": [{"message": "A pull request already exists"}]})
+            return httpx.Response(200, json=existing)
+        return httpx.MockTransport(handler)
+
+    remote = "https://github.com/o/r.git"
+    created = GitHubPullRequests("tok", transport=github([], status=201))
+    assert await created.create(remote, "adw/r1/_base", "main", "t", "b") == "https://github.com/o/r/pull/1"
+    assert seen[0].headers["authorization"] == "Bearer tok" and seen[0].headers["x-github-api-version"]
+
+    resumed = GitHubPullRequests("tok", transport=github([{"html_url": "https://github.com/o/r/pull/7"}]))
+    assert await resumed.create(remote, "adw/r1/_base", "main", "t", "b") == "https://github.com/o/r/pull/7"
+    assert seen[-1].url.params["head"] == "o:adw/r1/_base" and seen[-1].url.params["base"] == "main"
+
+    rejected = GitHubPullRequests("tok", transport=github([]))
+    with pytest.raises(RuntimeError, match="A pull request already exists"):
+        await rejected.create(remote, "adw/r1/_base", "main", "t", "b")
