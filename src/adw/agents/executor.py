@@ -161,12 +161,13 @@ class AgentExecutor:
         final: list[T] = []
 
         async def submit(args: dict[str, Any]) -> tuple[str, bool]:
+            candidate: T | None = None
             try:
                 candidate = output.model_validate(args)
                 problem = await check(candidate) if check else None
             except ValidationError as exc:
                 problem = f"invalid submission: {exc.errors(include_url=False)}"
-            if problem:
+            if problem or candidate is None:
                 return f"error: {problem}", True
             final[:] = [candidate]
             return "accepted; this turn is complete, stop now", False

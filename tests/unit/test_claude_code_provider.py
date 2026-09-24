@@ -128,7 +128,8 @@ async def test_claude_code_provider_options_nudge_and_usage():
     async def script(rec, n, RateLimitEvent, ResultMessage):
         if n == 2:  # answered in text first; submits after the nudge
             await rec.tools["submit"]({"verdict": "APPROVE", "comments": "ok"})
-        return [result(ResultMessage)]
+        # measured on claude-agent-sdk 0.2.159: usage is per query, total_cost_usd is cumulative
+        return [result(ResultMessage, total_cost_usd=0.001 * n)]
 
     sdk, rec = fake_sdk(script)
     loop = ClaudeCodeProvider(sdk=sdk)
@@ -201,3 +202,23 @@ async def test_live_claude_code_turn():
         agent="a", model="claude-haiku-4-5", system="You review changes.",
         prompt="The change is trivially correct. Approve it with a one-word comment.", output=ReviewDecision)
     assert out.verdict == Verdict.APPROVE and usage.input_tokens > 0
+
+
+async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
+    rt, messenger, provider, pr = build_runtime(repo, Scenario())
+    rt._limit_until = time.time() + 3600
+    seen = []
+
+    class Director:
+        async def handle(self, env):
+            seen.append(env.type)
+
+    rt.handlers["director"] = Director()
+    rt.handlers["wkr"] = Director()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    task = await rt.send("r1", MsgType.TASK, "ldr:d/t", "wkr:d/t/w", work_item="W1/d/t/K1")
+    cancel = await rt.send("r1", MsgType.CANCEL, "user", "director")
+    history = {m.envelope.id: m for m in await messenger.history("r1")}
+    await rt._process(history[task.id])
+    await rt._process(history[cancel.id])
+    assert seen == [MsgType.CANCEL]  # the task waits for the reset, the cancel is handled now

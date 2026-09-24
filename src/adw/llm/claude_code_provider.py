@@ -105,8 +105,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
                     elif isinstance(m, sdk.ResultMessage):
                         result = m
                 if result is not None:
-                    usage = _add(usage, _usage(result.usage))
-                    usd += result.total_cost_usd or 0.0
+                    usage = _add(usage, _usage(result.usage))  # usage is per query
+                    usd = result.total_cost_usd or usd  # cost is cumulative over the client session
                 failed = result is None or result.is_error
                 # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
                 # just went over its limit), so it only means a pause when the turn itself failed.

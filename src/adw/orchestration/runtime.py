@@ -143,6 +143,8 @@ class Runtime:
         self._stopped = True
         if self._limit_timer is not None:
             self._limit_timer.cancel()
+        if self._limit_task is not None:
+            self._limit_task.cancel()
         for task in self._tasks.values():
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
@@ -207,7 +209,7 @@ class Runtime:
         if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
             await self.messenger.ack(env.run, env.id)
             return
-        if self._limit_until is not None:  # waiting for the plan usage limit to reset
+        if self._limit_until is not None and env.type != MsgType.CANCEL:  # waiting for the usage limit reset
             self._limit_runs.add(env.run)
             return  # left unacked; re-dispatched by _resume_after_limit
         try:
