@@ -9,7 +9,7 @@ from adw.agents.schemas import DeptPlan, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
 from adw.domain.work import RunView
 from adw.llm import anthropic_provider, openai_compat_provider
-from adw.llm.base import ChatMessage, TransientLLMError
+from adw.llm.base import ChatMessage, CompletionRequest, TransientLLMError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FakeProvider
 
@@ -229,3 +229,31 @@ async def test_agent_error_carries_spend_so_far():
     with pytest.raises(AgentError) as info:
         await ex.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
     assert info.value.usage.input_tokens == 1000 and isinstance(info.value.__cause__, RuntimeError)
+
+
+async def test_gemini_maps_retryable_errors_to_transient():
+    from adw.llm.gemini_provider import GeminiProvider
+
+    class APIError(Exception):
+        def __init__(self, code):
+            super().__init__(f"{code} error")
+            self.code = code
+
+    class Types:
+        GenerateContentConfig = staticmethod(lambda **kw: kw)
+
+    def provider_raising(exc):
+        async def generate_content(**kwargs):
+            raise exc
+
+        p = object.__new__(GeminiProvider)
+        p._types, p._api_error = Types, APIError
+        p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+        return p
+
+    req = CompletionRequest(model="g", system="s", messages=[], tools=[])
+    for code in (429, 503):
+        with pytest.raises(TransientLLMError):
+            await provider_raising(APIError(code)).complete(req)
+    with pytest.raises(APIError):
+        await provider_raising(APIError(400)).complete(req)

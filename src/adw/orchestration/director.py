@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
@@ -12,6 +14,9 @@ from adw.orchestration.runtime import RunContext, render
 from adw.orchestration.status import render_status
 
 ME = "director"
+
+
+WORK_ORDER_ID = re.compile(r"W[0-9]+")
 
 
 def next_free_id(taken: set[str]) -> str:
@@ -26,13 +31,15 @@ def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set
 
     Orders for unknown divisions are dropped (they could never be routed and would block
     finalization); ids colliding with existing orders are renamed, references between the new
-    orders follow the rename, and dependencies on unknown ids are removed.
+    orders follow the rename, and dependencies on unknown ids are removed. Ids that are not of the
+    form ``W<n>`` are renamed too, since work item ids become git branch components.
     """
     accepted = [dict(w) for w in follow_ups if w.get("division") in divisions]
     taken = set(known)
     renamed: dict[str, str] = {}
     for wo in accepted:
-        new_id = wo["id"] if wo["id"] not in taken else next_free_id(taken)
+        ok = WORK_ORDER_ID.fullmatch(wo["id"]) and wo["id"] not in taken
+        new_id = wo["id"] if ok else next_free_id(taken)
         renamed[wo["id"]] = new_id
         wo["id"] = new_id
         taken.add(new_id)
@@ -149,6 +156,9 @@ class DirectorAgent(AgentHandler):
             ids = [w.id for w in plan.work_orders]
             if len(set(ids)) != len(ids) or not ids:
                 return "work order ids must be unique and at least one work order is required"
+            malformed = [i for i in ids if not WORK_ORDER_ID.fullmatch(i)]
+            if malformed:
+                return f"work order ids must look like W1, W2, ... (got {malformed})"
             bad = [w.division for w in plan.work_orders if w.division not in divisions]
             if bad:
                 return f"unknown divisions {bad}; valid: {divisions}"

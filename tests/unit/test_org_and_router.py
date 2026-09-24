@@ -143,3 +143,7 @@ def test_next_free_id_skips_gaps():
     out = normalize_follow_ups([{"id": "W1", "division": "hr", "depends_on": []}],
                                known={"W1", "W2", "W4"}, divisions={"hr"})
     assert out[0]["id"] == "W3"
+    malformed = normalize_follow_ups([{"id": "fix/auth", "division": "hr", "depends_on": []},
+                                      {"id": "W9", "division": "hr", "depends_on": ["fix/auth"]}],
+                                     known={"W1"}, divisions={"hr"})
+    assert [w["id"] for w in malformed] == ["W2", "W9"] and malformed[1]["depends_on"] == ["W2"]

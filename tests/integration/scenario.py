@@ -54,6 +54,10 @@ class Scenario:
         return self.submit(verdict="APPROVE", comments="ok")
 
     def director_dispatch(self, req, step, agent, wi, n):
+        if step == 0:  # a malformed id must come back as a correctable tool error
+            return self.submit(work_orders=[{"id": "W 1 (calc)", "division": "engineering", "objective": "x",
+                                             "depends_on": []}])
+        assert "must look like W1" in req.messages[-1].content
         return self.submit(work_orders=[
             {"id": "W1", "division": "engineering", "objective": "Implement calc.py with add/sub and tests",
              "depends_on": []},

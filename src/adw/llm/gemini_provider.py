@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
+
 from adw.llm.base import (
     ChatMessage,
     Completion,
@@ -15,18 +17,22 @@ from adw.llm.base import (
     LLMProvider,
     TokenUsage,
     ToolCall,
+    TransientLLMError,
 )
+
+RETRYABLE = frozenset({408, 409, 429})
 
 
 class GeminiProvider(LLMProvider):
     def __init__(self, api_key: str | None):
         try:
             from google import genai
-            from google.genai import types
+            from google.genai import errors, types
         except ImportError as exc:  # pragma: no cover - depends on optional extra
             raise LLMError("google-genai is not installed; install the 'gemini' extra") from exc
         self.name = "gemini"
         self._types = types
+        self._api_error = errors.APIError
         self.client = genai.Client(api_key=api_key)
 
     def _contents(self, messages: list[ChatMessage]) -> list[Any]:
@@ -57,9 +63,17 @@ class GeminiProvider(LLMProvider):
                 ])
             ] if request.tools else None,
         )
-        resp = await self.client.aio.models.generate_content(
-            model=request.model, contents=self._contents(request.messages), config=config
-        )
+        try:
+            resp = await self.client.aio.models.generate_content(
+                model=request.model, contents=self._contents(request.messages), config=config
+            )
+        except self._api_error as exc:
+            code = getattr(exc, "code", 0) or 0
+            if code in RETRYABLE or code >= 500:
+                raise TransientLLMError(str(exc)) from exc
+            raise
+        except httpx.TransportError as exc:
+            raise TransientLLMError(str(exc)) from exc
         calls = [
             ToolCall(id=fc.id or f"call_{i}", name=fc.name, arguments=dict(fc.args or {}))
             for i, fc in enumerate(resp.function_calls or [])

@@ -236,12 +236,16 @@ class ManagerAgent(AgentHandler):
                                             work_item=twi)
         verdict, comments = await self.enforce_limits(env, view, twi, env.to, decision.verdict, decision.comments)
         merge_commit = None
+        conflict = None
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(dept_branch, team_branch, f"Merge {twi} into department")
-            if not result.merged:
+            if not result.merged:  # raced with another team's merge: send the leader down the sync path
                 verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
+                conflict = {"sync_ref": dept_branch, "files": result.conflicts}
             merge_commit = result.commit
         payload = {"verdict": verdict.value, "comments": comments, "required_changes": decision.required_changes}
+        if conflict:
+            payload["conflict"] = conflict
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id, usage=usage,
                            summary=comments[:1500], payload=payload)
         if verdict == Verdict.APPROVE:

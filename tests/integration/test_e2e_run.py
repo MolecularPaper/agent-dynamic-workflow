@@ -153,3 +153,28 @@ async def test_failed_turn_spend_is_recorded_on_the_error(repo):
     error = next(e for e in view.of_type(MsgType.ERROR))
     assert error.usage is not None and error.usage.input_tokens > 0 and error.usage.usd > 0
     assert view.total_usage().usd == error.usage.usd
+
+
+async def test_department_merge_race_sends_the_leader_down_the_sync_path(repo):
+    from adw.domain.envelope import Envelope
+    from adw.gitops.service import MergeResult
+
+    approve = [("submit", {"verdict": "APPROVE", "comments": "ok"})]
+    rt, messenger, provider, pr = build_runtime(repo, lambda req, step: approve)
+    run = await rt.start_run("main", "Build a calculator")
+    await rt.context(run)
+
+    async def can_merge(target, source):
+        return MergeResult(merged=True)
+
+    async def merge(target, source, message):  # another team merged first
+        return MergeResult(merged=False, conflicts=["calc.py"])
+
+    rt.git.can_merge, rt.git.merge = can_merge, merge
+    submission = Envelope(run=run, type=MsgType.SUBMISSION, sender="ldr:develop/core", to="mgr:develop",
+                          work_item="W1/develop/core")
+    await rt.handlers["mgr"].on_team_submission(submission)
+    view = RunView(await messenger.history(run))
+    review = view.last(MsgType.REVIEW, work_item="W1/develop/core")
+    assert review.payload["verdict"] == Verdict.FEEDBACK.value
+    assert review.payload["conflict"]["files"] == ["calc.py"] and review.payload["conflict"]["sync_ref"].endswith("/_dept")
