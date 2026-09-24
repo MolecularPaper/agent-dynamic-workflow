@@ -103,3 +103,32 @@ def test_configuration_mistakes_on_the_startup_path_are_reported_in_one_line(tmp
     cfg_path.write_text(yaml.safe_dump(cfg))
     result = runner.invoke(app, ["cancel", "r1", "--project", str(root)])
     assert result.exit_code == 1 and "error: messenger.discord.guild_id must be configured" in result.output
+
+
+def test_an_invalid_config_file_and_models_sync_report_setup_errors_in_one_line(tmp_path, monkeypatch):
+    import sys
+
+    import yaml
+
+    root = _project(tmp_path)
+    cfg_path = root / ".adw/config.yaml"
+    original = cfg_path.read_text()
+
+    cfg = yaml.safe_load(original)
+    cfg["models"]["providers"] = {"anthropic": {"kind": "anthropik"}}  # typo in a schema value
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    for args in (["status", "r1"], ["models", "list"], ["models", "check"]):
+        result = runner.invoke(app, [*args, "--project", str(root)])
+        assert result.exit_code == 1, (args, result.output)
+        assert result.output.startswith("error: .adw/config.yaml:") and "Traceback" not in result.output
+
+    cfg_path.write_text("models: [unclosed\n")  # not YAML
+    result = runner.invoke(app, ["models", "list", "--project", str(root)])
+    assert result.exit_code == 1 and result.output.startswith("error: .adw/config.yaml:")
+
+    cfg = yaml.safe_load(original)
+    cfg["models"]["providers"] = {"anthropic": {"kind": "claude_code", "cli_path": "/opt/claude"}}
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
+    result = runner.invoke(app, ["models", "sync", "--project", str(root)])
+    assert result.exit_code == 1 and "install the 'claude-code' extra" in result.output

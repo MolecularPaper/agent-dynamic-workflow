@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from importlib import resources
 from pathlib import Path
@@ -47,6 +48,18 @@ def _messenger(root: Path):
     from adw.messaging.discord_transport import DiscordMessenger
 
     return DiscordMessenger(AdwConfig.load(root).messenger.discord)
+
+
+def _reports_setup_errors(command):
+    """Synchronous commands: configuration problems end them with one line and exit 1, like ``_run``."""
+    @functools.wraps(command)
+    def wrapper(*args, **kwargs):
+        try:
+            return command(*args, **kwargs)
+        except SetupError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+    return wrapper
 
 
 def _run(coro) -> None:
@@ -215,6 +228,7 @@ def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry 
 
 
 @models_app.command("list")
+@_reports_setup_errors
 def models_list(project: Path = ProjectOpt) -> None:
     """List catalog models and whether their provider is available."""
     from adw.agents.factory import load_catalog
@@ -230,6 +244,7 @@ def models_list(project: Path = ProjectOpt) -> None:
 
 
 @models_app.command("sync")
+@_reports_setup_errors
 def models_sync(project: Path = ProjectOpt) -> None:
     """Discover model ids from every available provider and add unknown ones (unscored) to .adw/models.yaml."""
     from adw.agents.factory import build_providers, load_catalog
@@ -265,6 +280,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
 
 
 @models_app.command("check")
+@_reports_setup_errors
 def models_check(project: Path = ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
     from adw.agents.factory import load_catalog

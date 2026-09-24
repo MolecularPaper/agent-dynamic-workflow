@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 CONFIG_PATH = ".adw/config.yaml"
 
@@ -124,13 +124,18 @@ class AdwConfig(BaseModel):
         path = project_root / CONFIG_PATH
         if not path.exists():
             return cls(project=project_root.name)
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        data.setdefault("project", project_root.name)
-        # merge user providers over defaults
-        providers = default_providers()
-        for name, cfg in (data.get("models", {}) or {}).get("providers", {}).items():
-            providers[name] = ProviderConfig.model_validate(cfg)
-        cfg = cls.model_validate(data)
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            if not isinstance(data, dict):
+                raise SetupError(f"{CONFIG_PATH}: the top level must be a mapping")
+            data.setdefault("project", project_root.name)
+            # merge user providers over defaults
+            providers = default_providers()
+            for name, cfg in ((data.get("models") or {}).get("providers") or {}).items():
+                providers[name] = ProviderConfig.model_validate(cfg)
+            cfg = cls.model_validate(data)
+        except (yaml.YAMLError, ValidationError, AttributeError) as exc:
+            raise SetupError(f"{CONFIG_PATH}: {exc}") from exc
         cfg.models.providers = providers
         return cfg
 
