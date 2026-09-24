@@ -53,7 +53,7 @@ def default_providers() -> dict[str, ProviderConfig]:
 
 
 class ModelsConfig(BaseModel):
-    management_model: str = "claude-opus-5"
+    management_model: str = "claude-opus-5-5"
     management_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     strategy: Literal["cost_efficient", "balanced", "quality_first"] = "balanced"
     catalog_path: str | None = None  # extra catalog merged over the packaged one

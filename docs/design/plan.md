@@ -33,7 +33,7 @@
 ## 2. 조직 모델(기획서 매핑)
 | 소속 | 역할 | 모델 | 권한 |
 |---|---|---|---|
-| Management | Director, Division, HR | Claude 전용(기본 `claude-opus-5`, 설정으로 `claude-opus-5-5`/`claude-fable-5-1` 교체) | 읽기 전용 git 도구 + 판정 |
+| Management | Director, Division, HR | Claude 전용(기본 `claude-opus-5-5`(2026-09-25 사용자 결정), 설정으로 `claude-opus-5`/`claude-fable-5-1` 교체) | 읽기 전용 git 도구 + 판정 |
 | Department | Manager, Planner | ModelRouter 자동 선택 | 읽기 전용 |
 | Team | Leader | ModelRouter 자동 선택 | 읽기 전용 |
 | Team | Worker | ModelRouter 자동 선택 | **유일한 파일 쓰기**(자기 worktree 한정) + 허용된 명령 실행 |

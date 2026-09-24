@@ -58,7 +58,7 @@
   - Department 에이전트의 점수는 Management 모델 점수보다 낮아야 한다.
   - Team 에이전트의 점수는 소속 Department Manager의 점수보다 낮아야 한다. Manager가 Division을 겸임하면 Management 점수보다 낮아야 한다.
 - 예시(Anthropic 키만 있는 경우, `adw models check` 실제 출력)
-  - Director, Division: `claude-opus-5`(95)
+  - Director, Division: `claude-opus-5-5`(96)
   - Manager: `claude-sonnet-5`(85)
   - Planner: `claude-haiku-4-5`(70)
   - Leader, Worker: 85 미만 모델(`claude-sonnet-4-6` 80 또는 `claude-haiku-4-5` 70)

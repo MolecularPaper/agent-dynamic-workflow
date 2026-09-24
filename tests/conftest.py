@@ -37,7 +37,7 @@ def repo(tmp_path: Path) -> Path:
 
 def fake_catalog() -> ModelCatalog:
     return ModelCatalog([
-        ModelInfo(id="claude-opus-5", provider="fake", performance_score=95, price_in=5, price_out=25,
+        ModelInfo(id="claude-opus-5-5", provider="fake", performance_score=95, price_in=5, price_out=25,
                   supports_effort=True, context=1_000_000, domains=["general"]),
         ModelInfo(id="dept-model", provider="fake", performance_score=85, price_in=2, price_out=10,
                   context=200_000, domains=["general"]),
@@ -77,7 +77,7 @@ def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = N
     catalog = fake_catalog()
     provider = FakeProvider(responder)
     executor = AgentExecutor({"fake": provider}, catalog, max_turns=10, retry_delays=(0,))
-    router = ModelRouter(catalog, {"fake"}, "claude-opus-5")
+    router = ModelRouter(catalog, {"fake"}, cfg.models.management_model)
     messenger = messenger or InMemoryMessenger()
     git = git or GitService(repo, repo.parent / "worktrees")
     pr = PRMock()

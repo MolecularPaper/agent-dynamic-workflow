@@ -164,3 +164,14 @@ def test_merging_departments_keeps_team_ids_unique():
     org.merge_departments(["infra"], "ops", "Ops", "ops")
     ids = [t.id for t in org.department("ops").teams]
     assert len(ids) == len(set(ids)) and "core-infra-2" in ids
+
+
+def test_the_default_management_model_is_a_packaged_claude_model():
+    from adw.config import AdwConfig
+    from adw.llm.catalog import ModelCatalog
+
+    default = AdwConfig().models.management_model
+    assert default == "claude-opus-5-5"  # user decision, docs/design/open-questions.md #1
+    info = ModelCatalog.load().get(default)
+    assert info.provider == "anthropic"
+    ModelRouter(ModelCatalog.load(), {"anthropic"}, default)

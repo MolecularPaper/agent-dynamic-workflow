@@ -13,7 +13,7 @@
 |---|---|---|
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
-| `models.management_model` | `claude-opus-5` | Management 모델(Anthropic 모델만 허용) |
+| `models.management_model` | `claude-opus-5-5` | Management 모델(Anthropic 모델만 허용) |
 | `models.management_effort` | `high` | Management effort |
 | `models.strategy` | `balanced` | 하위 계층 선택 전략 |
 | `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`), `api_key_env`, `base_url`, `max_tokens_param`, `cli_path` |
@@ -25,7 +25,7 @@
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
 | `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
 
-- Management 기본 모델을 `claude-opus-5`로 둔 근거: 사용자가 모델명을 지정하지 않았고, `claude-api` 스킬의 기본 모델 지침이 `claude-opus-5`이다(출처 R1). `claude-opus-5-5`나 `claude-fable-5-1`로 바꿀 수 있다.
+- Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
 
 ## 3. 환경 변수
 | 변수 | 용도 |

@@ -13,7 +13,7 @@ messenger:
     avatar_base_url: null               # optional: <url>/<role>.png avatars per agent kind
 
 models:
-  management_model: claude-opus-5       # Director, Division and HR always run on Claude
+  management_model: claude-opus-5-5     # Director, Division and HR always run on Claude
   management_effort: high
   strategy: balanced                    # cost_efficient | balanced | quality_first (lower tiers)
   catalog_path: .adw/models.yaml        # extra models (e.g. from `adw models sync`) with operator scores
