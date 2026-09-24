@@ -41,6 +41,14 @@ def _discord(root: Path):
     return runtime, messenger
 
 
+def _messenger(root: Path):
+    """Discord messenger alone, for commands that only read or post messages: they must keep
+    working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
+    from adw.messaging.discord_transport import DiscordMessenger
+
+    return DiscordMessenger(AdwConfig.load(root).messenger.discord)
+
+
 @app.callback()
 def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
@@ -145,10 +153,13 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
     root = _root(project)
 
     async def go() -> None:
-        runtime, messenger = _discord(root)
+        from adw.domain.work import RunView
+        from adw.orchestration.status import render_status
+
+        messenger = _messenger(root)
         await messenger.start(lambda _m: asyncio.sleep(0))
         await messenger.load_run(run_id)
-        text = await runtime.status(run_id)
+        text = render_status(RunView(await messenger.history(run_id)))
         if export:
             export.write_text(text, encoding="utf-8")
             typer.echo(f"wrote {export}")
@@ -165,9 +176,14 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
     root = _root(project)
 
     async def go() -> None:
-        runtime, messenger = _discord(root)
+        from adw.domain.envelope import Envelope, MsgType
+
+        messenger = _messenger(root)
         await messenger.start(lambda _m: asyncio.sleep(0))
-        typer.echo(await runtime.cancel(run_id))
+        await messenger.load_run(run_id)  # post into the run's existing thread
+        await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
+                                      summary="cancelled by user"))
+        typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
         await messenger.close()
 
     asyncio.run(go())
@@ -242,7 +258,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
 def models_check(project: Path = ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
     from adw.agents.factory import load_catalog
-    from adw.llm.router import ModelRouter
+    from adw.llm.router import ModelRouter, NoEligibleModel
 
     root = _root(project)
     cfg = AdwConfig.load(root)
@@ -251,7 +267,17 @@ def models_check(project: Path = ProjectOpt) -> None:
     router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
-    for change in router.assign(org):
+    if not available:
+        typer.echo("no LLM provider is available: set the API key environment variable of at least one "
+                   "provider (Anthropic is required for the Management agents)", err=True)
+        raise typer.Exit(1)
+    try:
+        changes = router.assign(org)
+    except NoEligibleModel as exc:
+        typer.echo(f"cannot staff the organization with the available providers {sorted(available)}: {exc}",
+                   err=True)
+        raise typer.Exit(1) from exc
+    for change in changes:
         typer.echo(change)
     problems = router.validate_hierarchy(org)
     typer.echo("hierarchy OK" if not problems else "\n".join(problems))
