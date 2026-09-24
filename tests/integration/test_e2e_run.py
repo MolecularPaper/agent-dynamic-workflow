@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import yaml
+
+from adw.domain.envelope import MsgType, Verdict
+from adw.domain.org import REGISTRY_PATH
+from adw.domain.work import RunView
+from tests.conftest import build_runtime, sh
+from tests.integration.scenario import CALC_RESOLVED, Scenario
+
+
+async def run_to_completion(rt, messenger, run_id: str | None = None, instruction: str = "Build a calculator"):
+    await rt.start()
+    run = run_id or await rt.start_run("main", instruction)
+    await rt.wait_finished(run, timeout=60)
+    await rt.idle()
+    return run
+
+
+async def test_full_workflow(repo):
+    scenario = Scenario()
+    rt, messenger, provider, pr = build_runtime(repo, scenario)
+    run = await run_to_completion(rt, messenger)
+    view = RunView(await messenger.history(run))
+    await rt.stop()
+
+    assert rt.errors == []
+    report = view.last(MsgType.FINAL_REPORT)
+    assert report is not None and report.payload["pr_url"] == "https://github.com/example/demo/pull/1"
+    assert pr.calls[0]["head"] == f"adw/{run}/_base" and pr.calls[0]["base"] == "main"
+
+    base = f"adw/{run}/_base"
+    files = sh("git", "ls-tree", "-r", "--name-only", base, cwd=repo).splitlines()
+    for expected in ("calc.py", "tests/test_calc.py", "docs/calc.md", ".adw/org/ORG_CHART.md", REGISTRY_PATH):
+        assert expected in files
+    calc = sh("git", "show", f"{base}:calc.py", cwd=repo)
+    assert '"""Add."""' in calc and "def sub" in calc  # director feedback applied on top of the resolved conflict
+    assert "<<<<<<<" not in calc
+
+    # the organization change went through HR → Director (FEEDBACK, then APPROVE) and was committed
+    registry = yaml.safe_load(sh("git", "show", f"{base}:{REGISTRY_PATH}", cwd=repo))
+    assert "security" in [d["id"] for d in registry["departments"]]
+    org_reviews = [e.verdict for e in view.of_type(MsgType.REVIEW) if e.payload.get("scope") == "org"]
+    assert org_reviews == [Verdict.FEEDBACK, Verdict.APPROVE]
+
+    # only workers wrote files
+    assert rt.audit.entries and all(agent.startswith("wkr:") for agent, _, _ in rt.audit.entries)
+
+    # branch hierarchy: worker → team → department → run branch (merge notices in order per department)
+    merges = [(e.work_item, e.payload["source"], e.payload["target"]) for e in view.of_type(MsgType.MERGE_NOTICE)]
+    dev = [m for m in merges if m[0].startswith("W1/develop")]
+    assert dev[0][2].endswith("/develop-core/_team")
+    assert any(m[2] == f"adw/{run}/develop.w1/_dept" for m in dev)
+    assert any(m[2] == base for m in dev)
+    first_dept_merge = next(i for i, m in enumerate(dev) if m[2] == base)
+    assert all(m[2] != base for m in dev[:first_dept_merge])
+
+    # REJECT and conflict resolution happened for bob, FEEDBACK for alice
+    assert view.count("W1/develop/develop-core/K2", MsgType.REVIEW, Verdict.REJECT) == 1
+    conflict_tasks = [e for e in view.of_type(MsgType.TASK) if e.payload.get("kind") == "conflict"]
+    assert conflict_tasks and conflict_tasks[0].work_item == "W1/develop/develop-core/K2"
+    assert view.count("W1/develop/develop-core/K1", MsgType.REVIEW, Verdict.FEEDBACK) == 1
+
+    # QA started only after develop was merged into the run branch
+    qa_order = next(i for i, e in enumerate(view.envelopes) if e.type == MsgType.WORK_ORDER and e.work_item == "W1/qa")
+    dev_merge = next(i for i, e in enumerate(view.envelopes)
+                     if e.type == MsgType.MERGE_NOTICE and e.work_item == "W1/develop" and e.payload["target"] == base)
+    assert dev_merge < qa_order
+
+    # every protocol message went through the messenger and is acked when actionable
+    assert len(messenger.posts) == len(view.envelopes)
+    assert not view.unacked_actionable()
+    assert view.total_usage().usd > 0
+
+    # the run branch was pushed to the remote
+    assert sh("git", "ls-remote", "origin", base, cwd=repo)
+    assert calc.strip().startswith("def add") and CALC_RESOLVED.split("\n")[-2] in calc
+
+
+async def test_resume_from_messenger_history(repo):
+    scenario = Scenario(director_feedback_on_w1=False)
+    rt, messenger, provider, pr = build_runtime(repo, scenario)
+    # simulated crash: stop delivering right after the first worker task is posted
+    messenger.pause_after = lambda env: env.type == MsgType.TASK
+    await rt.start()
+    run = await rt.start_run("main", "Build a calculator")
+    for _ in range(200):
+        await rt.idle()
+        if not messenger.deliver:
+            break
+    await rt.idle()
+    await rt.stop()
+    pending = RunView(await messenger.history(run)).unacked_actionable()
+    assert pending, "crash left unprocessed messages"
+
+    # a brand-new runtime rebuilds everything from the messenger history and git
+    rt2, _, _, pr2 = build_runtime(repo, scenario, messenger=messenger)
+    await rt2.start()
+    resumed = await rt2.resume(run)
+    assert resumed >= 1
+    await rt2.wait_finished(run, timeout=60)
+    await rt2.idle()
+    await rt2.stop()
+    assert rt2.errors == []
+    assert pr2.calls
+
+
+async def test_budget_pause_and_resume(repo):
+    scenario = Scenario(director_feedback_on_w1=False)
+    rt, messenger, provider, pr = build_runtime(repo, scenario, budget=0.001)
+    await rt.start()
+    run = await rt.start_run("main", "Build a calculator")
+    for _ in range(100):
+        await rt.idle()
+        view = RunView(await messenger.history(run))
+        if any(q.payload.get("kind") == "budget" for q in view.of_type(MsgType.QUESTION)):
+            break
+    view = RunView(await messenger.history(run))
+    question = next(q for q in view.of_type(MsgType.QUESTION) if q.payload.get("kind") == "budget")
+    assert not view.finished
+    await rt.answer(run, "continue", budget_usd=1000)
+    await rt.wait_finished(run, timeout=60)
+    await rt.idle()
+    await rt.stop()
+    assert rt.errors == []
+    assert question.to == "user"

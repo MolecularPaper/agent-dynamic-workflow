@@ -24,9 +24,13 @@ class InMemoryMessenger(Messenger):
         self._handler: MessageHandler | None = None
         self._pump: asyncio.Task | None = None
         self.posts: list[str] = []  # raw rendered posts, for inspection
+        self.deliver = True
+        # test hook: stop delivering (simulated runtime crash) right after a matching post
+        self.pause_after = None
 
     async def start(self, on_message: MessageHandler) -> None:
         self._handler = on_message
+        self.deliver = True
         if self._pump is None or self._pump.done():
             self._pump = asyncio.create_task(self._deliver())
 
@@ -46,7 +50,11 @@ class InMemoryMessenger(Messenger):
         assert decoded is not None and decoded.id == env.id
         msg = StoredMessage(envelope=decoded, message_id=str(next(self._ids)))
         self._runs.setdefault(env.run, []).append(msg)
-        await self._queue.put(msg)
+        if self.deliver:
+            await self._queue.put(msg)
+        if self.pause_after is not None and self.pause_after(decoded):
+            self.deliver = False
+            self.pause_after = None
         return msg.message_id
 
     async def ack(self, run: str, env_id: str) -> None:

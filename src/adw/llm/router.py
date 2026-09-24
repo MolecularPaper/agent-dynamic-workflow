@@ -4,7 +4,7 @@ Rules:
 - Management roles (Director, HR, Division, and a Manager acting as Division) always run on the
   configured Claude management model.
 - Department agents must score below every Management model in use.
-- Team agents must score below their Department manager's model.
+- Team agents must score below their Department Manager's model (the department head).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from adw.llm.catalog import ModelCatalog, ModelInfo
 QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 
 
-class NoEligibleModel(RuntimeError):
+class NoEligibleModel(ValueError):
     pass
 
 
@@ -94,11 +94,8 @@ class ModelRouter:
             if not self._valid(dept.planner.model, mgmt_score):
                 dept.planner.model = self.select(dept.planner.requirement, mgmt_score).model
                 changes.append(f"pln:{dept.id} -> {dept.planner.model}")
-            # Team agents must rank below the department's own (non-management) level.
-            dept_ceiling = min(
-                self.catalog.score(dept.planner.model or ""),
-                mgmt_score if acting_division else self.catalog.score(dept.manager.model or ""),
-            )
+            # Team agents must rank below the department head (its Manager).
+            dept_ceiling = mgmt_score if acting_division else self.catalog.score(dept.manager.model or "")
             for team in dept.teams:
                 for addr, spec in [(f"ldr:{dept.id}/{team.id}", team.leader)] + [
                     (f"wkr:{dept.id}/{team.id}/{w.id}", w) for w in team.workers
@@ -127,7 +124,7 @@ class ModelRouter:
                 problems.append(f"{dept.id} manager {dept.manager.model} is not below management")
             if self.catalog.score(dept.planner.model or "") >= mgmt:
                 problems.append(f"{dept.id} planner is not below management")
-            ceiling = min(self.catalog.score(dept.planner.model or ""), mgmt if acting else mgr_score)
+            ceiling = mgmt if acting else mgr_score
             for team in dept.teams:
                 for spec in [team.leader, *team.workers]:
                     if self.catalog.score(spec.model or "") >= ceiling:

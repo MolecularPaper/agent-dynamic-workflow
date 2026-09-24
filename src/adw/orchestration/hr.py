@@ -1,0 +1,131 @@
+"""HR: organization assessment, team/worker creation reviews, and Division role for HR departments."""
+
+from __future__ import annotations
+
+from adw.agents.schemas import NewTeamSpec, NewWorkerSpec, OrgAssessment, ReviewDecision
+from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.org import HR_DIVISION
+from adw.orchestration.base import AgentHandler
+from adw.orchestration.division import DivisionLogic
+from adw.orchestration.runtime import render
+
+ME = "hr"
+
+
+class HRAgent(AgentHandler):
+    def __init__(self, rt):
+        super().__init__(rt)
+        self.division = DivisionLogic(rt)
+
+    async def handle(self, env: Envelope) -> None:
+        match env.type:
+            case MsgType.ORG_ASSESS_REQUEST:
+                await self.assess(env, feedback=None)
+            case MsgType.REVIEW if env.sender == "director" and env.work_item is None:
+                await self.on_org_review(env)
+            case MsgType.REVIEW if env.sender == "director":
+                await self.division.on_director_review(env, ME)
+            case MsgType.TEAM_PROPOSAL:
+                await self.on_team_proposal(env)
+            case MsgType.WORKER_PROPOSAL:
+                await self.on_worker_proposal(env)
+            case MsgType.WORK_ORDER:
+                await self.division.on_work_order(env, ME)
+            case MsgType.SUBMISSION:
+                await self.division.on_submission(env, ME)
+            case _:
+                return
+
+    # ------------------------------------------------------------------ organization assessment
+    async def assess(self, env: Envelope, feedback: dict | None) -> None:
+        ctx = await self.ctx(env)
+        view = await self.view(env)
+        request = view.last(MsgType.ORG_ASSESS_REQUEST)
+        previous = view.last(MsgType.ORG_PROPOSAL)
+        prompt = render("Check whether the organization can carry out the directive.", [
+            ("Directive analysis", request.payload.get("analysis") if request else None),
+            ("Current organization", ctx.org.summary()),
+            ("Your previous proposal", previous.payload if (previous and feedback) else None),
+            ("Director feedback on your previous proposal", feedback),
+            ("Instructions", "Set sufficient=true and no changes when the existing departments cover the needed "
+                             "capabilities. Otherwise propose the minimal changes with a rationale each. "
+                             f"Existing division ids: {[d.id for d in ctx.org.divisions]}."),
+        ])
+        result, usage = await self.rt.llm(ctx, ME, "hr_assess", prompt, OrgAssessment)
+        if result.sufficient or not result.changes:
+            await self.rt.send(env.run, MsgType.ORG_ASSESSMENT, ME, "director", reply_to=env.id, usage=usage,
+                               summary=result.rationale[:1500],
+                               payload={"sufficient": True, "changed": False,
+                                        "rationale": result.rationale})
+            return
+        await self.rt.send(env.run, MsgType.ORG_PROPOSAL, ME, "director", reply_to=env.id, usage=usage,
+                           summary="; ".join(f"{c.action} {c.id}: {c.rationale}" for c in result.changes)[:1500],
+                           payload=result.model_dump(mode="json"))
+
+    async def on_org_review(self, env: Envelope) -> None:
+        if env.verdict == Verdict.APPROVE:
+            ctx = await self.ctx(env)
+            await self.rt.send(env.run, MsgType.ORG_ASSESSMENT, ME, "director", reply_to=env.id,
+                               summary="Organization updated as approved.",
+                               payload={"sufficient": True, "changed": True, "organization": ctx.org.summary()})
+            return
+        await self.assess(env, feedback=env.payload)
+
+    # ------------------------------------------------------------------ team / worker creation
+    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict) -> tuple[Verdict, str, object]:
+        ctx = await self.ctx(env)
+        view = await self.view(env)
+        prompt = render(f"A {kind} creation plan was submitted. Review it.", [
+            ("Proposal", spec_text),
+            ("Current organization", ctx.org.summary()),
+            ("Instructions", "APPROVE when no existing team/worker fits and the specialty is well defined. "
+                             "FEEDBACK for fixable issues, REJECT when the entity should not exist."),
+        ])
+        decision, usage = await self.rt.llm(ctx, ME, f"hr_review_{kind}", prompt, ReviewDecision,
+                                            work_item=env.work_item)
+        verdict, comments = await self.enforce_limits(env, view, env.work_item, ME, decision.verdict,
+                                                      decision.comments, scope="proposal", escalate_to="director")
+        return verdict, comments, usage
+
+    async def on_team_proposal(self, env: Envelope) -> None:
+        ctx = await self.ctx(env)
+        dept_id = env.sender.split(":", 1)[1]
+        team_id = env.payload["team"]
+        spec = NewTeamSpec.model_validate(env.payload["spec"])
+        verdict, comments, usage = await self._review_creation(env, "team", env.payload)
+        if verdict == Verdict.APPROVE and not ctx.org.department(dept_id).has_team(team_id):
+            try:
+                await self.rt.apply_org(
+                    ctx, lambda org: org.add_team(dept_id, team_id, spec.name, spec.specialty, spec.leader_requirement),
+                    f"team {dept_id}/{team_id} created",
+                )
+            except (ValueError, KeyError) as exc:
+                verdict, comments = Verdict.FEEDBACK, f"cannot create the team: {exc}"
+        await self.rt.send(env.run, MsgType.REVIEW, ME, env.sender, work_item=env.work_item, reply_to=env.id,
+                           usage=usage, summary=comments[:1500],
+                           payload={"verdict": verdict.value, "comments": comments, "scope": "proposal",
+                                    "team": team_id})
+
+    async def on_worker_proposal(self, env: Envelope) -> None:
+        ctx = await self.ctx(env)
+        dept_id, team_id = env.payload["team_path"].split("/")
+        worker_id = env.payload["worker"]
+        spec = NewWorkerSpec.model_validate(env.payload["spec"])
+        verdict, comments, usage = await self._review_creation(env, "worker", env.payload)
+        team = ctx.org.department(dept_id).team(team_id)
+        if verdict == Verdict.APPROVE and not any(w.id == worker_id for w in team.workers):
+            try:
+                await self.rt.apply_org(
+                    ctx, lambda org: org.add_worker(dept_id, team_id, worker_id, spec.name, spec.persona,
+                                                    spec.requirement),
+                    f"worker {dept_id}/{team_id}/{worker_id} created",
+                )
+            except (ValueError, KeyError) as exc:
+                verdict, comments = Verdict.FEEDBACK, f"cannot create the worker: {exc}"
+        await self.rt.send(env.run, MsgType.REVIEW, ME, env.sender, work_item=env.work_item, reply_to=env.id,
+                           usage=usage, summary=comments[:1500],
+                           payload={"verdict": verdict.value, "comments": comments, "scope": "proposal",
+                                    "worker": worker_id, "origin": env.payload.get("origin")})
+
+
+__all__ = ["HRAgent", "HR_DIVISION"]

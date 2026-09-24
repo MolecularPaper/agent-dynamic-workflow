@@ -18,6 +18,18 @@ from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage, Verdict
 
 STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, MsgType.REVIEW})
 
+# REVIEW envelopes carry payload["scope"]: "work" (default) reviews a submission and changes the
+# work item's state; "plan", "proposal" and "org" reviews do not.
+WORK_SCOPE = "work"
+
+
+def scope_of(env: Envelope) -> str:
+    return str(env.payload.get("scope", WORK_SCOPE))
+
+
+def is_state_event(env: Envelope) -> bool:
+    return env.type in STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
+
 
 def depth(work_item: str) -> int:
     return work_item.count("/") + 1
@@ -61,7 +73,7 @@ class RunView:
     # ----- work item state -----------------------------------------------------------
     def latest_state(self, work_item: str) -> Envelope | None:
         for env in reversed(self.envelopes):
-            if env.work_item == work_item and env.type in STATE_TYPES:
+            if env.work_item == work_item and is_state_event(env):
                 return env
         return None
 
@@ -97,16 +109,41 @@ class RunView:
             if e.work_item == work_item and e.type == msg_type and (verdict is None or e.verdict == verdict)
         )
 
-    def review_rounds(self, work_item: str, reviewer: str) -> int:
-        """Number of non-approving reviews ``reviewer`` issued on ``work_item``."""
+    def review_rounds(self, work_item: str | None, reviewer: str, scope: str = WORK_SCOPE,
+                      verdict: Verdict | None = None) -> int:
+        """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``."""
+        wanted = (verdict,) if verdict else (Verdict.FEEDBACK, Verdict.REJECT)
         return sum(
             1
             for e in self.envelopes
             if e.work_item == work_item
             and e.type == MsgType.REVIEW
             and e.sender == reviewer
-            and e.verdict in (Verdict.FEEDBACK, Verdict.REJECT)
+            and scope_of(e) == scope
+            and e.verdict in wanted
         )
+
+    def approved_reply(self, env_id: str) -> Envelope | None:
+        """The APPROVE review answering ``env_id`` (plan/proposal approvals)."""
+        for e in self.replies_to(env_id):
+            if e.type == MsgType.REVIEW and e.verdict == Verdict.APPROVE:
+                return e
+        return None
+
+    def latest_approved(self, msg_type: MsgType, work_item: str | None) -> Envelope | None:
+        for env in reversed(self.envelopes):
+            if env.type == msg_type and env.work_item == work_item and self.approved_reply(env.id):
+                return env
+        return None
+
+    def open_for_submission(self, work_item: str) -> bool:
+        """True when the item was (re)opened and has not been submitted since."""
+        state = self.latest_state(work_item)
+        if state is None:
+            return False
+        if state.type in (MsgType.WORK_ORDER, MsgType.TASK):
+            return True
+        return state.type == MsgType.REVIEW and state.verdict in (Verdict.FEEDBACK, Verdict.REJECT)
 
     # ----- run level ---------------------------------------------------------------
     @property

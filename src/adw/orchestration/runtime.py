@@ -1,0 +1,402 @@
+"""ADW runtime: routes messenger messages to role handlers.
+
+There is no internal store. Every handler derives its state from the messenger
+transcript (``RunView``) and git. A handler is triggered only by a message it
+received from the messenger, and it communicates only by posting messages.
+Messages are processed serially per recipient address (one mailbox per agent)
+and marked processed with a messenger ack; unacked messages are re-dispatched
+on resume.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+
+from adw.agents.executor import AgentExecutor, Check
+from adw.config import AdwConfig
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
+from adw.domain.seed import default_registry
+from adw.domain.work import RunView
+from adw.gitops import naming
+from adw.gitops.pr import PullRequestCreator
+from adw.gitops.service import GitService
+from adw.llm.router import ModelRouter
+from adw.messaging.base import Messenger
+from adw.tools.base import ToolAudit, ToolBox
+from adw.tools.permissions import toolbox_for
+from adw.tools.shell import run_argv
+
+log = logging.getLogger(__name__)
+T = TypeVar("T", bound=BaseModel)
+REQUIRED_DEPARTMENTS = ("hr", "develop", "qa", "document", "rule")
+ROLE_PROMPT = {
+    Role.DIRECTOR: "director.md", Role.HR: "hr.md", Role.DIVISION: "division.md", Role.MANAGER: "manager.md",
+    Role.PLANNER: "planner.md", Role.LEADER: "leader.md", Role.WORKER: "worker.md",
+}
+
+
+class BudgetPaused(Exception):
+    """Raised before an LLM call when the run budget is exhausted; the message stays unacked."""
+
+
+@dataclass
+class RunContext:
+    run: str
+    base_branch: str
+    work_branch: str
+    org: OrgRegistry
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def new_run_id(now: datetime | None = None) -> str:
+    return "r" + (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S")
+
+
+def prompt_text(name: str) -> str:
+    return resources.files("adw.agents.prompts").joinpath(name).read_text(encoding="utf-8")
+
+
+def render(title: str, sections: list[tuple[str, Any]]) -> str:
+    parts = [title]
+    for head, body in sections:
+        if body in (None, "", [], {}):
+            continue
+        if not isinstance(body, str):
+            from adw.agents.executor import dumps
+
+            body = dumps(body)
+        parts.append(f"## {head}\n{body}")
+    return "\n\n".join(parts)
+
+
+class Runtime:
+    def __init__(self, *, config: AdwConfig, messenger: Messenger, git: GitService, executor: AgentExecutor,
+                 router: ModelRouter, pr_creator: PullRequestCreator | None = None, audit: ToolAudit | None = None):
+        from adw.orchestration.department import ManagerAgent, PlannerAgent
+        from adw.orchestration.director import DirectorAgent
+        from adw.orchestration.division import DivisionAgent
+        from adw.orchestration.hr import HRAgent
+        from adw.orchestration.team import LeaderAgent, WorkerAgent
+
+        self.cfg = config
+        self.messenger = messenger
+        self.git = git
+        self.executor = executor
+        self.router = router
+        self.catalog = router.catalog
+        self.pr_creator = pr_creator
+        self.audit = audit or ToolAudit()
+        self.handlers = {
+            "director": DirectorAgent(self), "hr": HRAgent(self), "div": DivisionAgent(self),
+            "mgr": ManagerAgent(self), "pln": PlannerAgent(self), "ldr": LeaderAgent(self), "wkr": WorkerAgent(self),
+        }
+        self._contexts: dict[str, RunContext] = {}
+        self._queues: dict[str, asyncio.Queue[StoredMessage]] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._inflight: set[str] = set()
+        self._finished: dict[str, asyncio.Event] = {}
+        self._stopped = False
+        self.errors: list[str] = []
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        await self.messenger.start(self.on_message)
+
+    async def stop(self) -> None:
+        self._stopped = True
+        for task in self._tasks.values():
+            task.cancel()
+        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        self._tasks.clear()
+        self._queues.clear()
+
+    def finished_event(self, run: str) -> asyncio.Event:
+        return self._finished.setdefault(run, asyncio.Event())
+
+    async def wait_finished(self, run: str, timeout: float | None = None) -> None:
+        await asyncio.wait_for(self.finished_event(run).wait(), timeout)
+
+    async def idle(self) -> None:
+        """Wait until every mailbox is empty and no message is being processed."""
+        while True:
+            await asyncio.sleep(0.01)
+            if not self._inflight and all(q.empty() for q in self._queues.values()):
+                await asyncio.sleep(0.05)
+                if not self._inflight and all(q.empty() for q in self._queues.values()):
+                    return
+
+    # ------------------------------------------------------------------ routing
+    async def on_message(self, stored: StoredMessage) -> None:
+        env = stored.envelope
+        if env.type in (MsgType.FINAL_REPORT, MsgType.ERROR) and env.to == "user":
+            if env.type == MsgType.FINAL_REPORT:
+                self.finished_event(env.run).set()
+        if stored.acked or env.is_passive or self._stopped:
+            return
+        self._enqueue(stored)
+
+    def _enqueue(self, stored: StoredMessage) -> None:
+        address = stored.envelope.to
+        if address not in self._queues:
+            self._queues[address] = asyncio.Queue()
+            self._tasks[address] = asyncio.create_task(self._mailbox(address, self._queues[address]))
+        self._queues[address].put_nowait(stored)
+
+    async def _mailbox(self, address: str, queue: asyncio.Queue[StoredMessage]) -> None:
+        while True:
+            stored = await queue.get()
+            self._inflight.add(stored.envelope.id)
+            try:
+                await self._process(stored)
+            finally:
+                self._inflight.discard(stored.envelope.id)
+                queue.task_done()
+
+    async def _process(self, stored: StoredMessage) -> None:
+        env = stored.envelope
+        view = await self.view(env.run)
+        if any(m.envelope.id == env.id and m.acked for m in view.messages):
+            return
+        kind = env.to.split(":", 1)[0]
+        handler = self.handlers.get(kind)
+        if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
+            await self.messenger.ack(env.run, env.id)
+            return
+        try:
+            await handler.handle(env)
+        except BudgetPaused:
+            log.info("run %s paused on budget; %s left unacked", env.run, env.id)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - reported to the user through the messenger
+            log.exception("handler %s failed on %s", env.to, env.type)
+            self.errors.append(f"{env.to} {env.type}: {exc}")
+            await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
+                            summary=f"{env.to} failed while handling {env.type}: {exc}",
+                            payload={"error": str(exc)})
+        await self.messenger.ack(env.run, env.id)
+
+    # ------------------------------------------------------------------ messaging helpers
+    async def view(self, run: str) -> RunView:
+        return RunView(await self.messenger.history(run))
+
+    async def send(self, run: str, msg_type: MsgType, sender: str, to: str, *, work_item: str | None = None,
+                   reply_to: str | None = None, summary: str = "", payload: dict[str, Any] | None = None,
+                   usage: Usage | None = None, branch: str | None = None) -> Envelope:
+        env = Envelope(run=run, type=msg_type, sender=sender, to=to, work_item=work_item, reply_to=reply_to,
+                       summary=summary, payload=payload or {}, usage=usage, branch=branch)
+        await self.messenger.post(env)
+        return env
+
+    # ------------------------------------------------------------------ run context
+    async def context(self, run: str) -> RunContext:
+        if run in self._contexts:
+            return self._contexts[run]
+        view = await self.view(run)
+        directive = view.directive
+        if directive is None:
+            raise RuntimeError(f"run {run} has no DIRECTIVE")
+        base = str(directive.payload["base_branch"])
+        work_branch = naming.base_branch(run)
+        await self.git.create_branch(work_branch, base)
+        text = await self.git.read_file(work_branch, REGISTRY_PATH)
+        org = OrgRegistry.from_yaml(text) if text else default_registry()
+        org.normalize()
+        changes = self.router.assign(org)
+        ctx = RunContext(run=run, base_branch=base, work_branch=work_branch, org=org)
+        if text is None or changes:
+            await self.commit_registry(ctx, "chore(adw): initialize organization registry" if text is None
+                                       else "chore(adw): assign agent models")
+        self._contexts[run] = ctx
+        return ctx
+
+    async def commit_registry(self, ctx: RunContext, message: str) -> str:
+        return await self.git.commit_file(ctx.work_branch, REGISTRY_PATH, ctx.org.to_yaml(), message)
+
+    async def apply_org(self, ctx: RunContext, mutate, note: str) -> OrgRegistry:
+        """Apply an approved organization change atomically (validated on a copy)."""
+        async with ctx.lock:
+            candidate = copy.deepcopy(ctx.org)
+            mutate(candidate)
+            candidate.normalize()
+            missing = [d for d in REQUIRED_DEPARTMENTS if not candidate.has_department(d)]
+            if missing:
+                raise ValueError(f"required departments would be removed: {missing}")
+            self.router.assign(candidate)
+            problems = self.router.validate_hierarchy(candidate)
+            if problems:
+                raise ValueError("model hierarchy violated: " + "; ".join(problems))
+            candidate.history.append(f"{datetime.now(UTC).isoformat(timespec='seconds')} {ctx.run}: {note}")
+            ctx.org = candidate
+            await self.commit_registry(ctx, f"chore(adw): {note}")
+            return candidate
+
+    # ------------------------------------------------------------------ agents
+    def spec_for(self, ctx: RunContext, address: str) -> AgentSpec:
+        mgmt = self.cfg.models.management_model
+        if address == "director":
+            return AgentSpec(id="director", role=Role.DIRECTOR, name="Director", model=mgmt)
+        if address == "hr":
+            return AgentSpec(id="hr", role=Role.HR, name="HR", model=mgmt)
+        kind, rest = address.split(":", 1)
+        parts = rest.split("/")
+        org = ctx.org
+        if kind == "div":
+            agent = org.division(parts[0]).agent
+            if agent is None:
+                raise KeyError(f"division {parts[0]} has no division agent")
+            return agent
+        dept = org.department(parts[0])
+        if kind == "mgr":
+            return dept.manager
+        if kind == "pln":
+            return dept.planner
+        team = dept.team(parts[1])
+        if kind == "ldr":
+            return team.leader
+        if kind == "wkr":
+            return team.worker(parts[2])
+        raise KeyError(address)
+
+    async def rules_text(self, ctx: RunContext) -> str:
+        chunks: list[str] = []
+        files = await self.git.list_files(ctx.work_branch)
+        for rule_path in self.cfg.rules.paths:
+            for f in files:
+                if f == rule_path or f.startswith(rule_path.rstrip("/") + "/"):
+                    content = await self.git.read_file(ctx.work_branch, f)
+                    if content:
+                        chunks.append(f"### {f}\n{content[:6000]}")
+        return "\n\n".join(chunks)
+
+    async def llm(self, ctx: RunContext, address: str, turn: str, prompt: str, output: type[T], *,
+                  work_item: str | None = None, worktree: Path | None = None, check: Check | None = None,
+                  extra_role: Role | None = None) -> tuple[T, Usage]:
+        await self._check_budget(ctx)
+        spec = self.spec_for(ctx, address)
+        if not spec.model:
+            raise RuntimeError(f"{address} has no model assigned")
+        system_parts = [prompt_text("common.md"), prompt_text(ROLE_PROMPT[spec.role])]
+        if extra_role is not None:
+            system_parts.append(prompt_text(ROLE_PROMPT[extra_role]))
+        if spec.persona:
+            system_parts.append(f"Your persona:\n{spec.persona}")
+        rules = await self.rules_text(ctx)
+        if rules:
+            system_parts.append(f"Project rules (from the Rule department):\n{rules}")
+        toolbox: ToolBox = toolbox_for(
+            spec.role, address, git=self.git, run=ctx.run, base_branch=ctx.base_branch, worktree=worktree,
+            allowed_commands=self.cfg.tools.allowed_commands, command_timeout=self.cfg.tools.command_timeout,
+            audit=self.audit,
+        )
+        header = f"[adw turn={turn} agent={address} work_item={work_item or '-'} run={ctx.run}]"
+        effort = self.cfg.models.management_effort if spec.model == self.cfg.models.management_model else None
+        return await self.executor.run(
+            agent=address, model=spec.model, system="\n\n".join(system_parts), prompt=f"{header}\n\n{prompt}",
+            output=output, toolbox=toolbox, effort=effort, check=check,
+            metadata={"turn": turn, "agent": address, "work_item": work_item or "", "run": ctx.run},
+        )
+
+    async def _check_budget(self, ctx: RunContext) -> None:
+        view = await self.view(ctx.run)
+        limit = self.cfg.workflow.budget_usd + view.approved_budget_increase()
+        spent = view.total_usage().usd
+        if spent < limit:
+            return
+        pending = [q for q in view.of_type(MsgType.QUESTION)
+                   if q.payload.get("kind") == "budget" and not view.replies_to(q.id)]
+        if not pending:
+            await self.send(ctx.run, MsgType.QUESTION, "director", "user",
+                            summary=f"Budget reached: ${spent:.2f} of ${limit:.2f}. Answer with "
+                                    f"`/adw answer` and budget_usd to continue.",
+                            payload={"kind": "budget", "spent_usd": spent, "limit_usd": limit})
+        raise BudgetPaused()
+
+    # ------------------------------------------------------------------ checks / delivery
+    async def run_checks(self, ref: str) -> list[dict[str, Any]]:
+        commands = self.cfg.checks.commands
+        if not commands:
+            return []
+        import shlex
+        import tempfile
+
+        path = Path(tempfile.mkdtemp(prefix="adw-checks-"))
+        await self.git.run("worktree", "add", "--detach", str(path), ref)
+        results = []
+        try:
+            for cmd in commands:
+                code, output = await run_argv(shlex.split(cmd), path, self.cfg.tools.command_timeout)
+                results.append({"command": cmd, "exit_code": code, "output": output[-4000:]})
+        finally:
+            await self.git.run("worktree", "remove", "--force", str(path), check=False)
+        return results
+
+    async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:
+        """Push the run branch and open the PR (run branch → user's base branch)."""
+        if not self.cfg.git.push:
+            return None
+        remote = await self.git.remote_url(self.cfg.git.remote)
+        if remote is None:
+            return None
+        await self.git.push(self.cfg.git.remote, ctx.work_branch)
+        if not self.cfg.git.create_pr or self.pr_creator is None:
+            return None
+        return await self.pr_creator.create(remote, ctx.work_branch, ctx.base_branch, title, body)
+
+    # ------------------------------------------------------------------ resume / commands
+    async def resume(self, run: str) -> int:
+        await self.messenger.load_run(run)
+        return await self.resume_pending(run)
+
+    async def resume_pending(self, run: str) -> int:
+        view = await self.view(run)
+        pending = view.unacked_actionable()
+        for stored in pending:
+            if stored.envelope.id not in self._inflight:
+                self._enqueue(stored)
+        return len(pending)
+
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str = "user") -> str:
+        run = new_run_id()
+        await self.git.rev(base_branch)  # fail fast on unknown branches
+        await self.send(run, MsgType.DIRECTIVE, "user", "director", summary=instruction[:1500],
+                        payload={"instruction": instruction, "base_branch": base_branch, "requested_by": requested_by})
+        return run
+
+    async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
+        runs = [run] if run else await self.messenger.list_runs()
+        for candidate in reversed(runs):
+            view = await self.view(candidate)
+            open_q = [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
+            if open_q:
+                q = open_q[-1]
+                payload: dict[str, Any] = {"text": text}
+                if budget_usd:
+                    payload["approve_budget_usd"] = budget_usd
+                await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=q.id,
+                                summary=text[:1500], payload=payload)
+                return f"answer recorded for run `{candidate}`"
+        return "no open question"
+
+    async def cancel(self, run: str) -> str:
+        await self.send(run, MsgType.CANCEL, "user", "director", summary="cancelled by user")
+        return f"run `{run}` cancelled"
+
+    async def status(self, run: str | None) -> str:
+        from adw.orchestration.status import render_status
+
+        runs = [run] if run else (await self.messenger.list_runs())[-1:]
+        if not runs:
+            return "no runs"
+        return render_status(await self.view(runs[0]))
