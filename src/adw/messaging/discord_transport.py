@@ -94,6 +94,8 @@ class DiscordMessenger(Messenger):
         self.tree = app_commands.CommandTree(self.client)
         self._handler: MessageHandler | None = None
         self._ready = asyncio.Event()
+        self._startup_error: BaseException | None = None
+        self._client_task: asyncio.Task | None = None
         self._guild: discord.Guild | None = None
         self._webhooks: dict[int, discord.Webhook] = {}
         self._trusted_webhooks: set[int] = set()
@@ -114,8 +116,19 @@ class DiscordMessenger(Messenger):
         token = self.cfg.token()
         if not token:
             raise RuntimeError(f"environment variable {self.cfg.token_env} is not set")
-        asyncio.create_task(self.client.start(token))
-        await asyncio.wait_for(self._ready.wait(), timeout=60)
+        # Keep a reference: an unreferenced task may be garbage-collected while it runs.
+        self._client_task = asyncio.create_task(self.client.start(token))
+        ready = asyncio.create_task(self._ready.wait())
+        done, _ = await asyncio.wait({ready, self._client_task}, timeout=60,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if ready not in done:
+            ready.cancel()
+            if self._client_task.done():  # login failed or the gateway closed before on_ready
+                exc = None if self._client_task.cancelled() else self._client_task.exception()
+                raise RuntimeError(f"Discord client stopped before it was ready: {exc!r}") from exc
+            raise TimeoutError("Discord did not become ready within 60s")
+        if self._startup_error is not None:
+            raise RuntimeError(f"Discord setup failed: {self._startup_error!r}") from self._startup_error
 
     async def close(self) -> None:
         await self.client.close()
@@ -123,11 +136,18 @@ class DiscordMessenger(Messenger):
     def _register_events(self) -> None:
         @self.client.event
         async def on_ready() -> None:
-            self._guild = self.client.get_guild(self.cfg.guild_id) or await self.client.fetch_guild(self.cfg.guild_id)
-            guild_obj = discord.Object(id=self.cfg.guild_id)
-            self.tree.copy_global_to(guild=guild_obj)
-            await self.tree.sync(guild=guild_obj)
-            await self._load_trusted_webhooks()
+            if self._ready.is_set():  # on_ready fires again after a gateway reconnect
+                return
+            try:
+                guild_id = self.cfg.guild_id
+                assert guild_id is not None  # checked in __init__
+                self._guild = self.client.get_guild(guild_id) or await self.client.fetch_guild(guild_id)
+                guild_obj = discord.Object(id=guild_id)
+                self.tree.copy_global_to(guild=guild_obj)
+                await self.tree.sync(guild=guild_obj)
+                await self._load_trusted_webhooks()
+            except Exception as exc:  # noqa: BLE001 - surfaced by start() instead of a silent timeout
+                self._startup_error = exc
             self._ready.set()
             log.info("discord messenger ready in guild %s", self._guild)
 

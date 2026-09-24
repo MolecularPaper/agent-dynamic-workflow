@@ -165,3 +165,39 @@ async def test_archived_threads_are_reused_and_reopened():
     assert await find_thread(channel, "missing", cache) is None
     assert await find_thread(channel, "missing-too", cache) is None
     assert scans == [None]  # the archive is scanned once per channel
+
+
+async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
+    from adw.config import DiscordConfig
+    from adw.messaging.discord_transport import DiscordMessenger
+
+    monkeypatch.setenv("ADW_TEST_TOKEN", "t")
+    cfg = DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN")
+
+    async def handler(stored):
+        return None
+
+    login_failed = DiscordMessenger(cfg)
+
+    async def bad_login(token):
+        raise RuntimeError("401 Unauthorized")
+
+    monkeypatch.setattr(login_failed.client, "start", bad_login)
+    with pytest.raises(RuntimeError, match="401 Unauthorized"):
+        await asyncio.wait_for(login_failed.start(handler), timeout=5)  # fails fast, not after 60s
+
+    setup_failed = DiscordMessenger(cfg)
+
+    async def missing_guild(guild_id):
+        raise RuntimeError("Missing Access")
+
+    async def connect(token):
+        await setup_failed.client.on_ready()
+        await asyncio.Event().wait()  # stay connected
+
+    monkeypatch.setattr(setup_failed.client, "get_guild", lambda guild_id: None)
+    monkeypatch.setattr(setup_failed.client, "fetch_guild", missing_guild)
+    monkeypatch.setattr(setup_failed.client, "start", connect)
+    with pytest.raises(RuntimeError, match="Missing Access"):
+        await asyncio.wait_for(setup_failed.start(handler), timeout=5)
+    setup_failed._client_task.cancel()
