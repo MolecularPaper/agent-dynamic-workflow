@@ -7,6 +7,7 @@ never written to config files or messenger posts.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -17,9 +18,11 @@ CONFIG_PATH = ".adw/config.yaml"
 
 
 class ProviderConfig(BaseModel):
-    kind: Literal["anthropic", "openai_compat", "gemini", "fake"]
+    # claude_code: Claude through the Claude Code CLI login (e.g. a Pro/Max subscription) instead of an API key
+    kind: Literal["anthropic", "claude_code", "openai_compat", "gemini", "fake"]
     api_key_env: str | None = None
     base_url: str | None = None
+    cli_path: str | None = None  # claude_code: the `claude` executable (default: found on PATH)
     # OpenAI reasoning models require max_completion_tokens; many compatible servers only accept max_tokens.
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_completion_tokens"
 
@@ -29,6 +32,8 @@ class ProviderConfig(BaseModel):
     def available(self) -> bool:
         if self.kind == "fake":
             return True
+        if self.kind == "claude_code":
+            return bool(self.cli_path or shutil.which("claude"))
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())

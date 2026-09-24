@@ -20,11 +20,13 @@
 | 어댑터 | 대상 | 비고 |
 |---|---|---|
 | `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처 R1) |
+| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처 R12) |
 | `OpenAICompatProvider` | OpenAI 및 OpenAI Chat Completions 호환 서버(DeepSeek, xAI, Mistral, Groq, OpenRouter, Ollama, vLLM 등) | `base_url`, `max_tokens_param` 설정 |
 | `GeminiProvider` | Google Gemini | 선택 extra(`google-genai`). 실 API로는 검증하지 않았다. |
 | `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |
 
 - Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처 R1).
+- **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 모든 run을 멈추고, 재설정 시각 + 30초에 미처리 메시지를 자동으로 다시 넣는다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측: 5시간 창 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다.
 - 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처 R1).
 
 ## 3. 모델 카탈로그와 라우터

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
@@ -21,7 +22,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from adw.agents.executor import AgentError, AgentExecutor, Check
+from adw.agents.executor import AgentError, AgentExecutor, Check, UsageLimitReached
 from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
@@ -127,6 +128,12 @@ class Runtime:
         self._finished: dict[str, asyncio.Event] = {}
         self._stopped = False
         self.errors: list[str] = []
+        # Plan usage limit (e.g. Claude subscription): account wide, so every run pauses until the reset.
+        self.limit_resume_margin = 30.0  # seconds added after the announced reset time
+        self._limit_until: float | None = None
+        self._limit_runs: set[str] = set()
+        self._limit_timer: asyncio.TimerHandle | None = None
+        self._limit_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -134,6 +141,8 @@ class Runtime:
 
     async def stop(self) -> None:
         self._stopped = True
+        if self._limit_timer is not None:
+            self._limit_timer.cancel()
         for task in self._tasks.values():
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
@@ -198,10 +207,16 @@ class Runtime:
         if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
             await self.messenger.ack(env.run, env.id)
             return
+        if self._limit_until is not None:  # waiting for the plan usage limit to reset
+            self._limit_runs.add(env.run)
+            return  # left unacked; re-dispatched by _resume_after_limit
         try:
             await handler.handle(env)
         except BudgetPaused:
             log.info("run %s paused on budget; %s left unacked", env.run, env.id)
+            return
+        except UsageLimitReached as exc:
+            await self._pause_for_usage_limit(env, exc)
             return
         except asyncio.CancelledError:
             raise
@@ -215,6 +230,34 @@ class Runtime:
         if env.type != MsgType.CANCEL and (await self.view(env.run)).cancelled:
             await self._release_cancelled(env.run)  # the run was cancelled while this handler ran
         await self.messenger.ack(env.run, env.id)
+
+    async def _pause_for_usage_limit(self, env: Envelope, exc: UsageLimitReached) -> None:
+        """Leave the message unacked and resume every paused run once the limit has reset."""
+        until = exc.resets_at if exc.resets_at and exc.resets_at > time.time() else time.time() + 300
+        first_for_run = env.run not in self._limit_runs
+        self._limit_until = max(self._limit_until or 0.0, until)
+        self._limit_runs.add(env.run)
+        if self._limit_timer is not None:
+            self._limit_timer.cancel()
+        delay = max(0.0, self._limit_until - time.time()) + self.limit_resume_margin
+        self._limit_timer = asyncio.get_running_loop().call_later(delay, self._start_limit_resume)
+        resume_at = datetime.fromtimestamp(self._limit_until + self.limit_resume_margin, UTC)
+        log.warning("usage limit reached; pausing until %s", resume_at.isoformat())
+        if first_for_run or (exc.usage is not None and exc.usage.usd > 0):  # notify once; keep any spend
+            await self.send(env.run, MsgType.STATUS, "runtime", "user", work_item=env.work_item,
+                            usage=exc.usage, summary=f"Model usage limit reached; the run resumes automatically "
+                                                     f"at {resume_at:%Y-%m-%d %H:%M} UTC.",
+                            payload={"kind": "usage_limit", "resumes_at": resume_at.isoformat()})
+
+    def _start_limit_resume(self) -> None:
+        self._limit_task = asyncio.get_running_loop().create_task(self._resume_after_limit())
+
+    async def _resume_after_limit(self) -> None:
+        self._limit_until, self._limit_timer = None, None
+        runs, self._limit_runs = self._limit_runs, set()
+        for run in sorted(runs):
+            count = await self.resume_pending(run)
+            log.info("usage limit reset: re-dispatched %d messages of run %s", count, run)
 
     async def _release_cancelled(self, run: str) -> None:
         try:

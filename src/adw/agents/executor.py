@@ -16,7 +16,17 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from adw.domain.envelope import Usage
-from adw.llm.base import ChatMessage, CompletionRequest, LLMProvider, ToolSpec, TransientLLMError
+from adw.llm.base import (
+    AgentLoopProvider,
+    ChatMessage,
+    CompletionRequest,
+    LLMProvider,
+    TokenUsage,
+    ToolHandler,
+    ToolSpec,
+    TransientLLMError,
+    UsageLimitError,
+)
 from adw.llm.catalog import ModelCatalog
 from adw.tools.base import ToolBox, ToolDenied
 
@@ -32,6 +42,14 @@ class AgentError(RuntimeError):
     def __init__(self, message: str, usage: Usage | None = None):
         super().__init__(message)
         self.usage = usage
+
+
+class UsageLimitReached(AgentError):
+    """The model plan's usage limit is exhausted (e.g. a Claude subscription); retry after ``resets_at``."""
+
+    def __init__(self, message: str, resets_at: float | None, usage: Usage | None = None):
+        super().__init__(message, usage)
+        self.resets_at = resets_at
 
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -53,7 +71,7 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class AgentExecutor:
-    def __init__(self, providers: dict[str, LLMProvider], catalog: ModelCatalog, max_turns: int = 40,
+    def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog, max_turns: int = 40,
                  max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16)):
         self.providers = providers
         self.catalog = catalog
@@ -76,10 +94,13 @@ class AgentExecutor:
             raise AgentError(f"provider {info.provider!r} for model {model} is not configured")
         submit_spec = ToolSpec(SUBMIT, "Submit the final result of this turn. Call exactly once when done.",
                                inline_refs(output.model_json_schema()))
+        effort = effort if info.supports_effort else None
+        if isinstance(provider, AgentLoopProvider):
+            return await self._run_loop(agent, model, info, provider, system, prompt, output, toolbox, effort,
+                                        check, submit_spec)
         tools = (toolbox.specs() if toolbox else []) + [submit_spec]
         messages: list[ChatMessage] = [ChatMessage(role="user", content=prompt)]
         usage = Usage(model=model)
-        effort = effort if info.supports_effort else None
         try:
             for _ in range(self.max_turns):
                 request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
@@ -131,6 +152,75 @@ class AgentExecutor:
             raise
         except Exception as exc:
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
+
+    async def _run_loop(self, agent: str, model: str, info, provider: AgentLoopProvider, system: str, prompt: str,
+                        output: type[T], toolbox: ToolBox | None, effort: str | None, check: Check | None,
+                        submit_spec: ToolSpec) -> tuple[T, Usage]:
+        """Same contract as the turn loop for a provider that runs the tool loop itself: the tools and
+        the validated ``submit`` are handed over as callbacks, spend is accounted even on failure."""
+        final: list[T] = []
+
+        async def submit(args: dict[str, Any]) -> tuple[str, bool]:
+            try:
+                candidate = output.model_validate(args)
+                problem = await check(candidate) if check else None
+            except ValidationError as exc:
+                problem = f"invalid submission: {exc.errors(include_url=False)}"
+            if problem:
+                return f"error: {problem}", True
+            final[:] = [candidate]
+            return "accepted; this turn is complete, stop now", False
+
+        def handler(spec: ToolSpec) -> ToolHandler:
+            async def call(args: dict[str, Any]) -> tuple[str, bool]:
+                try:
+                    assert toolbox is not None
+                    return await toolbox.call(spec.name, args), False
+                except (ToolDenied, TypeError, ValueError, OSError) as exc:
+                    return f"error: {exc}", True
+            return ToolHandler(spec, call)
+
+        handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])] + [ToolHandler(submit_spec, submit)]
+        usage = Usage(model=model)
+
+        def spend(tokens: TokenUsage | None, usd: float | None) -> None:
+            nonlocal usage
+            if tokens is None:
+                return
+            cost = usd if usd is not None else info.cost(tokens.input_tokens, tokens.output_tokens,
+                                                         tokens.cache_write_tokens, tokens.cache_read_tokens)
+            usage = usage + Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens,
+                                  usd=cost)
+
+        attempt = 0
+        while not final:
+            try:
+                async with self._sem(info.provider):
+                    outcome = await provider.run_agent(model=model, system=system, prompt=prompt, handlers=handlers,
+                                                       effort=effort, max_turns=self.max_turns, done=lambda: bool(final))
+                spend(outcome.usage, outcome.usd)
+                break
+            except UsageLimitError as exc:
+                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
+            except TransientLLMError as exc:
+                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                if final:
+                    break
+                if attempt >= len(self.retry_delays):
+                    raise AgentError(f"provider {info.provider} kept failing: {exc}", usage=usage) from exc
+                delay = self.retry_delays[attempt]
+                attempt += 1
+                log.warning("transient LLM error (%s); retrying in %ss", exc, delay)
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
+        if not final:
+            raise AgentError(f"{agent} did not submit a valid result", usage=usage)
+        return final[0], usage
 
     async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest):
         attempt = 0

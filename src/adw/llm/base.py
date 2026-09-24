@@ -8,6 +8,7 @@ its own wire format. Assistant turns keep the provider-native content in
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -90,3 +91,37 @@ class LLMProvider(ABC):
 
     async def list_models(self) -> list[str]:
         return []
+
+
+class UsageLimitError(LLMError):
+    """The provider's plan limit (e.g. a Claude subscription) is exhausted until ``resets_at``
+    (epoch seconds; None when the provider did not say)."""
+
+    def __init__(self, message: str, resets_at: float | None = None):
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
+@dataclass
+class ToolHandler:
+    """A tool offered to a loop-running provider; ``call`` returns (text, is_error)."""
+
+    spec: ToolSpec
+    call: Callable[[dict[str, Any]], Awaitable[tuple[str, bool]]]
+
+
+@dataclass
+class AgentLoopOutcome:
+    usage: TokenUsage
+    usd: float | None = None  # provider-reported cost; None to price the tokens with the catalog
+
+
+class AgentLoopProvider(ABC):
+    """A provider that runs the whole tool loop itself (Claude Code through the Agent SDK) instead of
+    answering one completion at a time. Errors may carry the spend so far as ``usage``/``usd``."""
+
+    name: str
+
+    @abstractmethod
+    async def run_agent(self, *, model: str, system: str, prompt: str, handlers: list[ToolHandler],
+                        effort: str | None, max_turns: int, done: Callable[[], bool]) -> AgentLoopOutcome: ...

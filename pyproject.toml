@@ -16,7 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
+claude-code = ["claude-agent-sdk>=0.2.159"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "claude-agent-sdk>=0.2.159"]
 
 [project.scripts]
 adw = "adw.cli:app"

@@ -16,7 +16,8 @@
 | `models.management_model` | `claude-opus-5` | Management 모델(Anthropic 모델만 허용) |
 | `models.management_effort` | `high` | Management effort |
 | `models.strategy` | `balanced` | 하위 계층 선택 전략 |
-| `models.providers.<name>` | anthropic, openai, gemini | `kind`, `api_key_env`, `base_url`, `max_tokens_param` |
+| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`), `api_key_env`, `base_url`, `max_tokens_param`, `cli_path` |
+| `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산 |
@@ -29,8 +30,22 @@
 ## 3. 환경 변수
 | 변수 | 용도 |
 |---|---|
-| `ANTHROPIC_API_KEY` | Claude(필수: Management) |
+| `ANTHROPIC_API_KEY` | Claude(Management 필수). `claude_code`를 쓰면 필요 없다 |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, 사용자 정의(`DEEPSEEK_API_KEY` 등) | 하위 계층 프로바이더 |
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | PR 생성 |
 | `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |
+
+## 4. Claude Code 구독으로 실행
+```yaml
+# .adw/config.yaml
+models:
+  providers:
+    anthropic:
+      kind: claude_code      # API 키 대신 `claude` CLI 로그인 사용
+      # cli_path: /usr/local/bin/claude   # PATH에 없을 때만
+```
+- 설치: `pip install agent-dynamic-workflow[claude-code]` 또는 `uv sync --extra claude-code`, 그리고 `claude` CLI 로그인.
+- 사용량은 Claude·Claude Code 전체 사용과 한도를 공유한다. 한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
+- `workflow.budget_usd`는 Claude Code가 보고하는 정가 추정 비용으로 계산된다(구독에서는 실제 청구액이 아니다).
+- 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처 R12). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다(`open-questions.md`).

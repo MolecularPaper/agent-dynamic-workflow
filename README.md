@@ -30,6 +30,8 @@ adw models check
 adw serve        # Discord #adw-control 에서 /adw run base:main instruction:"..."
 ```
 
+Claude를 API 키 대신 Claude Code 로그인(Pro/Max 구독)으로 실행하려면 `uv sync --extra claude-code`로 설치하고, 대상 프로젝트의 `.adw/config.yaml`에 `models.providers.anthropic.kind: claude_code`를 설정한다. 이 경우 `ANTHROPIC_API_KEY`는 필요 없다. 자세한 내용은 [설정 문서 4절](docs/design/08-configuration.md)을 본다.
+
 ## 문서
 - [설계 개요](docs/design/00-overview.md): 조직, 메신저 프로토콜, 워크플로우, 런타임, Git, 재개, 보안·비용, 설정, 운영
 - [출처](docs/design/references.md), [확인 필요 항목](docs/design/open-questions.md)

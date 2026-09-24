@@ -29,6 +29,10 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
             from adw.llm.anthropic_provider import AnthropicProvider
 
             providers[name] = AnthropicProvider(api_key=pc.api_key(), fallback_models=fallback_models)
+        elif pc.kind == "claude_code":
+            from adw.llm.claude_code_provider import ClaudeCodeProvider
+
+            providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
         elif pc.kind == "openai_compat":
             from adw.llm.openai_compat_provider import OpenAICompatProvider
 
@@ -50,7 +54,8 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     catalog = load_catalog(cfg, project_root)
     providers = build_providers(cfg, catalog)
     if "anthropic" not in providers:
-        raise RuntimeError("Management agents require Claude: set ANTHROPIC_API_KEY")
+        raise RuntimeError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
+                           "models.providers.anthropic.kind to claude_code to use the Claude Code login")
     router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
     git = GitService(project_root, cfg.worktree_root(project_root))

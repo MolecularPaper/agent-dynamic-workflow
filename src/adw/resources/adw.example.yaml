@@ -18,6 +18,9 @@ models:
   strategy: balanced                    # cost_efficient | balanced | quality_first (lower tiers)
   catalog_path: .adw/models.yaml        # extra models (e.g. from `adw models sync`) with operator scores
   providers:
+    # Run Claude on the Claude Code login (e.g. a Pro/Max subscription) instead of ANTHROPIC_API_KEY:
+    # anthropic:
+    #   kind: claude_code
     # anthropic, openai and gemini are configured by default from ANTHROPIC_API_KEY, OPENAI_API_KEY and
     # GEMINI_API_KEY. Any OpenAI-compatible server can be added:
     deepseek:

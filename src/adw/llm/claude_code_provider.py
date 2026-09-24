@@ -1,0 +1,131 @@
+"""Claude through Claude Code (the Claude Agent SDK), authenticated like the ``claude`` CLI.
+
+Lets ADW run its Claude agents on the operator's Claude Code login (e.g. a Pro/Max subscription)
+instead of an API key. Optional extra: ``pip install agent-dynamic-workflow[claude-code]``; the
+``claude`` CLI must be installed and logged in.
+
+Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
+- ADW's tools and the terminal ``submit`` tool are exposed as an in-process MCP server
+  (``create_sdk_mcp_server``); every built-in Claude Code tool is disabled (``tools=[]``) and only
+  the MCP tools are allowed, so file access stays in ADW's sandboxed tools.
+- ``setting_sources=[]``: no user/project settings or CLAUDE.md are loaded into the agents.
+- Permission mode ``default`` (``bypassPermissions`` is refused when running as root); the allowed
+  MCP tools need no approval.
+- A turn that fails while a ``rate_limit_event`` reports status ``rejected`` (or with API status 429)
+  means the plan limit is exhausted: it is raised as ``UsageLimitError`` with the reset time so the
+  runtime pauses instead of failing the run. The event alone is not enough: it also accompanies turns
+  that still succeeded as the window went over its limit.
+- ``total_cost_usd`` is Claude Code's list-price estimate; under a subscription it is notional but
+  still feeds ADW's budget guard.
+
+API reference: https://code.claude.com/docs/en/agent-sdk/python
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from adw.llm.base import (
+    AgentLoopOutcome,
+    AgentLoopProvider,
+    LLMError,
+    RefusalError,
+    TokenUsage,
+    ToolHandler,
+    TransientLLMError,
+    UsageLimitError,
+)
+
+log = logging.getLogger(__name__)
+SERVER = "adw"
+NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
+MAX_NUDGES = 2
+
+
+def _usage(raw: dict[str, Any] | None) -> TokenUsage:
+    raw = raw or {}
+    return TokenUsage(int(raw.get("input_tokens") or 0), int(raw.get("output_tokens") or 0),
+                      int(raw.get("cache_creation_input_tokens") or 0), int(raw.get("cache_read_input_tokens") or 0))
+
+
+def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
+    return TokenUsage(a.input_tokens + b.input_tokens, a.output_tokens + b.output_tokens,
+                      a.cache_write_tokens + b.cache_write_tokens, a.cache_read_tokens + b.cache_read_tokens)
+
+
+class ClaudeCodeProvider(AgentLoopProvider):
+    def __init__(self, cli_path: str | None = None, sdk: Any = None):
+        if sdk is None:
+            try:
+                import claude_agent_sdk as sdk
+            except ImportError as exc:  # pragma: no cover - depends on optional extra
+                raise LLMError("claude-agent-sdk is not installed; install the 'claude-code' extra") from exc
+        self.name = "claude_code"
+        self.sdk = sdk
+        self.cli_path = cli_path
+
+    def _server(self, handlers: list[ToolHandler]) -> Any:
+        tools = []
+        for h in handlers:
+            async def fn(args: dict[str, Any], h: ToolHandler = h) -> dict[str, Any]:
+                text, is_error = await h.call(args)
+                return {"content": [{"type": "text", "text": text}], "is_error": is_error}
+            tools.append(self.sdk.tool(h.spec.name, h.spec.description, h.spec.input_schema)(fn))
+        return self.sdk.create_sdk_mcp_server(SERVER, tools=tools)
+
+    async def run_agent(self, *, model: str, system: str, prompt: str, handlers: list[ToolHandler],
+                        effort: str | None, max_turns: int, done: Callable[[], bool]) -> AgentLoopOutcome:
+        sdk = self.sdk
+        options = sdk.ClaudeAgentOptions(
+            system_prompt=system,
+            tools=[],  # no built-in Claude Code tools
+            allowed_tools=[f"mcp__{SERVER}__{h.spec.name}" for h in handlers],
+            mcp_servers={SERVER: self._server(handlers)},
+            model=model,
+            max_turns=max_turns,
+            permission_mode="default",
+            setting_sources=[],
+            effort=effort,
+            cli_path=self.cli_path,
+            stderr=lambda line: log.debug("claude: %s", line),
+        )
+        usage, usd = TokenUsage(), 0.0
+        async with sdk.ClaudeSDKClient(options=options) as client:
+            message = prompt
+            for _ in range(1 + MAX_NUDGES):
+                await client.query(message)
+                limit_reset: float | None = None
+                limited = False
+                result = None
+                async for m in client.receive_response():
+                    if isinstance(m, sdk.RateLimitEvent) and m.rate_limit_info.status == "rejected":
+                        limited, limit_reset = True, m.rate_limit_info.resets_at
+                    elif isinstance(m, sdk.ResultMessage):
+                        result = m
+                if result is not None:
+                    usage = _add(usage, _usage(result.usage))
+                    usd += result.total_cost_usd or 0.0
+                failed = result is None or result.is_error
+                # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
+                # just went over its limit), so it only means a pause when the turn itself failed.
+                if failed and (limited or (result is not None and result.api_error_status == 429)):
+                    raise self._with_spend(UsageLimitError("Claude usage limit reached", limit_reset), usage, usd)
+                if result is not None and result.stop_reason == "refusal":
+                    raise self._with_spend(RefusalError("request declined"), usage, usd)
+                if result is not None and result.is_error and not done():
+                    status = result.api_error_status or 0
+                    error = f"claude code {result.subtype}: {result.errors or result.result}"
+                    exc_type = TransientLLMError if status in (408, 409, 529) or status >= 500 else LLMError
+                    raise self._with_spend(exc_type(error), usage, usd)
+                if done():
+                    break
+                message = NUDGE
+        return AgentLoopOutcome(usage=usage, usd=usd)
+
+    @staticmethod
+    def _with_spend(exc: LLMError, usage: TokenUsage, usd: float) -> LLMError:
+        exc.usage = usage  # type: ignore[attr-defined]
+        exc.usd = usd  # type: ignore[attr-defined]
+        return exc
