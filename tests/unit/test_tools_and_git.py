@@ -141,3 +141,14 @@ async def test_gitread_missing_ref_is_a_tool_error(git: GitService):
         assert out.startswith("error:"), (tool, out)
     out = await box.call("list_files_at", {"ref": "main", "pattern": "*.py"})  # a glob is not a valid regex
     assert out.startswith("error:") and "repeat" in out
+
+
+async def test_remove_worktree_also_deletes_a_recreated_directory(git: GitService):
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await git.create_branch(branch, "main")
+    wt = await git.ensure_worktree(branch)
+    await git.remove_worktree(branch)
+    (wt / "src").mkdir(parents=True)  # a still-running turn writes after the cancel cleanup
+    (wt / "src" / "late.py").write_text("x = 1\n")
+    await git.remove_worktree(branch)
+    assert not wt.exists()

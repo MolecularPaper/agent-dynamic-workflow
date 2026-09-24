@@ -130,10 +130,13 @@ class GitService:
             return path
 
     async def remove_worktree(self, branch: str) -> None:
+        """Remove the branch's worktree, including a directory left at its path after git stopped
+        tracking it (e.g. recreated by a turn that was still writing when the run was cancelled)."""
         async with self.lock:
             wt = await self.worktree_of(branch)
             if wt is not None:
                 await self.run("worktree", "remove", "--force", str(wt), check=False)
+            shutil.rmtree(self.worktree_path(branch), ignore_errors=True)
 
     async def commit_all(self, worktree: Path, message: str, author: str) -> str | None:
         """Stage everything in ``worktree`` and commit; returns the new sha or None when clean."""
