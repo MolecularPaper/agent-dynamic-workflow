@@ -41,11 +41,13 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 모델 | `adw models list`, `adw models sync`, `adw models check` |
 
 ## 5. 검증 방법과 결과
-| 항목 | 명령 | 결과(2026-09-24) |
+| 항목 | 명령 | 결과(2026-09-25) |
 |---|---|---|
 | 정적 검사 | `uv run ruff check src tests` | 통과 |
-| 단위·통합 테스트 | `uv run pytest` | 37개 통과 |
+| 단위·통합 테스트 | `uv run pytest` | 92개 통과, 1개 skip(실호출 테스트) |
 | E2E 시나리오 | `tests/integration/test_e2e_run.py` | 통과 |
+
+- CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
 
 E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장소, bare 원격 저장소, PR 모의 객체를 사용하며 다음을 검증한다.
 - HR의 Department 생성 제안에 대해 Director가 FEEDBACK 후 APPROVE하고, 레지스트리가 커밋되는지
