@@ -56,3 +56,18 @@ def test_models_sync_explains_a_provider_that_cannot_list_models(tmp_path, monke
     result = runner.invoke(app, ["models", "sync", "--project", str(root)])
     assert result.exit_code == 0, result.output
     assert "claude_code cannot list models; add them to the catalog by hand" in result.output
+
+
+def test_setup_problems_are_reported_in_one_line(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: None)  # no `claude` CLI either
+
+    result = runner.invoke(app, ["status", "r1", "--project", str(root)])
+    assert result.exit_code == 1
+    assert "error: environment variable DISCORD_BOT_TOKEN is not set" in result.output
+    assert "Traceback" not in result.output and not isinstance(result.exception, RuntimeError)
+
+    result = runner.invoke(app, ["run", "do it", "--local", "--project", str(root)])
+    assert result.exit_code == 1 and "error: Management agents require Claude" in result.output

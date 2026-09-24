@@ -28,7 +28,7 @@ from typing import Any, Protocol
 import discord
 from discord import app_commands
 
-from adw.config import DiscordConfig
+from adw.config import DiscordConfig, SetupError
 from adw.domain.envelope import Envelope, StoredMessage
 from adw.messaging.base import MessageHandler, Messenger
 from adw.messaging.envelope_codec import decode, display_name, encode
@@ -116,7 +116,7 @@ class DiscordMessenger(Messenger):
         self._handler = on_message
         token = self.cfg.token()
         if not token:
-            raise RuntimeError(f"environment variable {self.cfg.token_env} is not set")
+            raise SetupError(f"environment variable {self.cfg.token_env} is not set")
         # Keep a reference: an unreferenced task may be garbage-collected while it runs.
         self._client_task = asyncio.create_task(self.client.start(token))
         ready = asyncio.create_task(self._ready.wait())
@@ -126,10 +126,10 @@ class DiscordMessenger(Messenger):
             ready.cancel()
             if self._client_task.done():  # login failed or the gateway closed before on_ready
                 exc = None if self._client_task.cancelled() else self._client_task.exception()
-                raise RuntimeError(f"Discord client stopped before it was ready: {exc!r}") from exc
-            raise TimeoutError("Discord did not become ready within 60s")
+                raise SetupError(f"Discord client stopped before it was ready: {exc!r}") from exc
+            raise SetupError("Discord did not become ready within 60s")
         if self._startup_error is not None:
-            raise RuntimeError(f"Discord setup failed: {self._startup_error!r}") from self._startup_error
+            raise SetupError(f"Discord setup failed: {self._startup_error!r}") from self._startup_error
 
     async def close(self) -> None:
         await self.client.close()

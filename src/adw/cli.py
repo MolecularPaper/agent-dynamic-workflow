@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 import yaml
 
-from adw.config import CONFIG_PATH, AdwConfig
+from adw.config import CONFIG_PATH, AdwConfig, SetupError
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 
@@ -49,6 +49,15 @@ def _messenger(root: Path):
     return DiscordMessenger(AdwConfig.load(root).messenger.discord)
 
 
+def _run(coro) -> None:
+    """Run a command's coroutine; configuration and startup problems end it with one line and exit 1."""
+    try:
+        asyncio.run(coro)
+    except SetupError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
 @app.callback()
 def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
@@ -83,7 +92,7 @@ def serve(project: Path = ProjectOpt) -> None:
         typer.echo("ADW is listening on Discord (Ctrl+C to stop)")
         await asyncio.Event().wait()
 
-    asyncio.run(go())
+    _run(go())
 
 
 @app.command()
@@ -115,7 +124,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
         typer.echo(await runtime.status(run_id))
         await runtime.messenger.close()
 
-    asyncio.run(go())
+    _run(go())
 
 
 @app.command()
@@ -144,7 +153,7 @@ def resume(run_id: str,
         typer.echo(await runtime.status(run_id))
         await runtime.messenger.close()
 
-    asyncio.run(go())
+    _run(go())
 
 
 @app.command()
@@ -168,7 +177,7 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
             typer.echo(text)
         await messenger.close()
 
-    asyncio.run(go())
+    _run(go())
 
 
 @app.command()
@@ -187,7 +196,7 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
         typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
         await messenger.close()
 
-    asyncio.run(go())
+    _run(go())
 
 
 @org_app.command("show")
@@ -202,7 +211,7 @@ def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry 
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         typer.echo(org.summary())
 
-    asyncio.run(go())
+    _run(go())
 
 
 @models_app.command("list")

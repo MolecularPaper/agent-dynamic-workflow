@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
-from adw.config import AdwConfig
+from adw.config import AdwConfig, SetupError
 from adw.gitops.pr import GitHubPullRequests
 from adw.gitops.service import GitService
 from adw.llm.base import AgentLoopProvider, LLMProvider
@@ -54,7 +54,7 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     catalog = load_catalog(cfg, project_root)
     providers = build_providers(cfg, catalog)
     if "anthropic" not in providers:
-        raise RuntimeError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
+        raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
                            "models.providers.anthropic.kind to claude_code to use the Claude Code login")
     router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)

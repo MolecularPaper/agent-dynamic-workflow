@@ -17,6 +17,11 @@ from pydantic import BaseModel, Field
 CONFIG_PATH = ".adw/config.yaml"
 
 
+class SetupError(RuntimeError):
+    """ADW cannot start with the current configuration or environment (a missing token or key, a
+    Discord login or permission failure); the CLI reports it in one line instead of a traceback."""
+
+
 class ProviderConfig(BaseModel):
     # claude_code: Claude through the Claude Code CLI login (e.g. a Pro/Max subscription) instead of an API key
     kind: Literal["anthropic", "claude_code", "openai_compat", "gemini", "fake"]
