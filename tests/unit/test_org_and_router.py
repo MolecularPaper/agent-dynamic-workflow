@@ -110,3 +110,27 @@ def test_dag_validation_and_ready():
     assert "unknown" in validate_dag({"a": ["z"]})
     assert ready({"W1": [], "W2": ["W1"], "W3": []}, done=set(), issued={"W3"}) == ["W1"]
     assert ready({"W1": [], "W2": ["W1"]}, done={"W1"}, issued={"W1"}) == ["W2"]
+
+
+def test_follow_up_work_orders_are_made_schedulable():
+    from adw.orchestration.director import normalize_follow_ups
+
+    out = normalize_follow_ups(
+        [
+            {"id": "W2", "division": "engineering", "objective": "fix", "depends_on": ["W1", "ghost"]},
+            {"id": "W9", "division": "nowhere", "objective": "unroutable", "depends_on": []},
+            {"id": "W3", "division": "governance", "objective": "docs", "depends_on": ["W2"]},
+        ],
+        known={"W1", "W2"},
+        divisions={"engineering", "governance", "hr"},
+    )
+    assert [w["division"] for w in out] == ["engineering", "governance"]  # unknown division dropped
+    first, second = out
+    assert first["id"] not in {"W1", "W2"} and second["id"] not in {"W1", "W2", first["id"]}
+    assert first["depends_on"] == ["W1"]  # existing order kept, unknown removed
+    assert second["depends_on"] == [first["id"]]  # reference follows the rename
+    cyclic = normalize_follow_ups(
+        [{"id": "W3", "division": "hr", "depends_on": ["W4"]}, {"id": "W4", "division": "hr", "depends_on": ["W3"]}],
+        known={"W1"}, divisions={"hr"},
+    )
+    assert all(w["depends_on"] == [] for w in cyclic)

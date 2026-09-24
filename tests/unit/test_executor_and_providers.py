@@ -138,12 +138,25 @@ class _FakeStream:
 
 
 def _fake_anthropic(message, calls):
-    def stream(**kwargs):
-        calls.append(kwargs)
-        return _FakeStream(message)
+    """Fake client that rejects keyword arguments the real SDK methods would reject."""
+    import inspect
 
-    ns = SimpleNamespace(stream=stream)
-    return SimpleNamespace(messages=ns, beta=SimpleNamespace(messages=ns))
+    import anthropic
+
+    real = anthropic.AsyncAnthropic(api_key="test")
+
+    def make(real_method):
+        signature = inspect.signature(real_method)
+
+        def stream(**kwargs):
+            signature.bind(**kwargs)  # raises TypeError on unknown/missing arguments
+            calls.append(kwargs)
+            return _FakeStream(message)
+
+        return stream
+
+    return SimpleNamespace(messages=SimpleNamespace(stream=make(real.messages.stream)),
+                           beta=SimpleNamespace(messages=SimpleNamespace(stream=make(real.beta.messages.stream))))
 
 
 async def test_anthropic_request_shape_and_refusal():
@@ -164,6 +177,10 @@ async def test_anthropic_request_shape_and_refusal():
     assert out.tool_calls[0].arguments == {"a": 1} and out.text == "ok"
     sent = calls[0]
     assert sent["betas"] == [FALLBACK_BETA] and sent["fallbacks"] == "default"
+    assert sent["cache_control"] == {"type": "ephemeral"}  # top-level automatic prompt caching
+    plain = AnthropicProvider(client=_fake_anthropic(msg, calls))  # non-fallback model path
+    await plain.complete(req)
+    assert "betas" not in calls[-1] and calls[-1]["cache_control"] == {"type": "ephemeral"}
     assert sent["output_config"] == {"effort": "high"} and "tool_choice" not in sent and "thinking" not in sent
 
     refused = SimpleNamespace(stop_reason="refusal", stop_details=SimpleNamespace(category="cyber"), content=[],

@@ -86,3 +86,14 @@ async def test_token_bucket_waits_when_empty():
     waited = await bucket.acquire()
     assert waited == pytest.approx(0.5)
     assert slept == [pytest.approx(0.5)]
+
+
+def test_only_adw_webhooks_in_the_guild_are_trusted():
+    from adw.messaging.discord_transport import is_trusted_origin
+
+    trusted = {111}
+    assert is_trusted_origin(1, 111, 1, trusted)
+    assert not is_trusted_origin(1, None, 1, trusted)  # a human typing an adw block
+    assert not is_trusted_origin(1, 222, 1, trusted)  # a foreign webhook or bot
+    assert not is_trusted_origin(2, 111, 1, trusted)  # another guild
+    assert not is_trusted_origin(None, 111, 1, trusted)  # direct message

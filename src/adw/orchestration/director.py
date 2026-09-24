@@ -14,6 +14,35 @@ from adw.orchestration.status import render_status
 ME = "director"
 
 
+def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set[str]) -> list[dict]:
+    """Make model-proposed follow-up work orders safe to schedule.
+
+    Orders for unknown divisions are dropped (they could never be routed and would block
+    finalization); ids colliding with existing orders are renamed, references between the new
+    orders follow the rename, and dependencies on unknown ids are removed.
+    """
+    accepted = [dict(w) for w in follow_ups if w.get("division") in divisions]
+    taken = set(known)
+    renamed: dict[str, str] = {}
+    for wo in accepted:
+        new_id = wo["id"]
+        n = len(taken) + 1
+        while new_id in taken:
+            new_id, n = f"W{n}", n + 1
+        renamed[wo["id"]] = new_id
+        wo["id"] = new_id
+        taken.add(new_id)
+    valid = known | {wo["id"] for wo in accepted}
+    for wo in accepted:
+        deps = [renamed.get(d, d) for d in wo.get("depends_on", [])]
+        wo["depends_on"] = [d for d in deps if d in valid and d != wo["id"]]
+    graph = {k: [] for k in known} | {wo["id"]: wo["depends_on"] for wo in accepted}
+    if validate_dag(graph):  # a cycle among the new orders: keep only dependencies on existing orders
+        for wo in accepted:
+            wo["depends_on"] = [d for d in wo["depends_on"] if d in known]
+    return accepted
+
+
 class DirectorAgent(AgentHandler):
     async def handle(self, env: Envelope) -> None:
         match env.type:
@@ -192,15 +221,9 @@ class DirectorAgent(AgentHandler):
                            usage=usage, summary=comments[:1500],
                            payload={"verdict": verdict.value, "comments": comments,
                                     "required_changes": review.required_changes})
-        if review.follow_up_work_orders:
-            known = set(orders)
-            follow = []
-            for n, wo_new in enumerate(review.follow_up_work_orders, start=1):
-                data = wo_new.model_dump()
-                if data["id"] in known or data["division"] not in [d.id for d in ctx.org.divisions]:
-                    data["id"] = f"W{len(known) + n}"
-                data["depends_on"] = [d for d in data["depends_on"] if d in known]
-                follow.append(data)
+        follow = normalize_follow_ups([w.model_dump() for w in review.follow_up_work_orders], set(orders),
+                                      {d.id for d in ctx.org.divisions})
+        if follow:
             await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, "log", reply_to=env.id,
                                summary=f"{len(follow)} follow-up work orders", payload={"work_orders": follow})
         if verdict == Verdict.APPROVE:

@@ -65,6 +65,18 @@ def resolve_destination(env: Envelope, cfg: DiscordConfig) -> Destination:
     return Destination("dept", f"{cfg.dept_channel_prefix}{parts[1]}", f"{env.run} · {parts[0]}/{parts[1]}")
 
 
+def is_trusted_origin(guild_id: int | None, webhook_id: int | None, expected_guild: int | None,
+                      trusted_webhooks: set[int]) -> bool:
+    """Only envelopes posted through ADW's own webhooks in the configured guild are protocol messages.
+
+    Humans interact exclusively through the slash commands, so any other message carrying an
+    ``adw`` block (typed by a user, another bot or a foreign webhook) is ignored to prevent forged
+    instructions, approvals or cancellations.
+    """
+    return guild_id is not None and guild_id == expected_guild and webhook_id is not None \
+        and webhook_id in trusted_webhooks
+
+
 def run_of_thread(thread_name: str) -> str:
     return thread_name.split(" · ", 1)[0].strip()
 
@@ -84,6 +96,7 @@ class DiscordMessenger(Messenger):
         self._ready = asyncio.Event()
         self._guild: discord.Guild | None = None
         self._webhooks: dict[int, discord.Webhook] = {}
+        self._trusted_webhooks: set[int] = set()
         self._threads: dict[tuple[str, str], discord.Thread] = {}
         self._channels: dict[str, discord.abc.GuildChannel] = {}
         self._cache: dict[str, list[StoredMessage]] = {}
@@ -113,6 +126,7 @@ class DiscordMessenger(Messenger):
             guild_obj = discord.Object(id=self.cfg.guild_id)
             self.tree.copy_global_to(guild=guild_obj)
             await self.tree.sync(guild=guild_obj)
+            await self._load_trusted_webhooks()
             self._ready.set()
             log.info("discord messenger ready in guild %s", self._guild)
 
@@ -154,7 +168,18 @@ class DiscordMessenger(Messenger):
         return self.commands
 
     # ------------------------------------------------------------------ inbound
+    async def _load_trusted_webhooks(self) -> None:
+        """Trust the ``adw`` webhooks this bot created (needed after a restart, before we post)."""
+        assert self._guild is not None
+        me = self.client.user
+        for hook in await self._guild.webhooks():
+            if hook.name == "adw" and hook.user is not None and me is not None and hook.user.id == me.id:
+                self._trusted_webhooks.add(hook.id)
+
     async def _ingest(self, message: discord.Message, deliver: bool) -> StoredMessage | None:
+        guild_id = message.guild.id if message.guild is not None else None
+        if not is_trusted_origin(guild_id, message.webhook_id, self.cfg.guild_id, self._trusted_webhooks):
+            return None
         attachments: dict[str, bytes] = {}
         for att in message.attachments:
             if att.filename == "envelope.json":
@@ -289,8 +314,11 @@ class DiscordMessenger(Messenger):
         if channel.id in self._webhooks:
             return self._webhooks[channel.id]
         hooks = await channel.webhooks()  # type: ignore[union-attr]
-        hook = next((h for h in hooks if h.name == "adw"), None) or await channel.create_webhook(name="adw")  # type: ignore[union-attr]
+        me = self.client.user
+        own = [h for h in hooks if h.name == "adw" and h.user is not None and me is not None and h.user.id == me.id]
+        hook = own[0] if own else await channel.create_webhook(name="adw")  # type: ignore[union-attr]
         self._webhooks[channel.id] = hook
+        self._trusted_webhooks.add(hook.id)
         return hook
 
 
