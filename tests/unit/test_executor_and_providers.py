@@ -272,3 +272,46 @@ def test_resume_does_not_wait_on_runs_that_cannot_finish():
     assert "answer" in resume_wait_reason(RunView([directive, question]), 2)
     answered = _msg(type=MsgType.ANSWER, reply_to=question.envelope.id)
     assert resume_wait_reason(RunView([directive, question, answered]), 2) is None
+
+
+async def test_openai_compat_request_shape_tool_parsing_and_transient_errors():
+    import inspect
+
+    import httpx
+    import openai
+
+    from adw.llm.base import CompletionRequest, ToolSpec
+    from adw.llm.openai_compat_provider import OpenAICompatProvider
+
+    real = openai.AsyncOpenAI(api_key="test")
+    signature = inspect.signature(real.chat.completions.create)
+    calls: list[dict] = []
+    fn = SimpleNamespace
+    response = fn(model="m", usage=fn(prompt_tokens=11, completion_tokens=3), choices=[fn(
+        finish_reason="tool_calls",
+        message=fn(content=None, tool_calls=[
+            fn(id="c1", function=fn(name="submit", arguments='{"verdict": "APPROVE"}')),
+            fn(id="c2", function=fn(name="read_file", arguments='{"path": ')),  # truncated JSON
+        ]))])
+
+    async def create(**kwargs):
+        signature.bind(**kwargs)  # rejects arguments the real SDK method does not accept
+        calls.append(kwargs)
+        return response
+
+    provider = OpenAICompatProvider("openai", "k", client=SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    req = CompletionRequest(model="m", system="s", messages=[ChatMessage(role="user", content="hi")],
+                            tools=[ToolSpec("submit", "d", {"type": "object"})], max_tokens=123)
+    out = await provider.complete(req)
+    assert calls[0]["max_completion_tokens"] == 123 and calls[0]["tools"][0]["function"]["name"] == "submit"
+    assert out.tool_calls[0].arguments == {"verdict": "APPROVE"}
+    assert "__invalid_json__" in out.tool_calls[1].arguments
+    assert (out.usage.input_tokens, out.usage.output_tokens) == (11, 3)
+
+    async def timeout(**kwargs):
+        raise openai.APITimeoutError(request=httpx.Request("POST", "https://example.invalid"))
+
+    provider.client.chat.completions.create = timeout
+    with pytest.raises(TransientLLMError):
+        await provider.complete(req)
