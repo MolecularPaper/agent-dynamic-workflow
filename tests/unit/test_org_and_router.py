@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import pytest
+
+from adw.agents.schemas import OrgChange
+from adw.domain.org import ModelRequirement, OrgRegistry
+from adw.domain.seed import default_registry
+from adw.llm.catalog import ModelCatalog, ModelInfo
+from adw.llm.router import ModelRouter, NoEligibleModel
+from adw.orchestration.dag import ready, validate_dag
+from adw.orchestration.orgchanges import apply_changes
+
+
+def catalog() -> ModelCatalog:
+    return ModelCatalog.load()
+
+
+def test_default_org_has_required_departments_and_heads():
+    org = default_registry()
+    assert {d.id for d in org.departments} == {"hr", "develop", "qa", "document", "rule"}
+    assert org.division_head("hr") == "hr"
+    assert org.division_head("engineering") == "div:engineering"
+    assert org.division("engineering").agent is not None
+
+
+def test_single_department_division_is_led_by_manager():
+    org = default_registry()
+    org.add_division("platform", "Platform", "infra", ["develop"])
+    assert org.division_head("platform") == "mgr:develop"
+    assert org.division("platform").agent is None
+    # engineering keeps only QA → its manager now acts as division
+    assert org.division_head("engineering") == "mgr:qa"
+
+
+def test_merge_departments_moves_teams_and_drops_sources():
+    org = default_registry()
+    org.add_department("frontend", "Frontend", "ui", "engineering")
+    org.add_team("frontend", "web", "Web", "react")
+    org.merge_departments(["frontend"], "develop", "Develop", "all code")
+    assert not org.has_department("frontend")
+    assert org.department("develop").has_team("web")
+
+
+def test_registry_yaml_roundtrip():
+    org = default_registry()
+    org.add_team("develop", "core", "Core", "python")
+    assert OrgRegistry.from_yaml(org.to_yaml()) == org
+
+
+def test_apply_changes_creates_division_with_new_department():
+    org = default_registry()
+    apply_changes(org, [
+        OrgChange(action="create_department", id="security", name="Security", specialty="sec",
+                  division="trust", rationale="r"),
+        OrgChange(action="create_division", id="trust", name="Trust", specialty="safety", rationale="r"),
+    ])
+    assert org.department("security").division == "trust"
+    assert org.division_head("trust") == "mgr:security"
+
+
+def test_router_enforces_hierarchy_with_anthropic_only():
+    router = ModelRouter(catalog(), {"anthropic"}, "claude-opus-5")
+    org = default_registry()
+    org.add_team("develop", "core", "Core", "python")
+    org.add_worker("develop", "core", "alice", "Alice", "dev")
+    router.assign(org)
+    assert router.validate_hierarchy(org) == []
+    mgmt = router.catalog.score("claude-opus-5")
+    dev = org.department("develop")
+    assert router.catalog.score(dev.manager.model) < mgmt
+    assert router.catalog.score(dev.team("core").workers[0].model) < router.catalog.score(dev.manager.model)
+    # the HR department is alone in the HR division but HR (not its manager) is the division head
+    assert org.department("hr").manager.model != "claude-opus-5"
+
+
+def test_router_acting_division_manager_uses_management_model():
+    router = ModelRouter(catalog(), {"anthropic"}, "claude-opus-5")
+    org = default_registry()
+    org.add_division("platform", "Platform", "infra", ["develop"])
+    router.assign(org)
+    assert org.department("develop").manager.model == "claude-opus-5"
+
+
+def test_router_rejects_non_claude_management_model():
+    cat = catalog()
+    cat.add(ModelInfo(id="other", provider="openai", performance_score=99))
+    with pytest.raises(ValueError):
+        ModelRouter(cat, {"anthropic", "openai"}, "other")
+
+
+def test_router_strategies_and_filters():
+    cat = ModelCatalog([
+        ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=95),
+        ModelInfo(id="cheap", provider="openai", performance_score=65, price_in=0.1, price_out=0.4),
+        ModelInfo(id="strong", provider="openai", performance_score=90, price_in=3, price_out=12),
+        ModelInfo(id="small-ctx", provider="openai", performance_score=92, context=8000),
+        ModelInfo(id="unscored", provider="openai"),
+    ])
+    req = ModelRequirement(quality="low", min_context=32000)
+    assert ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5", "cost_efficient").select(req, 95).model == "cheap"
+    assert ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5", "quality_first").select(req, 95).model == "strong"
+    assert ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5").select(req, 80).model == "cheap"
+    with pytest.raises(NoEligibleModel):
+        ModelRouter(cat, {"anthropic"}, "claude-opus-5").select(req, 95)
+
+
+def test_dag_validation_and_ready():
+    assert validate_dag({"W1": [], "W2": ["W1"]}) is None
+    assert "cycle" in validate_dag({"a": ["b"], "b": ["a"]})
+    assert "unknown" in validate_dag({"a": ["z"]})
+    assert ready({"W1": [], "W2": ["W1"], "W3": []}, done=set(), issued={"W3"}) == ["W1"]
+    assert ready({"W1": [], "W2": ["W1"]}, done={"W1"}, issued={"W1"}) == ["W2"]

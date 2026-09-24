@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from adw.config import DiscordConfig
+from adw.domain.envelope import Envelope, MsgType
+from adw.messaging.discord_transport import resolve_destination, run_of_thread
+from adw.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
+from adw.messaging.memory_transport import InMemoryMessenger
+from adw.messaging.ratelimit import TokenBucket
+
+
+def env(**kw) -> Envelope:
+    base = {"run": "r1", "type": MsgType.WORK_ORDER, "sender": "director", "to": "div:engineering"}
+    return Envelope(**{**base, **kw})
+
+
+def test_codec_roundtrip_inline():
+    e = env(work_item="W1", summary="build it", payload={"objective": "x"})
+    wire = encode(e)
+    assert not wire.attachments and len(wire.content) <= 2000
+    assert "[Director → engineering · Division] WORK_ORDER `W1`" in wire.content
+    assert decode(wire.content) == e
+
+
+def test_codec_large_payload_goes_to_attachment():
+    e = env(payload={"plan": "x" * 5000}, summary="s" * 3000)
+    wire = encode(e)
+    assert ATTACHMENT_NAME in wire.attachments and len(wire.content) <= 2000
+    assert decode(wire.content, wire.attachments) == e
+
+
+def test_decode_ignores_plain_messages():
+    assert decode("hello there") is None
+    assert decode("```adw\nnot json\n```") is None
+
+
+def test_display_name():
+    assert display_name("ldr:develop/backend") == "develop/backend · Leader"
+    assert display_name("director") == "Director"
+
+
+def test_discord_routing():
+    cfg = DiscordConfig(guild_id=1)
+    org = resolve_destination(env(type=MsgType.ORG_PROPOSAL, sender="hr", to="director"), cfg)
+    assert (org.kind, org.channel_name, org.thread_name) == ("org", "adw-org", "r1 · org")
+    run = resolve_destination(env(work_item="W1"), cfg)
+    assert (run.kind, run.channel_name, run.thread_name) == ("run", "adw-runs", "r1")
+    dept = resolve_destination(env(work_item="W1/develop/core/K1", sender="ldr:develop/core",
+                                   to="wkr:develop/core/a"), cfg)
+    assert (dept.kind, dept.channel_name, dept.thread_name) == ("dept", "adw-dept-develop", "r1 · W1/develop")
+    assert run_of_thread(dept.thread_name) == "r1"
+    # team/worker proposals travel in the department thread even though HR is involved
+    prop = resolve_destination(env(type=MsgType.TEAM_PROPOSAL, sender="mgr:develop", to="hr", work_item="W1/develop"), cfg)
+    assert prop.kind == "dept"
+
+
+async def test_memory_messenger_delivers_and_acks():
+    m = InMemoryMessenger()
+    got: list[str] = []
+
+    async def handler(stored):
+        got.append(stored.envelope.id)
+
+    await m.start(handler)
+    e = env()
+    await m.post(e)
+    await asyncio.sleep(0.01)
+    assert got == [e.id]
+    await m.ack("r1", e.id)
+    assert (await m.history("r1"))[0].acked
+
+
+async def test_token_bucket_waits_when_empty():
+    now = [0.0]
+    slept: list[float] = []
+
+    async def fake_sleep(d):
+        slept.append(d)
+        now[0] += d
+
+    bucket = TokenBucket(rate_per_sec=2, burst=1, clock=lambda: now[0], sleep=fake_sleep)
+    assert await bucket.acquire() == 0
+    waited = await bucket.acquire()
+    assert waited == pytest.approx(0.5)
+    assert slept == [pytest.approx(0.5)]
