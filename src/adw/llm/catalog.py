@@ -6,7 +6,9 @@ from importlib import resources
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from adw.config import SetupError
 
 
 class ModelInfo(BaseModel):
@@ -43,10 +45,13 @@ class ModelCatalog:
         text = resources.files("adw.resources").joinpath("models.yaml").read_text(encoding="utf-8")
         models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get("models", [])]
         catalog = cls(models)
-        if extra_path and extra_path.exists():
-            extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
-            for m in extra.get("models", []):
-                catalog.add(ModelInfo.model_validate(m))
+        if extra_path and extra_path.exists():  # operator-edited (see `adw models sync`)
+            try:
+                extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
+                for m in extra.get("models") or []:
+                    catalog.add(ModelInfo.model_validate(m))
+            except (yaml.YAMLError, ValidationError, AttributeError, TypeError) as exc:
+                raise SetupError(f"{extra_path}: {exc}") from exc
         return catalog
 
     def add(self, info: ModelInfo) -> None:

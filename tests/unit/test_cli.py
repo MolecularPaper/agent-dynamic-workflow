@@ -132,3 +132,17 @@ def test_an_invalid_config_file_and_models_sync_report_setup_errors_in_one_line(
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
     result = runner.invoke(app, ["models", "sync", "--project", str(root)])
     assert result.exit_code == 1 and "install the 'claude-code' extra" in result.output
+
+
+def test_an_invalid_operator_model_catalog_is_reported_in_one_line(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    catalog = root / ".adw/models.yaml"
+    for text in ("models:\n  - id: m\n    provider: openai\n    price_in: three dollars\n",  # wrong type
+                 "models: [unclosed\n",  # not YAML
+                 "- id: m\n"):  # a list instead of a mapping
+        catalog.write_text(text)
+        for args in (["models", "list"], ["models", "check"], ["run", "do it", "--local"]):
+            result = runner.invoke(app, [*args, "--project", str(root)])
+            assert result.exit_code == 1, (text, args, result.output)
+            assert result.output.startswith(f"error: {catalog}:") and "Traceback" not in result.output
