@@ -7,7 +7,8 @@ import yaml
 from adw.domain.envelope import MsgType, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
-from tests.conftest import build_runtime, sh
+from adw.messaging.memory_transport import InMemoryMessenger
+from tests.conftest import ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
 
 
@@ -206,22 +207,7 @@ async def test_cleanup_deletes_intermediate_branches_unless_kept(repo):
 
 
 async def test_slash_commands_load_history_after_a_restart(repo):
-    from adw.messaging.memory_transport import InMemoryMessenger
-
-    class ColdCache(InMemoryMessenger):
-        """Like DiscordMessenger after a restart: history is empty until load_run fetches it."""
-
-        def __init__(self):
-            super().__init__()
-            self.loaded: set[str] = set()
-
-        async def history(self, run):
-            return await super().history(run) if run in self.loaded else []
-
-        async def load_run(self, run):
-            self.loaded.add(run)
-
-    messenger = ColdCache()
+    messenger = ColdCacheMessenger()
     rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
     run = await rt.start_run("main", "Build a calculator")
     await rt.send(run, MsgType.QUESTION, "director", "user", summary="Budget reached", payload={"kind": "budget"})
@@ -265,22 +251,30 @@ async def test_worktrees_created_while_a_cancel_arrives_are_released(repo):
 
 
 async def test_runless_answer_only_fetches_the_newest_run(repo):
-    from adw.messaging.memory_transport import InMemoryMessenger
-
-    class ColdCache(InMemoryMessenger):
-        def __init__(self):
-            super().__init__()
-            self.loaded: list[str] = []
-
-        async def history(self, run):
-            return await super().history(run) if run in self.loaded else []
-
-        async def load_run(self, run):
-            self.loaded.append(run)
-
-    messenger = ColdCache()
+    messenger = ColdCacheMessenger()
     rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
     for run in ("r1", "r2", "r3"):
         await rt.send(run, MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x"})
     assert "latest run" in await rt.answer(None, "hello")
     assert messenger.loaded == ["r3"]
+
+
+async def test_messages_of_a_run_started_before_this_process_load_its_history_once(repo):
+    messenger = ColdCacheMessenger()
+    rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/x/K1")
+    seen = []
+
+    class Probe:
+        async def handle(self, env):
+            seen.append((await rt.view(env.run)).directive is not None)
+
+    rt.handlers["wkr"] = Probe()
+    stored = next(m for m in await InMemoryMessenger.history(messenger, "r1") if m.envelope.id == task.id)
+    await asyncio.gather(rt._process(stored), rt._ensure_loaded("r1"), rt._ensure_loaded("r1"))
+    assert seen == [True] and messenger.loaded == ["r1"]  # handled with full history, fetched once
+    rt.handlers["director"] = Probe()  # keep the re-dispatched DIRECTIVE from starting a real run
+    assert "re-dispatched" in await rt.resume_command("r1")
+    await rt.idle()
+    await rt.stop()

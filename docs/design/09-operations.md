@@ -36,7 +36,7 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 질문 응답 | `/adw answer text:<답변> [budget_usd:<추가 예산>] [run:<run id>]` (run을 생략하면 가장 최근 run의 열린 질문에 답한다. 재기동 후 이전 run에 답하려면 run을 지정한다.) |
 | 현황 | `/adw status` 또는 `adw status <run> --export STATUS.md` |
 | 취소 | `/adw cancel run:<run>` 또는 `adw cancel <run>` |
-| 재개 | `adw resume <run>` |
+| 재개 | `adw serve` 실행 중: Discord `/adw resume run:<run id>`. `adw serve`가 실행 중이 아닐 때만 CLI `adw resume <run>`을 쓴다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다. |
 | 조직 조회 | `adw org show --ref adw/<run>/_base` |
 | 모델 | `adw models list`, `adw models sync`, `adw models check` |
 

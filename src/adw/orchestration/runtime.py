@@ -119,6 +119,8 @@ class Runtime:
         }
         self._contexts: dict[str, RunContext] = {}
         self._context_locks: dict[str, asyncio.Lock] = {}
+        self._load_locks: dict[str, asyncio.Lock] = {}
+        self._loaded: set[str] = set()  # runs whose history this process fetched from the messenger
         self._queues: dict[str, asyncio.Queue[StoredMessage]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._inflight: set[str] = set()
@@ -187,6 +189,7 @@ class Runtime:
 
     async def _process(self, stored: StoredMessage) -> None:
         env = stored.envelope
+        await self._ensure_loaded(env.run)  # e.g. a message of a run started before this process
         view = await self.view(env.run)
         if any(m.envelope.id == env.id and m.acked for m in view.messages):
             return
@@ -410,8 +413,15 @@ class Runtime:
 
     # ------------------------------------------------------------------ resume / commands
     async def resume(self, run: str) -> int:
-        await self.messenger.load_run(run)
+        """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
+        history this process already holds is used as is, so running handlers are not disturbed."""
+        await self._ensure_loaded(run)
         return await self.resume_pending(run)
+
+    async def resume_command(self, run: str) -> str:
+        count = await self.resume(run)
+        reason = resume_wait_reason(await self.view(run), count)
+        return f"re-dispatched {count} pending messages of run `{run}`" + (f" ({reason})" if reason else "")
 
     async def resume_pending(self, run: str) -> int:
         view = await self.view(run)
@@ -428,11 +438,23 @@ class Runtime:
                         payload={"instruction": instruction, "base_branch": base_branch, "requested_by": requested_by})
         return run
 
+    async def _ensure_loaded(self, run: str) -> None:
+        """Fetch a run's history from the messenger once per process when this process does not hold
+        it (no DIRECTIVE seen yet), e.g. after ``adw serve`` restarted. Serialized per run: two
+        concurrent rebuilds of the same run would interleave and scramble the message order."""
+        if run in self._loaded:
+            return
+        async with self._load_locks.setdefault(run, asyncio.Lock()):
+            if run in self._loaded:
+                return
+            if RunView(await self.messenger.history(run)).directive is None:
+                await self.messenger.load_run(run)
+            self._loaded.add(run)
+
     async def loaded_view(self, run: str) -> RunView:
         """View of a run, fetching its history from the messenger first when this process has none
         (e.g. a slash command after ``adw serve`` restarted)."""
-        if not await self.messenger.history(run):
-            await self.messenger.load_run(run)
+        await self._ensure_loaded(run)
         return await self.view(run)
 
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:

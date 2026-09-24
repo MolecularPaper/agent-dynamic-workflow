@@ -1,7 +1,7 @@
 """Discord transport: the production messenger.
 
 Layout (all names configurable in ``DiscordConfig``):
-    #adw-control          slash commands (/adw run|answer|cancel|status)
+    #adw-control          slash commands (/adw run|answer|cancel|status|resume)
     #adw-org              one thread per run for HR ↔ Director organization messages
     adw-runs (forum)      one post per run for Director ↔ Division messages
     #adw-dept-<dept>      one thread per department work order for everything below a Division
@@ -43,6 +43,7 @@ class CommandSink(Protocol):
     async def answer(self, run: str | None, text: str, budget_usd: float | None) -> str: ...
     async def cancel(self, run: str) -> str: ...
     async def status(self, run: str | None) -> str: ...
+    async def resume_command(self, run: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,11 @@ class DiscordMessenger(Messenger):
         async def cancel_cmd(interaction: discord.Interaction, run: str) -> None:
             await interaction.response.defer(thinking=True)
             await interaction.followup.send(await self._require_commands().cancel(run))
+
+        @group.command(name="resume", description="Re-dispatch the unprocessed messages of a run")
+        async def resume_cmd(interaction: discord.Interaction, run: str) -> None:
+            await interaction.response.defer(thinking=True)
+            await interaction.followup.send(await self._require_commands().resume_command(run))
 
         @group.command(name="status", description="Show run status")
         async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:

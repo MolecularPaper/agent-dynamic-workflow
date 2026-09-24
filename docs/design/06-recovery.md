@@ -27,6 +27,8 @@
 - 스케줄러는 발행 여부(`is_issued`)를 확인한 뒤에만 작업지시를 발행한다.
 
 ## 3. 재개(`adw resume <run>`, `Runtime.resume`)
+- 진입점: `adw serve`가 실행 중이면 `/adw resume run:<id>`(같은 프로세스가 처리), 실행 중이 아니면 CLI `adw resume <run>`.
+- 이 프로세스가 이력을 갖고 있지 않은 run(DIRECTIVE가 없음)의 메시지를 받으면 `Runtime._ensure_loaded`가 처리 전에 이력을 한 번 적재한다. run별 락으로 직렬화하여 동시 적재로 메시지 순서가 섞이지 않게 한다.
 1. `DiscordMessenger.load_run()`이 run에 속한 모든 스레드(활성·보관)의 메시지를 읽어 시간순(snowflake)으로 정렬한다. ack 여부는 ✅ 반응으로 복원한다.
 2. `RunContext`는 DIRECTIVE(기준 브랜치)와 작업용 브랜치의 레지스트리 파일에서 다시 만든다.
 3. ack되지 않은 수신 대상 메시지를 원래 순서대로 mailbox에 다시 넣는다.

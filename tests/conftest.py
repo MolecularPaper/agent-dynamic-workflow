@@ -46,6 +46,20 @@ def fake_catalog() -> ModelCatalog:
     ])
 
 
+class ColdCacheMessenger(InMemoryMessenger):
+    """Like DiscordMessenger after a restart: a run's history is empty until load_run fetches it."""
+
+    def __init__(self):
+        super().__init__()
+        self.loaded: list[str] = []
+
+    async def history(self, run):
+        return await super().history(run) if run in self.loaded else []
+
+    async def load_run(self, run):
+        self.loaded.append(run)
+
+
 class PRMock:
     def __init__(self) -> None:
         self.calls: list[dict] = []

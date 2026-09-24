@@ -122,7 +122,8 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
 def resume(run_id: str,
            timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
            project: Path = ProjectOpt) -> None:
-    """Rebuild a run from its Discord history and continue unprocessed messages."""
+    """Continue a run from its Discord history while `adw serve` is NOT running
+    (with `adw serve` running use `/adw resume` so a single process handles the run)."""
     from adw.orchestration.runtime import resume_wait_reason
 
     root = _root(project)
