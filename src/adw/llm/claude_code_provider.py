@@ -28,6 +28,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from adw.config import SetupError
 from adw.llm.base import (
     AgentLoopOutcome,
     AgentLoopProvider,
@@ -62,7 +63,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             try:
                 import claude_agent_sdk as sdk
             except ImportError as exc:  # pragma: no cover - depends on optional extra
-                raise LLMError("claude-agent-sdk is not installed; install the 'claude-code' extra") from exc
+                raise SetupError("provider kind claude_code needs claude-agent-sdk: install the 'claude-code' extra "
+                                 "(pip install 'agent-dynamic-workflow[claude-code]')") from exc
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path

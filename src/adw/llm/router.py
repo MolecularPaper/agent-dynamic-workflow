@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from adw.config import SetupError
 from adw.domain.org import ModelRequirement, OrgRegistry
 from adw.llm.catalog import ModelCatalog, ModelInfo
 
@@ -34,9 +35,13 @@ class ModelRouter:
         self.available = available_providers
         self.management_model = management_model
         self.strategy = strategy
-        info = catalog.get(management_model)
+        try:
+            info = catalog.get(management_model)
+        except KeyError as exc:
+            raise SetupError(f"models.management_model: {exc.args[0]}") from exc
         if info.provider != "anthropic" and "fake" not in available_providers:
-            raise ValueError("the management model must be a Claude (anthropic) model")
+            raise SetupError(f"models.management_model: {management_model} is not a Claude (anthropic) model; "
+                             "the Management agents run on Claude only")
 
     # ------------------------------------------------------------------ selection
     def eligible(self, req: ModelRequirement, ceiling: float) -> list[ModelInfo]:

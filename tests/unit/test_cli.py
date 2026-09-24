@@ -71,3 +71,35 @@ def test_setup_problems_are_reported_in_one_line(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["run", "do it", "--local", "--project", str(root)])
     assert result.exit_code == 1 and "error: Management agents require Claude" in result.output
+
+
+def test_configuration_mistakes_on_the_startup_path_are_reported_in_one_line(tmp_path, monkeypatch):
+    import sys
+
+    import yaml
+
+    root = _project(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    cfg_path = root / ".adw/config.yaml"
+    original = cfg_path.read_text()
+    cfg = yaml.safe_load(original)
+
+    cfg["models"]["management_model"] = "claude-typo"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    for args in (["models", "check"], ["run", "do it", "--local"]):
+        result = runner.invoke(app, [*args, "--project", str(root)])
+        assert result.exit_code == 1, result.output
+        assert "error: models.management_model: model claude-typo is not in the catalog" in result.output
+
+    cfg = yaml.safe_load(original)
+    cfg["models"]["providers"] = {"anthropic": {"kind": "claude_code", "cli_path": "/opt/claude"}}
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # the optional extra is not installed
+    result = runner.invoke(app, ["run", "do it", "--local", "--project", str(root)])
+    assert result.exit_code == 1 and "install the 'claude-code' extra" in result.output
+
+    cfg = yaml.safe_load(original)
+    cfg["messenger"]["discord"]["guild_id"] = None
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    result = runner.invoke(app, ["cancel", "r1", "--project", str(root)])
+    assert result.exit_code == 1 and "error: messenger.discord.guild_id must be configured" in result.output

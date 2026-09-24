@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from adw.agents.schemas import OrgChange
+from adw.config import SetupError
 from adw.domain.org import ModelRequirement, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.llm.catalog import ModelCatalog, ModelInfo
@@ -84,8 +85,10 @@ def test_router_acting_division_manager_uses_management_model():
 def test_router_rejects_non_claude_management_model():
     cat = catalog()
     cat.add(ModelInfo(id="other", provider="openai", performance_score=99))
-    with pytest.raises(ValueError):
+    with pytest.raises(SetupError, match="not a Claude"):
         ModelRouter(cat, {"anthropic", "openai"}, "other")
+    with pytest.raises(SetupError, match="not in the catalog"):
+        ModelRouter(cat, {"anthropic"}, "claude-typo")
 
 
 def test_router_strategies_and_filters():

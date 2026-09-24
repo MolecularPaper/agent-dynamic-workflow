@@ -274,7 +274,11 @@ def models_check(project: Path = ProjectOpt) -> None:
     cfg = AdwConfig.load(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
-    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
+    try:
+        router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
+    except SetupError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
     if not available:

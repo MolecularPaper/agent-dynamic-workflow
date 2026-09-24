@@ -85,7 +85,7 @@ def run_of_thread(thread_name: str) -> str:
 class DiscordMessenger(Messenger):
     def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None):
         if cfg.guild_id is None:
-            raise ValueError("messenger.discord.guild_id must be configured")
+            raise SetupError("messenger.discord.guild_id must be configured in .adw/config.yaml")
         self.cfg = cfg
         self.commands = commands
         intents = discord.Intents.default()
