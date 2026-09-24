@@ -112,8 +112,9 @@ class ClaudeCodeProvider(AgentLoopProvider):
                         usd = result.total_cost_usd  # cost is cumulative over the client session
                 failed = result is None or result.is_error
                 # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
-                # just went over its limit), so it only means a pause when the turn itself failed.
-                if failed and (limited or (result is not None and result.api_error_status == 429)):
+                # just went over its limit), so it only means a pause when the turn itself failed; a
+                # submission accepted before the limit hit is kept, the next turn meets the limit instead.
+                if failed and not done() and (limited or (result is not None and result.api_error_status == 429)):
                     raise self._with_spend(UsageLimitError("Claude usage limit reached", limit_reset), usage, usd)
                 if result is not None and result.stop_reason == "refusal":
                     raise self._with_spend(RefusalError("request declined"), usage, usd)

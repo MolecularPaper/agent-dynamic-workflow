@@ -203,6 +203,8 @@ class AgentExecutor:
                 break
             except UsageLimitError as exc:
                 spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                if final:  # the result was accepted before the limit hit: keep it
+                    break
                 raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
             except TransientLLMError as exc:
                 spend(getattr(exc, "usage", None), getattr(exc, "usd", None))

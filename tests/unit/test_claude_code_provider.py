@@ -168,6 +168,28 @@ async def test_claude_code_provider_reports_the_usage_limit():
     assert info.value.resets_at == 4242 and info.value.usage.input_tokens == 15
 
 
+async def test_a_submission_accepted_before_the_usage_limit_is_kept():
+    async def script(rec, n):  # submits, keeps talking and runs into the plan limit
+        await rec.tools["submit"]({"verdict": "APPROVE", "comments": "ok"})
+        return [rejected(9), result(is_error=True, api_error_status=429)]
+
+    sdk, rec = fake_sdk(script)
+    out, usage = await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
+        agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert out.verdict == Verdict.APPROVE and usage.input_tokens == 15 and len(rec.prompts) == 1
+
+    class SubmitThenLimit(AgentLoopProvider):  # any loop provider: the executor keeps the result too
+        name = "cc"
+
+        async def run_agent(self, *, handlers, done, **_):
+            await next(h for h in handlers if h.spec.name == "submit").call({"verdict": "APPROVE", "comments": ""})
+            raise UsageLimitError("limit", resets_at=9.0)
+
+    out, _ = await AgentExecutor({"cc": SubmitThenLimit()}, CAT).run(
+        agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert out.verdict == Verdict.APPROVE
+
+
 async def test_runtime_pauses_on_the_usage_limit_and_resumes_after_the_reset(repo):
     rt, messenger, provider, pr = build_runtime(repo, Scenario())
     rt.limit_resume_margin = 0.0
