@@ -18,8 +18,6 @@ from adw.tools.base import Tool, ToolBox, schema
 from tests.conftest import build_runtime
 from tests.integration.scenario import Scenario
 
-real = pytest.importorskip("claude_agent_sdk")
-
 CAT = ModelCatalog([ModelInfo(id="m", provider="cc", performance_score=50, price_in=1, price_out=2)])
 
 
@@ -80,9 +78,15 @@ async def test_loop_provider_failures_keep_the_spend():
     assert result.verdict == Verdict.APPROVE
 
 
+def sdk_types():
+    """The optional claude-agent-sdk; only the tests that use it are skipped when it is missing."""
+    return pytest.importorskip("claude_agent_sdk", reason="claude-agent-sdk (the claude-code extra) is not installed")
+
+
 def fake_sdk(script):
     """The real claude_agent_sdk with only the client faked: options, tools and messages are the SDK's
     own types, so a renamed option or message field fails here instead of on the first live turn."""
+    real = sdk_types()
     rec = SimpleNamespace(options=None, prompts=[], tools={})
 
     def tool(name, description, input_schema):
@@ -116,6 +120,7 @@ def fake_sdk(script):
 
 
 def result(**kw):
+    real = sdk_types()
     base = dict(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s",
                 usage={"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 5}, total_cost_usd=0.001,
                 stop_reason="end_turn", result="")
@@ -123,6 +128,7 @@ def result(**kw):
 
 
 def rejected(resets_at):
+    real = sdk_types()
     return real.RateLimitEvent(rate_limit_info=real.RateLimitInfo(status="rejected", resets_at=resets_at),
                                uuid="u", session_id="s")
 
@@ -178,6 +184,8 @@ async def test_a_submission_accepted_before_the_usage_limit_is_kept():
         agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
     assert out.verdict == Verdict.APPROVE and usage.input_tokens == 15 and len(rec.prompts) == 1
 
+
+async def test_the_executor_keeps_a_result_accepted_before_the_usage_limit():
     class SubmitThenLimit(AgentLoopProvider):  # any loop provider: the executor keeps the result too
         name = "cc"
 
