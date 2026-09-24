@@ -1,0 +1,54 @@
+# ADW project configuration (.adw/config.yaml). Secrets are read from environment variables only.
+project: my-project
+
+messenger:
+  type: discord
+  discord:
+    guild_id: 123456789012345678        # Discord server id
+    token_env: DISCORD_BOT_TOKEN        # bot token environment variable
+    control_channel: adw-control        # slash commands
+    org_channel: adw-org                # HR <-> Director organization threads
+    runs_forum: adw-runs                # one forum post per run (Director <-> Division)
+    dept_channel_prefix: adw-dept-      # one channel per department, one thread per work order
+    avatar_base_url: null               # optional: <url>/<role>.png avatars per agent kind
+
+models:
+  management_model: claude-opus-5       # Director, Division and HR always run on Claude
+  management_effort: high
+  strategy: balanced                    # cost_efficient | balanced | quality_first (lower tiers)
+  catalog_path: .adw/models.yaml        # extra models (e.g. from `adw models sync`) with operator scores
+  providers:
+    # anthropic, openai and gemini are configured by default from ANTHROPIC_API_KEY, OPENAI_API_KEY and
+    # GEMINI_API_KEY. Any OpenAI-compatible server can be added:
+    deepseek:
+      kind: openai_compat
+      base_url: https://api.deepseek.com
+      api_key_env: DEEPSEEK_API_KEY
+      max_tokens_param: max_tokens
+    ollama:
+      kind: openai_compat
+      base_url: http://localhost:11434/v1
+      max_tokens_param: max_tokens
+
+workflow:
+  max_feedback_rounds: 3
+  max_rejects: 2
+  max_agent_turns: 40
+  budget_usd: 20
+  max_parallel_llm: 8
+
+git:
+  remote: origin
+  push: true
+  create_pr: true                       # uses GITHUB_TOKEN
+  keep_branches: true
+
+tools:
+  allowed_commands: ["pytest", "python -m pytest", "ruff"]
+  command_timeout: 600
+
+checks:
+  commands: ["python -m pytest -q"]     # run on the run branch before the final report
+
+rules:
+  paths: ["AGENTS.md", ".adw/rules"]    # injected into every agent's system prompt

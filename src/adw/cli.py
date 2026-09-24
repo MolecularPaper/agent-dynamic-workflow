@@ -1,0 +1,249 @@
+"""Command line interface: ``adw init | serve | run | status | resume | cancel | org show | models``."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from importlib import resources
+from pathlib import Path
+
+import typer
+import yaml
+
+from adw.config import CONFIG_PATH, AdwConfig
+from adw.domain.org import REGISTRY_PATH, OrgRegistry
+from adw.domain.seed import default_registry
+
+app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
+org_app = typer.Typer(help="Organization registry")
+models_app = typer.Typer(help="Model catalog")
+app.add_typer(org_app, name="org")
+app.add_typer(models_app, name="models")
+
+ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
+
+
+def _root(project: Path) -> Path:
+    root = project.resolve()
+    if not (root / ".git").exists():
+        raise typer.BadParameter(f"{root} is not a git repository root")
+    return root
+
+
+def _discord(root: Path):
+    from adw.agents.factory import build_runtime
+    from adw.messaging.discord_transport import DiscordMessenger
+
+    cfg = AdwConfig.load(root)
+    messenger = DiscordMessenger(cfg.messenger.discord)
+    runtime = build_runtime(root, messenger, cfg)
+    messenger.commands = runtime
+    return runtime, messenger
+
+
+@app.callback()
+def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+@app.command()
+def init(project: Path = ProjectOpt) -> None:
+    """Create .adw/config.yaml and the default organization registry in the project."""
+    root = _root(project)
+    cfg_path = root / CONFIG_PATH
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cfg_path.exists():
+        cfg_path.write_text(resources.files("adw.resources").joinpath("adw.example.yaml").read_text("utf-8"))
+        typer.echo(f"created {cfg_path.relative_to(root)}")
+    reg_path = root / REGISTRY_PATH
+    if not reg_path.exists():
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+        reg_path.write_text(default_registry().to_yaml())
+        typer.echo(f"created {reg_path.relative_to(root)}")
+    typer.echo("Edit the config (Discord guild id, providers), commit .adw/, then run `adw serve`.")
+
+
+@app.command()
+def serve(project: Path = ProjectOpt) -> None:
+    """Connect to Discord and process runs started with /adw run."""
+    root = _root(project)
+
+    async def go() -> None:
+        runtime, _ = _discord(root)
+        await runtime.start()
+        typer.echo("ADW is listening on Discord (Ctrl+C to stop)")
+        await asyncio.Event().wait()
+
+    asyncio.run(go())
+
+
+@app.command()
+def run(instruction: str, base: str = typer.Option("main", help="Branch the PR will target"),
+        local: bool = typer.Option(False, help="Use an in-process console messenger (development only)"),
+        timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
+        project: Path = ProjectOpt) -> None:
+    """Start a run from the command line; the directive is still posted to the messenger."""
+    root = _root(project)
+
+    async def go() -> None:
+        if local:
+            from adw.agents.factory import build_runtime
+            from adw.messaging.memory_transport import InMemoryMessenger
+
+            class ConsoleMessenger(InMemoryMessenger):
+                async def post(self, env):
+                    mid = await super().post(env)
+                    typer.echo(self.posts[-1].split("\n```adw")[0] + "\n")
+                    return mid
+
+            runtime = build_runtime(root, ConsoleMessenger())
+        else:
+            runtime, _ = _discord(root)
+        await runtime.start()
+        run_id = await runtime.start_run(base, instruction, "cli")
+        typer.echo(f"run {run_id} started")
+        await runtime.wait_finished(run_id, timeout or None)
+        typer.echo(await runtime.status(run_id))
+        await runtime.messenger.close()
+
+    asyncio.run(go())
+
+
+@app.command()
+def resume(run_id: str, project: Path = ProjectOpt) -> None:
+    """Rebuild a run from its Discord history and continue unprocessed messages."""
+    root = _root(project)
+
+    async def go() -> None:
+        runtime, _ = _discord(root)
+        await runtime.start()
+        count = await runtime.resume(run_id)
+        typer.echo(f"re-dispatched {count} pending messages")
+        await runtime.wait_finished(run_id)
+        typer.echo(await runtime.status(run_id))
+
+    asyncio.run(go())
+
+
+@app.command()
+def status(run_id: str, export: Path | None = typer.Option(None, help="Write the status document here"),
+           project: Path = ProjectOpt) -> None:
+    """Render the status document of a run from the messenger history."""
+    root = _root(project)
+
+    async def go() -> None:
+        runtime, messenger = _discord(root)
+        await messenger.start(lambda _m: asyncio.sleep(0))
+        await messenger.load_run(run_id)
+        text = await runtime.status(run_id)
+        if export:
+            export.write_text(text, encoding="utf-8")
+            typer.echo(f"wrote {export}")
+        else:
+            typer.echo(text)
+        await messenger.close()
+
+    asyncio.run(go())
+
+
+@app.command()
+def cancel(run_id: str, project: Path = ProjectOpt) -> None:
+    """Cancel a run (posts a CANCEL message)."""
+    root = _root(project)
+
+    async def go() -> None:
+        runtime, messenger = _discord(root)
+        await messenger.start(lambda _m: asyncio.sleep(0))
+        typer.echo(await runtime.cancel(run_id))
+        await messenger.close()
+
+    asyncio.run(go())
+
+
+@org_app.command("show")
+def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry from"),
+             project: Path = ProjectOpt) -> None:
+    """Print the organization chart stored in the registry."""
+    root = _root(project)
+    from adw.gitops.service import GitService
+
+    async def go() -> None:
+        text = await GitService(root, root).read_file(ref, REGISTRY_PATH)
+        org = OrgRegistry.from_yaml(text) if text else default_registry()
+        typer.echo(org.summary())
+
+    asyncio.run(go())
+
+
+@models_app.command("list")
+def models_list(project: Path = ProjectOpt) -> None:
+    """List catalog models and whether their provider is available."""
+    from adw.agents.factory import load_catalog
+
+    root = _root(project)
+    cfg = AdwConfig.load(root)
+    catalog = load_catalog(cfg, root)
+    available = {n for n, p in cfg.models.providers.items() if p.available()}
+    for m in sorted(catalog.all(), key=lambda m: -(m.performance_score or 0)):
+        flag = "available" if m.provider in available else "no key"
+        typer.echo(f"{m.id:28} {m.provider:12} score={m.performance_score!s:5} "
+                   f"${m.price_in}/{m.price_out} per MTok  {flag}")
+
+
+@models_app.command("sync")
+def models_sync(project: Path = ProjectOpt) -> None:
+    """Discover model ids from every available provider and add unknown ones (unscored) to .adw/models.yaml."""
+    from adw.agents.factory import build_providers, load_catalog
+
+    root = _root(project)
+    cfg = AdwConfig.load(root)
+    catalog = load_catalog(cfg, root)
+    providers = build_providers(cfg, catalog)
+    path = root / (cfg.models.catalog_path or ".adw/models.yaml")
+    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    data = data or {"models": []}
+    known = {m["id"] for m in data["models"]} | {m.id for m in catalog.all()}
+
+    async def go() -> int:
+        added = 0
+        for name, provider in providers.items():
+            try:
+                ids = await provider.list_models()
+            except Exception as exc:  # noqa: BLE001
+                typer.echo(f"{name}: cannot list models ({exc})")
+                continue
+            for model_id in ids:
+                if model_id not in known:
+                    data["models"].append({"id": model_id, "provider": name, "performance_score": None})
+                    known.add(model_id)
+                    added += 1
+        return added
+
+    added = asyncio.run(go())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    typer.echo(f"added {added} models to {path} (set performance_score, prices and context before use)")
+
+
+@models_app.command("check")
+def models_check(project: Path = ProjectOpt) -> None:
+    """Assign models to the organization and report hierarchy violations."""
+    from adw.agents.factory import load_catalog
+    from adw.llm.router import ModelRouter
+
+    root = _root(project)
+    cfg = AdwConfig.load(root)
+    catalog = load_catalog(cfg, root)
+    available = {n for n, p in cfg.models.providers.items() if p.available()}
+    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
+    reg = root / REGISTRY_PATH
+    org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
+    for change in router.assign(org):
+        typer.echo(change)
+    problems = router.validate_hierarchy(org)
+    typer.echo("hierarchy OK" if not problems else "\n".join(problems))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    app()

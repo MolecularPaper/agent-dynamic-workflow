@@ -121,3 +121,53 @@ def test_runview_state_ignores_plan_and_proposal_reviews():
     assert not view.open_for_submission("W1/d")
     assert view.review_rounds("W1/d", "a", scope="plan") == 1
     assert view.review_rounds("W1/d", "a") == 0
+
+
+class _FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def get_final_message(self):
+        return self.message
+
+
+def _fake_anthropic(message, calls):
+    def stream(**kwargs):
+        calls.append(kwargs)
+        return _FakeStream(message)
+
+    ns = SimpleNamespace(stream=stream)
+    return SimpleNamespace(messages=ns, beta=SimpleNamespace(messages=ns))
+
+
+async def test_anthropic_request_shape_and_refusal():
+    from adw.llm.anthropic_provider import FALLBACK_BETA, AnthropicProvider
+    from adw.llm.base import CompletionRequest, RefusalError, ToolSpec
+
+    msg = SimpleNamespace(
+        stop_reason="tool_use", model="claude-opus-5",
+        content=[SimpleNamespace(type="text", text="ok"),
+                 SimpleNamespace(type="tool_use", id="t1", name="submit", input={"a": 1})],
+        usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+    )
+    calls: list[dict] = []
+    provider = AnthropicProvider(fallback_models=frozenset({"claude-opus-5"}), client=_fake_anthropic(msg, calls))
+    req = CompletionRequest(model="claude-opus-5", system="s", messages=[ChatMessage(role="user", content="hi")],
+                            tools=[ToolSpec("submit", "d", {"type": "object"})], effort="high")
+    out = await provider.complete(req)
+    assert out.tool_calls[0].arguments == {"a": 1} and out.text == "ok"
+    sent = calls[0]
+    assert sent["betas"] == [FALLBACK_BETA] and sent["fallbacks"] == "default"
+    assert sent["output_config"] == {"effort": "high"} and "tool_choice" not in sent and "thinking" not in sent
+
+    refused = SimpleNamespace(stop_reason="refusal", stop_details=SimpleNamespace(category="cyber"), content=[],
+                              usage=SimpleNamespace(input_tokens=0, output_tokens=0), model="claude-opus-5")
+    provider = AnthropicProvider(client=_fake_anthropic(refused, []))
+    with pytest.raises(RefusalError):
+        await provider.complete(req)
