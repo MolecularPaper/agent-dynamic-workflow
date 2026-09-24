@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import yaml
 
 from adw.domain.envelope import MsgType, Verdict
@@ -124,3 +126,18 @@ async def test_budget_pause_and_resume(repo):
     await rt.stop()
     assert rt.errors == []
     assert question.to == "user"
+
+
+async def test_concurrent_handlers_share_one_run_context(repo):
+    rt, messenger, provider, pr = build_runtime(repo, Scenario())
+    run = await rt.start_run("main", "Build a calculator")  # posts the DIRECTIVE only (runtime not started)
+    built = []
+    original = rt._build_context
+
+    async def counting(run_id):
+        built.append(run_id)
+        return await original(run_id)
+
+    rt._build_context = counting
+    contexts = await asyncio.gather(*(rt.context(run) for _ in range(5)))
+    assert len(built) == 1 and all(c is contexts[0] for c in contexts)

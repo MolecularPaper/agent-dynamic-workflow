@@ -97,3 +97,8 @@ def test_only_adw_webhooks_in_the_guild_are_trusted():
     assert not is_trusted_origin(1, 222, 1, trusted)  # a foreign webhook or bot
     assert not is_trusted_origin(2, 111, 1, trusted)  # another guild
     assert not is_trusted_origin(None, 111, 1, trusted)  # direct message
+
+
+def test_malformed_attachment_is_ignored():
+    assert decode("header", {ATTACHMENT_NAME: b"{not json"}) is None
+    assert decode("header", {ATTACHMENT_NAME: b'{"run": "r1"}'}) is None  # schema violation

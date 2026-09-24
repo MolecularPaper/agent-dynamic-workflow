@@ -101,6 +101,7 @@ class Runtime:
             "mgr": ManagerAgent(self), "pln": PlannerAgent(self), "ldr": LeaderAgent(self), "wkr": WorkerAgent(self),
         }
         self._contexts: dict[str, RunContext] = {}
+        self._context_locks: dict[str, asyncio.Lock] = {}
         self._queues: dict[str, asyncio.Queue[StoredMessage]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._inflight: set[str] = set()
@@ -203,6 +204,16 @@ class Runtime:
     async def context(self, run: str) -> RunContext:
         if run in self._contexts:
             return self._contexts[run]
+        # Mailboxes of the same run run concurrently (notably after resume); build the context once
+        # so every handler shares one registry object and one org lock.
+        async with self._context_locks.setdefault(run, asyncio.Lock()):
+            if run in self._contexts:
+                return self._contexts[run]
+            ctx = await self._build_context(run)
+            self._contexts[run] = ctx
+            return ctx
+
+    async def _build_context(self, run: str) -> RunContext:
         view = await self.view(run)
         directive = view.directive
         if directive is None:
@@ -218,7 +229,6 @@ class Runtime:
         if text is None or changes:
             await self.commit_registry(ctx, "chore(adw): initialize organization registry" if text is None
                                        else "chore(adw): assign agent models")
-        self._contexts[run] = ctx
         return ctx
 
     async def commit_registry(self, ctx: RunContext, message: str) -> str:

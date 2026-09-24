@@ -23,6 +23,10 @@ git add .adw && git commit -m "chore: add ADW configuration"
 adw models check             # 모델 배정과 성능 서열 확인
 ```
 
+### 실연동 사전 점검(권장)
+- 실제 API 키로 짧은 지시 1건을 로컬에서 실행한다: `adw run "README에 한 줄 소개 추가" --local --timeout 900`
+- 목적: Anthropic 요청 형태(top-level `cache_control`, fallbacks 베타, effort)가 실제 API에서 수락되는지 확인한다. 단위 테스트는 설치된 SDK의 메서드 시그니처로만 검증한다.
+
 ## 4. 실행
 | 방법 | 명령 |
 |---|---|

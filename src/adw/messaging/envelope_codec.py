@@ -55,7 +55,10 @@ def encode(env: Envelope, limit: int = DISCORD_CONTENT_LIMIT) -> EncodedPost:
 def decode(content: str, attachments: dict[str, bytes] | None = None) -> Envelope | None:
     """Return the envelope carried by a post, or ``None`` for non-protocol messages."""
     if attachments and ATTACHMENT_NAME in attachments:
-        return Envelope.model_validate_json(attachments[ATTACHMENT_NAME])
+        try:
+            return Envelope.model_validate_json(attachments[ATTACHMENT_NAME])
+        except (ValueError, TypeError):
+            return None
     match = _BLOCK_RE.search(content or "")
     if not match:
         return None
