@@ -18,6 +18,8 @@ from adw.tools.base import Tool, ToolBox, schema
 from tests.conftest import build_runtime
 from tests.integration.scenario import Scenario
 
+real = pytest.importorskip("claude_agent_sdk")
+
 CAT = ModelCatalog([ModelInfo(id="m", provider="cc", performance_score=50, price_in=1, price_out=2)])
 
 
@@ -79,23 +81,19 @@ async def test_loop_provider_failures_keep_the_spend():
 
 
 def fake_sdk(script):
-    """Minimal stand-in for claude_agent_sdk: records options and lets ``script`` drive the tools."""
+    """The real claude_agent_sdk with only the client faked: options, tools and messages are the SDK's
+    own types, so a renamed option or message field fails here instead of on the first live turn."""
     rec = SimpleNamespace(options=None, prompts=[], tools={})
-
-    class RateLimitEvent(SimpleNamespace):
-        pass
-
-    class ResultMessage(SimpleNamespace):
-        pass
 
     def tool(name, description, input_schema):
         def wrap(fn):
             rec.tools[name] = fn
-            return fn
+            return real.tool(name, description, input_schema)(fn)
         return wrap
 
     class Client:
         def __init__(self, options):
+            assert isinstance(options, real.ClaudeAgentOptions)
             rec.options = options
 
         async def __aenter__(self):
@@ -108,28 +106,33 @@ def fake_sdk(script):
             rec.prompts.append(prompt)
 
         async def receive_response(self):
-            for item in await script(rec, len(rec.prompts), RateLimitEvent, ResultMessage):
+            for item in await script(rec, len(rec.prompts)):
                 yield item
 
-    sdk = SimpleNamespace(tool=tool, create_sdk_mcp_server=lambda name, tools: {"name": name},
-                          ClaudeAgentOptions=lambda **kw: SimpleNamespace(**kw), ClaudeSDKClient=Client,
-                          RateLimitEvent=RateLimitEvent, ResultMessage=ResultMessage)
+    sdk = SimpleNamespace(tool=tool, create_sdk_mcp_server=real.create_sdk_mcp_server,
+                          ClaudeAgentOptions=real.ClaudeAgentOptions, ClaudeSDKClient=Client,
+                          RateLimitEvent=real.RateLimitEvent, ResultMessage=real.ResultMessage)
     return sdk, rec
 
 
-def result(ResultMessage, **kw):
-    base = dict(usage={"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 5}, total_cost_usd=0.001,
-                is_error=False, api_error_status=None, stop_reason="end_turn", subtype="success", errors=None,
-                result="")
-    return ResultMessage(**{**base, **kw})
+def result(**kw):
+    base = dict(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s",
+                usage={"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 5}, total_cost_usd=0.001,
+                stop_reason="end_turn", result="")
+    return real.ResultMessage(**{**base, **kw})
+
+
+def rejected(resets_at):
+    return real.RateLimitEvent(rate_limit_info=real.RateLimitInfo(status="rejected", resets_at=resets_at),
+                               uuid="u", session_id="s")
 
 
 async def test_claude_code_provider_options_nudge_and_usage():
-    async def script(rec, n, RateLimitEvent, ResultMessage):
+    async def script(rec, n):
         if n == 2:  # answered in text first; submits after the nudge
             await rec.tools["submit"]({"verdict": "APPROVE", "comments": "ok"})
         # measured on claude-agent-sdk 0.2.159: usage is per query, total_cost_usd is cumulative
-        return [result(ResultMessage, total_cost_usd=0.001 * n)]
+        return [result(total_cost_usd=0.001 * n)]
 
     sdk, rec = fake_sdk(script)
     loop = ClaudeCodeProvider(sdk=sdk)
@@ -144,10 +147,9 @@ async def test_claude_code_provider_options_nudge_and_usage():
 
 
 async def test_a_rejected_rate_limit_event_on_a_successful_turn_is_not_a_failure():
-    async def script(rec, n, RateLimitEvent, ResultMessage):  # observed live: window at 105%, turn still served
+    async def script(rec, n):  # observed live: window at 105%, turn still served
         await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
-        return [RateLimitEvent(rate_limit_info=SimpleNamespace(status="rejected", resets_at=1.0)),
-                result(ResultMessage)]
+        return [rejected(1), result()]
 
     sdk, _ = fake_sdk(script)
     out, _ = await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
@@ -156,15 +158,14 @@ async def test_a_rejected_rate_limit_event_on_a_successful_turn_is_not_a_failure
 
 
 async def test_claude_code_provider_reports_the_usage_limit():
-    async def script(rec, n, RateLimitEvent, ResultMessage):
-        info = SimpleNamespace(status="rejected", resets_at=4242.0)
-        return [RateLimitEvent(rate_limit_info=info), result(ResultMessage, is_error=True, api_error_status=429)]
+    async def script(rec, n):
+        return [rejected(4242), result(is_error=True, api_error_status=429)]
 
     sdk, _ = fake_sdk(script)
     with pytest.raises(UsageLimitReached) as info:
         await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
             agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
-    assert info.value.resets_at == 4242.0 and info.value.usage.input_tokens == 15
+    assert info.value.resets_at == 4242 and info.value.usage.input_tokens == 15
 
 
 async def test_runtime_pauses_on_the_usage_limit_and_resumes_after_the_reset(repo):
@@ -192,6 +193,27 @@ async def test_runtime_pauses_on_the_usage_limit_and_resumes_after_the_reset(rep
     assert len(calls) == 2 and calls[0] == calls[1]  # the same message was handled again after the reset
     assert not view.unacked_actionable()
     assert any(e.payload.get("kind") == "usage_limit" for e in view.of_type(MsgType.STATUS))
+
+
+async def test_an_unreported_cost_is_priced_with_the_catalog():
+    async def script(rec, n):
+        if n == 1:
+            await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
+        return [result(total_cost_usd=None)]
+
+    sdk, _ = fake_sdk(script)
+    _, usage = await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
+        agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert usage.usd == pytest.approx(CAT.get("m").cost(10, 2, 0, 5)) and usage.usd > 0
+
+    async def limited(rec, n):
+        return [rejected(9), result(is_error=True, api_error_status=429, total_cost_usd=None)]
+
+    sdk, _ = fake_sdk(limited)
+    with pytest.raises(UsageLimitReached) as info:
+        await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
+            agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.usage.usd == pytest.approx(CAT.get("m").cost(10, 2, 0, 5))
 
 
 @pytest.mark.skipif(not os.environ.get("ADW_LIVE_CLAUDE_CODE"), reason="set ADW_LIVE_CLAUDE_CODE=1 to call Claude Code")

@@ -16,7 +16,8 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   runtime pauses instead of failing the run. The event alone is not enough: it also accompanies turns
   that still succeeded as the window went over its limit.
 - ``total_cost_usd`` is Claude Code's list-price estimate; under a subscription it is notional but
-  still feeds ADW's budget guard.
+  still feeds ADW's budget guard. When no cost is reported, ``usd`` stays ``None`` so the executor
+  prices the tokens with the model catalog instead of booking the turn as free.
 
 API reference: https://code.claude.com/docs/en/agent-sdk/python
 """
@@ -91,7 +92,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             cli_path=self.cli_path,
             stderr=lambda line: log.debug("claude: %s", line),
         )
-        usage, usd = TokenUsage(), 0.0
+        usage = TokenUsage()
+        usd: float | None = None  # None until Claude Code reports a cost: the executor prices the tokens
         async with sdk.ClaudeSDKClient(options=options) as client:
             message = prompt
             for _ in range(1 + MAX_NUDGES):
@@ -106,7 +108,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
                         result = m
                 if result is not None:
                     usage = _add(usage, _usage(result.usage))  # usage is per query
-                    usd = result.total_cost_usd or usd  # cost is cumulative over the client session
+                    if result.total_cost_usd is not None:
+                        usd = result.total_cost_usd  # cost is cumulative over the client session
                 failed = result is None or result.is_error
                 # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
                 # just went over its limit), so it only means a pause when the turn itself failed.
@@ -125,7 +128,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         return AgentLoopOutcome(usage=usage, usd=usd)
 
     @staticmethod
-    def _with_spend(exc: LLMError, usage: TokenUsage, usd: float) -> LLMError:
+    def _with_spend(exc: LLMError, usage: TokenUsage, usd: float | None) -> LLMError:
         exc.usage = usage  # type: ignore[attr-defined]
         exc.usd = usd  # type: ignore[attr-defined]
         return exc
