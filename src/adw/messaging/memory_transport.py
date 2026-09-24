@@ -1,0 +1,74 @@
+"""In-memory messenger used as a test double.
+
+It mimics the relevant Discord behaviour: posts are delivered back to the
+subscriber asynchronously (like gateway echoes), history survives a runtime
+restart (the "server" keeps it), and acks are stored on the message. Posts are
+encoded/decoded with the real codec so the wire format is exercised.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+
+from adw.domain.envelope import Envelope, StoredMessage
+from adw.messaging.base import MessageHandler, Messenger
+from adw.messaging.envelope_codec import decode, encode
+
+
+class InMemoryMessenger(Messenger):
+    def __init__(self) -> None:
+        self._runs: dict[str, list[StoredMessage]] = {}
+        self._ids = itertools.count(1)
+        self._queue: asyncio.Queue[StoredMessage] = asyncio.Queue()
+        self._handler: MessageHandler | None = None
+        self._pump: asyncio.Task | None = None
+        self.posts: list[str] = []  # raw rendered posts, for inspection
+
+    async def start(self, on_message: MessageHandler) -> None:
+        self._handler = on_message
+        if self._pump is None or self._pump.done():
+            self._pump = asyncio.create_task(self._deliver())
+
+    async def _deliver(self) -> None:
+        while True:
+            msg = await self._queue.get()
+            try:
+                if self._handler is not None:
+                    await self._handler(msg)
+            finally:
+                self._queue.task_done()
+
+    async def post(self, env: Envelope) -> str:
+        wire = encode(env)
+        self.posts.append(wire.content)
+        decoded = decode(wire.content, wire.attachments)
+        assert decoded is not None and decoded.id == env.id
+        msg = StoredMessage(envelope=decoded, message_id=str(next(self._ids)))
+        self._runs.setdefault(env.run, []).append(msg)
+        await self._queue.put(msg)
+        return msg.message_id
+
+    async def ack(self, run: str, env_id: str) -> None:
+        for msg in self._runs.get(run, []):
+            if msg.envelope.id == env_id:
+                msg.acked = True
+
+    async def history(self, run: str) -> list[StoredMessage]:
+        return list(self._runs.get(run, []))
+
+    async def list_runs(self) -> list[str]:
+        return list(self._runs)
+
+    async def detach(self) -> None:
+        """Simulate a runtime crash: stop delivering; the server keeps history."""
+        self._handler = None
+        if self._pump is not None:
+            self._pump.cancel()
+            self._pump = None
+        while not self._queue.empty():
+            self._queue.get_nowait()
+            self._queue.task_done()
+
+    async def close(self) -> None:
+        await self.detach()

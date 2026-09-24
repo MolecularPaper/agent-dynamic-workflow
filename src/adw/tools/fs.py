@@ -1,0 +1,112 @@
+"""Filesystem tools confined to one Worker worktree."""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from pathlib import Path
+
+from adw.tools.base import Tool, ToolDenied, schema
+
+
+class Sandbox:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+
+    def resolve(self, rel: str) -> Path:
+        if not rel or Path(rel).is_absolute():
+            raise ToolDenied("paths must be relative to the repository root")
+        target = (self.root / rel).resolve()
+        if target != self.root and self.root not in target.parents:
+            raise ToolDenied(f"path escapes the worktree: {rel}")
+        parts = target.relative_to(self.root).parts
+        if parts and parts[0] == ".git":
+            raise ToolDenied(".git is not accessible")
+        return target
+
+    def iter_files(self):
+        for p in sorted(self.root.rglob("*")):
+            rel = p.relative_to(self.root)
+            if rel.parts and rel.parts[0] == ".git":
+                continue
+            if p.is_file() and not p.is_symlink():
+                yield rel.as_posix(), p
+
+
+def fs_tools(root: Path, writable: bool) -> list[Tool]:
+    box = Sandbox(root)
+
+    async def read_file(path: str, offset: int = 0, limit: int = 400) -> str:
+        f = box.resolve(path)
+        if not f.is_file():
+            return f"error: {path} does not exist"
+        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        chunk = lines[offset: offset + limit]
+        return "\n".join(f"{i + offset + 1:>5}| {line}" for i, line in enumerate(chunk)) or "(empty file)"
+
+    async def list_files(pattern: str = "*") -> str:
+        names = [rel for rel, _ in box.iter_files() if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(Path(rel).name, pattern)]
+        return "\n".join(names[:1000]) or "(no files)"
+
+    async def grep(pattern: str, glob: str = "*") -> str:
+        try:
+            rx = re.compile(pattern)
+        except re.error as exc:
+            return f"error: invalid regex: {exc}"
+        hits = []
+        for rel, p in box.iter_files():
+            if not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(p.name, glob)):
+                continue
+            try:
+                for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                    if rx.search(line):
+                        hits.append(f"{rel}:{n}: {line}")
+            except UnicodeDecodeError:
+                continue
+            if len(hits) > 500:
+                break
+        return "\n".join(hits) or "(no matches)"
+
+    async def write_file(path: str, content: str) -> str:
+        f = box.resolve(path)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(content, encoding="utf-8")
+        return f"wrote {path} ({len(content)} chars)"
+
+    async def edit_file(path: str, old: str, new: str) -> str:
+        f = box.resolve(path)
+        if not f.is_file():
+            return f"error: {path} does not exist"
+        text = f.read_text(encoding="utf-8")
+        count = text.count(old)
+        if count != 1:
+            return f"error: `old` must match exactly once (matched {count} times)"
+        f.write_text(text.replace(old, new, 1), encoding="utf-8")
+        return f"edited {path}"
+
+    async def delete_file(path: str) -> str:
+        f = box.resolve(path)
+        if not f.is_file():
+            return f"error: {path} does not exist"
+        f.unlink()
+        return f"deleted {path}"
+
+    tools = [
+        Tool("read_file", "Read a text file of the repository with line numbers.",
+             schema({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, ["path"]),
+             read_file),
+        Tool("list_files", "List repository files matching a glob pattern (e.g. 'src/*.py').",
+             schema({"pattern": {"type": "string"}}, []), list_files),
+        Tool("grep", "Search repository files with a regular expression.",
+             schema({"pattern": {"type": "string"}, "glob": {"type": "string"}}, ["pattern"]), grep),
+    ]
+    if writable:
+        tools += [
+            Tool("write_file", "Create or overwrite a file with the full new content.",
+                 schema({"path": {"type": "string"}, "content": {"type": "string"}}), write_file, writes=True),
+            Tool("edit_file", "Replace exactly one occurrence of `old` with `new` in a file.",
+                 schema({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}),
+                 edit_file, writes=True),
+            Tool("delete_file", "Delete a file.", schema({"path": {"type": "string"}}), delete_file, writes=True),
+        ]
+    return tools

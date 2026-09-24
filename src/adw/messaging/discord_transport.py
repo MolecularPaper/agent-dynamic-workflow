@@ -1,0 +1,294 @@
+"""Discord transport: the production messenger.
+
+Layout (all names configurable in ``DiscordConfig``):
+    #adw-control          slash commands (/adw run|answer|cancel|status)
+    #adw-org              one thread per run for HR ↔ Director organization messages
+    adw-runs (forum)      one post per run for Director ↔ Division messages
+    #adw-dept-<dept>      one thread per department work order for everything below a Division
+
+Agents speak through channel webhooks with ``username``/``avatar_url`` overrides, so
+dynamically created agents do not need their own bot accounts. Every protocol
+message (including our own webhook posts, echoed by the gateway) is decoded and
+delivered to the runtime; processed messages are marked with a ✅ reaction.
+
+Discord references:
+- rate limits: https://discord.com/developers/docs/topics/rate-limits
+- privileged MESSAGE_CONTENT intent: https://support-dev.discord.com/hc/en-us/articles/4404772028055
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+import discord
+from discord import app_commands
+
+from adw.config import DiscordConfig
+from adw.domain.envelope import Envelope, StoredMessage
+from adw.messaging.base import MessageHandler, Messenger
+from adw.messaging.envelope_codec import decode, display_name, encode
+from adw.messaging.ratelimit import RateLimiter
+
+log = logging.getLogger(__name__)
+ACK_EMOJI = "✅"
+
+
+class CommandSink(Protocol):
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str) -> str: ...
+    async def answer(self, run: str | None, text: str, budget_usd: float | None) -> str: ...
+    async def cancel(self, run: str) -> str: ...
+    async def status(self, run: str | None) -> str: ...
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where an envelope is posted: a container channel and a thread inside it."""
+
+    kind: str  # "org" | "run" | "dept"
+    channel_name: str
+    thread_name: str
+
+
+def resolve_destination(env: Envelope, cfg: DiscordConfig) -> Destination:
+    """Pure routing rule from envelope to channel/thread (unit tested)."""
+    wi = env.work_item
+    if wi is None and "hr" in (env.sender, env.to) and "director" in (env.sender, env.to):
+        return Destination("org", cfg.org_channel, f"{env.run} · org")
+    if wi is None or "/" not in wi:
+        return Destination("run", cfg.runs_forum, env.run)
+    parts = wi.split("/")
+    return Destination("dept", f"{cfg.dept_channel_prefix}{parts[1]}", f"{env.run} · {parts[0]}/{parts[1]}")
+
+
+def run_of_thread(thread_name: str) -> str:
+    return thread_name.split(" · ", 1)[0].strip()
+
+
+class DiscordMessenger(Messenger):
+    def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None):
+        if cfg.guild_id is None:
+            raise ValueError("messenger.discord.guild_id must be configured")
+        self.cfg = cfg
+        self.commands = commands
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.guild_messages = True
+        self.client = discord.Client(intents=intents)
+        self.tree = app_commands.CommandTree(self.client)
+        self._handler: MessageHandler | None = None
+        self._ready = asyncio.Event()
+        self._guild: discord.Guild | None = None
+        self._webhooks: dict[int, discord.Webhook] = {}
+        self._threads: dict[tuple[str, str], discord.Thread] = {}
+        self._cache: dict[str, list[StoredMessage]] = {}
+        self._channel_of: dict[str, int] = {}  # envelope id -> channel/thread id of its message
+        self._seen: set[str] = set()
+        self._limiter = RateLimiter()
+        self._thread_lock = asyncio.Lock()
+        self._register_events()
+        self._register_commands()
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, on_message: MessageHandler) -> None:
+        self._handler = on_message
+        token = self.cfg.token()
+        if not token:
+            raise RuntimeError(f"environment variable {self.cfg.token_env} is not set")
+        asyncio.create_task(self.client.start(token))
+        await asyncio.wait_for(self._ready.wait(), timeout=60)
+
+    async def close(self) -> None:
+        await self.client.close()
+
+    def _register_events(self) -> None:
+        @self.client.event
+        async def on_ready() -> None:
+            self._guild = self.client.get_guild(self.cfg.guild_id) or await self.client.fetch_guild(self.cfg.guild_id)
+            guild_obj = discord.Object(id=self.cfg.guild_id)
+            self.tree.copy_global_to(guild=guild_obj)
+            await self.tree.sync(guild=guild_obj)
+            self._ready.set()
+            log.info("discord messenger ready in guild %s", self._guild)
+
+        @self.client.event
+        async def on_message(message: discord.Message) -> None:
+            await self._ingest(message, deliver=True)
+
+    def _register_commands(self) -> None:
+        group = app_commands.Group(name="adw", description="Agent Dynamic Workflow")
+
+        @group.command(name="run", description="Start a workflow run")
+        async def run_cmd(interaction: discord.Interaction, base: str, instruction: str) -> None:
+            await interaction.response.defer(thinking=True)
+            run_id = await self._require_commands().start_run(base, instruction, str(interaction.user))
+            await interaction.followup.send(f"run `{run_id}` started on base `{base}`")
+
+        @group.command(name="answer", description="Answer the pending question of a run")
+        async def answer_cmd(interaction: discord.Interaction, text: str, run: str | None = None,
+                             budget_usd: float | None = None) -> None:
+            await interaction.response.defer(thinking=True)
+            await interaction.followup.send(await self._require_commands().answer(run, text, budget_usd))
+
+        @group.command(name="cancel", description="Cancel a run")
+        async def cancel_cmd(interaction: discord.Interaction, run: str) -> None:
+            await interaction.response.defer(thinking=True)
+            await interaction.followup.send(await self._require_commands().cancel(run))
+
+        @group.command(name="status", description="Show run status")
+        async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:
+            await interaction.response.defer(thinking=True)
+            text = await self._require_commands().status(run)
+            await interaction.followup.send(text[:1990])
+
+        self.tree.add_command(group)
+
+    def _require_commands(self) -> CommandSink:
+        if self.commands is None:
+            raise RuntimeError("no command sink attached")
+        return self.commands
+
+    # ------------------------------------------------------------------ inbound
+    async def _ingest(self, message: discord.Message, deliver: bool) -> StoredMessage | None:
+        attachments: dict[str, bytes] = {}
+        for att in message.attachments:
+            if att.filename == "envelope.json":
+                attachments[att.filename] = await att.read()
+        env = decode(message.content, attachments)
+        if env is None:
+            return None
+        acked = any(str(r.emoji) == ACK_EMOJI and r.me for r in message.reactions)
+        stored = StoredMessage(envelope=env, message_id=str(message.id), acked=acked)
+        self._channel_of[env.id] = message.channel.id
+        if env.id not in self._seen:
+            self._seen.add(env.id)
+            self._cache.setdefault(env.run, []).append(stored)
+        else:
+            for existing in self._cache.get(env.run, []):
+                if existing.envelope.id == env.id:
+                    existing.message_id = stored.message_id
+                    existing.acked = existing.acked or acked
+                    stored = existing
+        if deliver and self._handler is not None:
+            await self._handler(stored)
+        return stored
+
+    # ------------------------------------------------------------------ outbound
+    async def post(self, env: Envelope) -> str:
+        await self._ready.wait()
+        dest = resolve_destination(env, self.cfg)
+        thread = await self._thread_for(env.run, dest)
+        parent = thread.parent
+        webhook = await self._webhook_for(parent)
+        wire = encode(env)
+        files = [discord.File(io.BytesIO(data), filename=name) for name, data in wire.attachments.items()]
+        await self._limiter.acquire(str(webhook.id))
+        avatar = f"{self.cfg.avatar_base_url.rstrip('/')}/{env.sender.split(':')[0]}.png" if self.cfg.avatar_base_url else None
+        sent = await webhook.send(
+            content=wire.content,
+            username=display_name(env.sender)[:80],
+            avatar_url=avatar,
+            thread=thread,
+            files=files or discord.utils.MISSING,
+            wait=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        stored = StoredMessage(envelope=env, message_id=str(sent.id))
+        if env.id not in self._seen:
+            self._seen.add(env.id)
+            self._cache.setdefault(env.run, []).append(stored)
+        self._channel_of[env.id] = thread.id
+        return str(sent.id)
+
+    async def ack(self, run: str, env_id: str) -> None:
+        for msg in self._cache.get(run, []):
+            if msg.envelope.id == env_id and not msg.acked:
+                channel_id = self._channel_of.get(env_id)
+                if channel_id is None:
+                    return
+                channel = self.client.get_channel(channel_id) or await self.client.fetch_channel(channel_id)
+                partial = channel.get_partial_message(int(msg.message_id))  # type: ignore[union-attr]
+                await self._limiter.acquire(f"ack:{channel_id}")
+                await partial.add_reaction(ACK_EMOJI)
+                msg.acked = True
+
+    async def history(self, run: str) -> list[StoredMessage]:
+        return list(self._cache.get(run, []))
+
+    async def list_runs(self) -> list[str]:
+        await self._ready.wait()
+        forum = await self._channel(self.cfg.runs_forum, forum=True)
+        names = [t.name for t in forum.threads]  # type: ignore[union-attr]
+        async for t in forum.archived_threads(limit=None):  # type: ignore[union-attr]
+            names.append(t.name)
+        return sorted({run_of_thread(n) for n in names})
+
+    async def load_run(self, run: str) -> None:
+        """Rebuild the run cache from every thread that belongs to the run (resume)."""
+        await self._ready.wait()
+        assert self._guild is not None
+        threads: list[discord.Thread] = []
+        for channel in await self._guild.fetch_channels():
+            if not isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
+                continue
+            candidates = list(channel.threads)
+            async for t in channel.archived_threads(limit=None):
+                candidates.append(t)
+            threads.extend(t for t in candidates if run_of_thread(t.name) == run)
+        messages: list[discord.Message] = []
+        for thread in threads:
+            async for m in thread.history(limit=None, oldest_first=True):
+                messages.append(m)
+        messages.sort(key=lambda m: m.id)  # snowflakes are time ordered
+        for old in self._cache.get(run, []):
+            self._seen.discard(old.envelope.id)
+        self._cache[run] = []
+        for m in messages:
+            await self._ingest(m, deliver=False)
+
+    # ------------------------------------------------------------------ helpers
+    async def _channel(self, name: str, forum: bool = False) -> discord.abc.GuildChannel:
+        assert self._guild is not None
+        for ch in await self._guild.fetch_channels():
+            if ch.name == name:
+                return ch
+        if forum:
+            return await self._guild.create_forum(name=name)
+        return await self._guild.create_text_channel(name=name)
+
+    async def _thread_for(self, run: str, dest: Destination) -> discord.Thread:
+        key = (run, dest.thread_name)
+        async with self._thread_lock:
+            if key in self._threads:
+                return self._threads[key]
+            channel = await self._channel(dest.channel_name, forum=dest.kind == "run")
+            for t in getattr(channel, "threads", []):
+                if t.name == dest.thread_name:
+                    self._threads[key] = t
+                    return t
+            if isinstance(channel, discord.ForumChannel):
+                created = await channel.create_thread(name=dest.thread_name, content=f"ADW run `{run}`")
+                thread = created.thread
+            else:
+                thread = await channel.create_thread(  # type: ignore[union-attr]
+                    name=dest.thread_name, type=discord.ChannelType.public_thread, auto_archive_duration=10080
+                )
+            self._threads[key] = thread
+            return thread
+
+    async def _webhook_for(self, channel: discord.abc.GuildChannel | None) -> discord.Webhook:
+        if channel is None:
+            raise RuntimeError("thread without parent channel")
+        if channel.id in self._webhooks:
+            return self._webhooks[channel.id]
+        hooks = await channel.webhooks()  # type: ignore[union-attr]
+        hook = next((h for h in hooks if h.name == "adw"), None) or await channel.create_webhook(name="adw")  # type: ignore[union-attr]
+        self._webhooks[channel.id] = hook
+        return hook
+
+
+AsyncFactory = Callable[[], Awaitable[Messenger]]

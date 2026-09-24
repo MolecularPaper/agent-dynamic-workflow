@@ -1,0 +1,260 @@
+"""Git operations used by the runtime.
+
+Only Worker branches get a working tree (``git worktree``). Integration branches
+(_base/_dept/_team) are merged without a working tree using
+``git merge-tree --write-tree`` + ``commit-tree`` + ``update-ref`` with the old
+value as a compare-and-swap guard (https://git-scm.com/docs/git-merge-tree).
+Ref-changing operations are serialized with one asyncio lock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
+RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
+
+
+class GitError(RuntimeError):
+    pass
+
+
+@dataclass
+class MergeResult:
+    merged: bool
+    commit: str | None = None
+    conflicts: list[str] = field(default_factory=list)
+    already_merged: bool = False
+
+
+class GitService:
+    def __init__(self, repo: Path, worktree_root: Path):
+        self.repo = repo.resolve()
+        self.worktree_root = worktree_root
+        self.lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ plumbing
+    async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
+                  check: bool = True, input_text: str | None = None) -> tuple[int, str, str]:
+        full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=str(cwd or self.repo), env=full_env,
+            stdin=asyncio.subprocess.PIPE if input_text is not None else None,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate(input_text.encode() if input_text is not None else None)
+        code = proc.returncode or 0
+        stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        if check and code != 0:
+            raise GitError(f"git {' '.join(args)} failed ({code}): {stderr.strip() or stdout.strip()}")
+        return code, stdout, stderr
+
+    async def out(self, *args: str, cwd: Path | None = None) -> str:
+        return (await self.run(*args, cwd=cwd))[1].strip()
+
+    @staticmethod
+    def author_env(name: str, email: str = "adw@users.noreply.local") -> dict[str, str]:
+        return {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
+                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
+
+    # ------------------------------------------------------------------ refs
+    async def rev(self, ref: str) -> str:
+        return await self.out("rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    async def branch_exists(self, branch: str) -> bool:
+        code, _, _ = await self.run("show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False)
+        return code == 0
+
+    async def is_ancestor(self, a: str, b: str) -> bool:
+        code, _, _ = await self.run("merge-base", "--is-ancestor", a, b, check=False)
+        return code == 0
+
+    async def create_branch(self, branch: str, start: str) -> str:
+        """Create ``branch`` at ``start`` unless it already exists (idempotent). Returns its head."""
+        async with self.lock:
+            if not await self.branch_exists(branch):
+                await self.run("branch", branch, start)
+            return await self.rev(branch)
+
+    async def reset_branch(self, branch: str, to: str) -> None:
+        """Point ``branch`` at ``to``; resets its worktree when it has one."""
+        async with self.lock:
+            target = await self.rev(to)
+            wt = await self.worktree_of(branch)
+            if wt is not None:
+                await self.run("merge", "--abort", cwd=wt, check=False)
+                await self.run("reset", "--hard", target, cwd=wt)
+                await self.run("clean", "-fd", cwd=wt)
+            else:
+                await self.run("update-ref", f"refs/heads/{branch}", target)
+
+    async def delete_branch(self, branch: str) -> None:
+        async with self.lock:
+            await self.run("branch", "-D", branch, check=False)
+
+    async def list_branches(self, prefix: str) -> list[str]:
+        text = await self.out("for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}")
+        return [line for line in text.splitlines() if line]
+
+    # ------------------------------------------------------------------ worktrees
+    def worktree_path(self, branch: str) -> Path:
+        return self.worktree_root / branch.replace("/", "__")
+
+    async def worktree_of(self, branch: str) -> Path | None:
+        text = await self.out("worktree", "list", "--porcelain")
+        current: Path | None = None
+        for line in text.splitlines():
+            if line.startswith("worktree "):
+                current = Path(line[len("worktree "):])
+            elif line == f"branch refs/heads/{branch}" and current is not None:
+                return current
+        return None
+
+    async def ensure_worktree(self, branch: str) -> Path:
+        async with self.lock:
+            existing = await self.worktree_of(branch)
+            if existing is not None and existing.exists():
+                return existing
+            await self.run("worktree", "prune")
+            path = self.worktree_path(branch)
+            if path.exists():
+                shutil.rmtree(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            await self.run("worktree", "add", str(path), branch)
+            return path
+
+    async def remove_worktree(self, branch: str) -> None:
+        async with self.lock:
+            wt = await self.worktree_of(branch)
+            if wt is not None:
+                await self.run("worktree", "remove", "--force", str(wt), check=False)
+
+    async def commit_all(self, worktree: Path, message: str, author: str) -> str | None:
+        """Stage everything in ``worktree`` and commit; returns the new sha or None when clean."""
+        async with self.lock:
+            await self.run("add", "-A", cwd=worktree)
+            code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
+            merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
+            if code == 0 and not merging:
+                return None
+            await self.run("commit", "--no-verify", "-m", message, cwd=worktree, env=self.author_env(author))
+            return await self.out("rev-parse", "HEAD", cwd=worktree)
+
+    # ------------------------------------------------------------------ merging
+    async def merge(self, target: str, source: str, message: str) -> MergeResult:
+        """Merge ``source`` into branch ``target`` without a working tree."""
+        async with self.lock:
+            target_head = await self.rev(target)
+            source_head = await self.rev(source)
+            if await self.is_ancestor(source_head, target_head):
+                return MergeResult(merged=True, commit=target_head, already_merged=True)
+            code, stdout, _ = await self.run(
+                "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
+            )
+            lines = stdout.splitlines()
+            if code == 1:
+                return MergeResult(merged=False, conflicts=[p for p in lines[1:] if p.strip()])
+            if code != 0:
+                raise GitError(f"merge-tree failed for {target} <- {source}")
+            tree = lines[0].strip()
+            commit = await self.out_env(
+                RUNTIME_AUTHOR, "commit-tree", tree, "-p", target_head, "-p", source_head, "-m", message
+            )
+            await self.run("update-ref", f"refs/heads/{target}", commit, target_head)
+            return MergeResult(merged=True, commit=commit)
+
+    async def can_merge(self, target: str, source: str) -> MergeResult:
+        async with self.lock:
+            target_head, source_head = await self.rev(target), await self.rev(source)
+            if await self.is_ancestor(source_head, target_head):
+                return MergeResult(merged=True, already_merged=True)
+            code, stdout, _ = await self.run(
+                "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
+            )
+            if code == 1:
+                return MergeResult(merged=False, conflicts=[p for p in stdout.splitlines()[1:] if p.strip()])
+            return MergeResult(merged=True)
+
+    async def merge_into_worktree(self, worktree: Path, ref: str, author: str) -> list[str]:
+        """``git merge ref`` inside a worker worktree. Returns conflicted paths (empty → merged & committed)."""
+        async with self.lock:
+            code, _, _ = await self.run(
+                "merge", "--no-ff", "--no-edit", ref, cwd=worktree, env=self.author_env(author), check=False
+            )
+            if code == 0:
+                return []
+            text = await self.out("diff", "--name-only", "--diff-filter=U", cwd=worktree)
+            return [p for p in text.splitlines() if p]
+
+    @staticmethod
+    def files_with_markers(worktree: Path, paths: list[str]) -> list[str]:
+        bad = []
+        for p in paths:
+            f = worktree / p
+            if f.exists() and CONFLICT_MARKER.search(f.read_text(encoding="utf-8", errors="replace")):
+                bad.append(p)
+        return bad
+
+    async def out_env(self, author: tuple[str, str], *args: str) -> str:
+        return (await self.run(*args, env=self.author_env(*author)))[1].strip()
+
+    # ------------------------------------------------------------------ system commits
+    async def commit_file(self, branch: str, path: str, content: str, message: str) -> str:
+        """Commit one file onto ``branch`` without a working tree (runtime system commit)."""
+        async with self.lock:
+            head = await self.rev(branch)
+            fd, index = tempfile.mkstemp(prefix="adw-index-")
+            os.close(fd)
+            os.unlink(index)
+            env = {"GIT_INDEX_FILE": index, **self.author_env(*RUNTIME_AUTHOR)}
+            try:
+                await self.run("read-tree", head, env=env)
+                blob = (await self.run("hash-object", "-w", "--stdin", input_text=content))[1].strip()
+                await self.run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+                tree = (await self.run("write-tree", env=env))[1].strip()
+                if tree == await self.out("rev-parse", f"{head}^{{tree}}"):
+                    return head
+                commit = (await self.run("commit-tree", tree, "-p", head, "-m", message, env=env))[1].strip()
+                await self.run("update-ref", f"refs/heads/{branch}", commit, head)
+                return commit
+            finally:
+                if os.path.exists(index):
+                    os.unlink(index)
+
+    # ------------------------------------------------------------------ reads
+    async def read_file(self, ref: str, path: str) -> str | None:
+        code, stdout, _ = await self.run("show", f"{ref}:{path}", check=False)
+        return stdout if code == 0 else None
+
+    async def diff(self, base: str, head: str, path: str | None = None, stat: bool = False) -> str:
+        args = ["diff", "--stat" if stat else "--patch", f"{base}...{head}"]
+        if path:
+            args += ["--", path]
+        return await self.out(*args)
+
+    async def first_parent_diff(self, commit: str) -> str:
+        return await self.out("diff", f"{commit}^1", commit)
+
+    async def list_files(self, ref: str) -> list[str]:
+        return [p for p in (await self.out("ls-tree", "-r", "--name-only", ref)).splitlines() if p]
+
+    async def grep(self, ref: str, pattern: str) -> str:
+        code, stdout, _ = await self.run("grep", "-n", "-I", "-e", pattern, ref, "--", check=False)
+        return stdout if code == 0 else ""
+
+    async def log(self, rev_range: str, limit: int = 30) -> str:
+        return await self.out("log", "--oneline", f"-{limit}", rev_range)
+
+    # ------------------------------------------------------------------ remote
+    async def push(self, remote: str, branch: str) -> None:
+        await self.run("push", "-u", remote, f"{branch}:{branch}")
+
+    async def remote_url(self, remote: str) -> str | None:
+        code, stdout, _ = await self.run("remote", "get-url", remote, check=False)
+        return stdout.strip() if code == 0 else None

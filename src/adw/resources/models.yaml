@@ -1,0 +1,66 @@
+# Model catalog.
+#
+# performance_score: operator-maintained ranking (0-100) used ONLY to enforce the
+#   hierarchy rule "Management > Department > Team". It is not a benchmark result.
+# Prices: USD per 1M tokens (input / output).
+#
+# Anthropic entries (IDs, prices, context) follow the Claude API model table
+# (claude-api skill, cached 2026-06-24). Entries with performance_score: null are
+# ignored by the router until an operator scores them. Non-Anthropic models are not
+# listed because their current line-up is not verified here; add them with
+# `adw models sync` (discovers IDs from each provider's models API) and score them.
+models:
+  - id: claude-fable-5-1
+    provider: anthropic
+    context: 1000000
+    price_in: 10.0
+    price_out: 50.0
+    performance_score: 99
+    supports_effort: true
+    server_fallbacks: true
+    domains: [code, docs, test, analysis, general]
+  - id: claude-opus-5-5
+    provider: anthropic
+    context: 1000000
+    price_in: 4.0
+    price_out: 20.0
+    performance_score: 96
+    supports_effort: true
+    server_fallbacks: true
+    domains: [code, docs, test, analysis, general]
+  - id: claude-opus-5
+    provider: anthropic
+    context: 1000000
+    price_in: 5.0
+    price_out: 25.0
+    performance_score: 95
+    supports_effort: true
+    server_fallbacks: true
+    domains: [code, docs, test, analysis, general]
+  - id: claude-sonnet-5
+    provider: anthropic
+    context: 1000000
+    price_in: 2.0
+    price_out: 10.0
+    performance_score: 85
+    supports_effort: true
+    server_fallbacks: false
+    domains: [code, docs, test, analysis, general]
+  - id: claude-sonnet-4-6
+    provider: anthropic
+    context: 1000000
+    price_in: 3.0
+    price_out: 15.0
+    performance_score: 80
+    supports_effort: true
+    server_fallbacks: false
+    domains: [code, docs, test, analysis, general]
+  - id: claude-haiku-4-5
+    provider: anthropic
+    context: 200000
+    price_in: 1.0
+    price_out: 5.0
+    performance_score: 70
+    supports_effort: false
+    server_fallbacks: false
+    domains: [code, docs, test, analysis, general]
