@@ -49,6 +49,10 @@ git:
 tools:
   allowed_commands: ["pytest", "python -m pytest", "ruff"]
   command_timeout: 600
+  sandbox:                              # where Worker commands and checks run
+    kind: docker                        # docker: one throw-away container per command; none: on the host
+    image: python:3.12-slim             # must contain the project's tools (pytest, ruff, ...)
+    network: none                       # use bridge if tests need to download packages
 
 checks:
   commands: ["python -m pytest -q"]     # run on the run branch before the final report

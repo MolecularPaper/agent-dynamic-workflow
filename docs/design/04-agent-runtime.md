@@ -47,7 +47,7 @@
 |---|---|---|
 | `view_diff`, `read_file_at`, `list_files_at`, `grep_at`, `git_log` | Worker 외 전 역할 | 이 run의 `adw/<run>/` 브랜치, 사용자 기준 브랜치, 커밋 SHA만 허용한다. `-`로 시작하는 인자와 `..`는 거부한다. |
 | `read_file`, `list_files`, `grep`, `write_file`, `edit_file`, `delete_file` | Worker | 자기 worktree 안으로 한정한다. 절대경로, `..` 탈출, 심볼릭 링크 탈출, `.git` 접근은 거부한다. |
-| `run_command` | Worker | shell 없이 argv로 실행한다. 허용목록 접두어만 허용하고, `; | & $ \` < >`와 개행은 거부한다. 타임아웃을 적용하고, KEY/TOKEN/SECRET/PASSWORD가 포함된 환경 변수는 제거한다. |
+| `run_command` | Worker | shell 없이 argv로 실행한다. 허용목록 접두어만 허용하고, `; | & $ \` < >`와 개행은 거부한다. 타임아웃을 적용하고, KEY/TOKEN/SECRET/PASSWORD가 포함된 환경 변수는 제거한다. `tools.sandbox.kind: docker`이면 worktree만 마운트한 일회용 컨테이너에서 실행한다. |
 
 - `ToolAudit`은 쓰기 가능 도구 호출을 기록한다. E2E 테스트는 이 기록으로 "쓰기는 Worker만"을 검증한다.
 

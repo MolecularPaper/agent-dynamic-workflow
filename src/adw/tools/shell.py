@@ -1,16 +1,26 @@
-"""Allow-listed command execution inside a Worker worktree (no shell, argv only)."""
+"""Allow-listed command execution inside a Worker worktree (no shell, argv only).
+
+Commands run either directly on the host or, with ``tools.sandbox.kind: docker``, in a throw-away
+container that sees only the worktree.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import shlex
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from adw.config import SandboxConfig
 from adw.tools.base import Tool, ToolDenied, schema
 
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
 _SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+CONTAINER_WORKDIR = "/work"
+
+CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
 
 
 def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
@@ -25,7 +35,8 @@ def scrubbed_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in _SECRET_HINTS)}
 
 
-async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None
+                ) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=str(cwd), env=scrubbed_env(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -34,18 +45,58 @@ async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
         proc.kill()
+        await proc.wait()  # reap it, or its transport outlives the event loop
+        if on_timeout is not None:
+            await on_timeout()
         return 124, f"timed out after {timeout}s"
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
 
-def shell_tools(root: Path, allowed: list[str], timeout: int) -> list[Tool]:
+async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+    """Run on the host, in ``cwd``, with secrets removed from the environment."""
+    return await _exec(argv, cwd, timeout)
+
+
+def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> list[str]:
+    """``docker run`` for one command: only ``cwd`` is mounted, no host environment is passed."""
+    uid = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else None
+    args = [cfg.docker_path, "run", "--rm", "--name", name, "--network", cfg.network,
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "-v", f"{cwd.resolve()}:{CONTAINER_WORKDIR}", "-w", CONTAINER_WORKDIR, "-e", "HOME=/tmp"]
+    if uid:
+        args += ["--user", uid]
+    if cfg.memory:
+        args += ["--memory", cfg.memory]
+    if cfg.cpus:
+        args += ["--cpus", str(cfg.cpus)]
+    if cfg.pids_limit:
+        args += ["--pids-limit", str(cfg.pids_limit)]
+    return [*args, *cfg.extra_args, cfg.image, *argv]
+
+
+def command_runner(cfg: SandboxConfig) -> CommandRunner:
+    if cfg.kind == "none":
+        return run_argv
+
+    async def run_in_docker(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+        name = f"adw-{uuid.uuid4().hex[:12]}"
+
+        async def remove() -> None:  # killing the docker CLI does not stop the container
+            await _exec([cfg.docker_path, "rm", "-f", name], cwd, 30)
+
+        return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove)
+
+    return run_in_docker
+
+
+def shell_tools(root: Path, allowed: list[str], timeout: int, runner: CommandRunner = run_argv) -> list[Tool]:
     async def run_command(command: str) -> str:
         if any(c in _FORBIDDEN_CHARS for c in command):
             raise ToolDenied("shell operators are not allowed; pass a single command")
         argv = shlex.split(command)
         if not argv or not _is_allowed(argv, allowed):
             raise ToolDenied(f"command not in the allow-list: {allowed}")
-        code, output = await run_argv(argv, root, timeout)
+        code, output = await runner(argv, root, timeout)
         return f"exit code {code}\n{output}"
 
     return [Tool("run_command", f"Run an allow-listed command in the repository root. Allowed prefixes: {allowed}",

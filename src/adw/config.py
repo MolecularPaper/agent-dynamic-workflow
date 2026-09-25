@@ -76,11 +76,31 @@ class GitConfig(BaseModel):
     worktree_root: str | None = None  # default: ~/.adw/worktrees/<project>
 
 
+class SandboxConfig(BaseModel):
+    """Where Worker commands and the final checks run.
+
+    ``none``: directly on the host, in the worktree (isolation is left to the machine ADW runs on).
+    ``docker``: in a throw-away container per command that sees only the worktree (mounted at
+    ``/work``), runs as the calling user without capabilities, and gets no host environment and, by
+    default, no network.
+    """
+
+    kind: Literal["none", "docker"] = "none"
+    image: str = "python:3.12-slim"  # must contain the project's tools (pytest, ruff, ...)
+    network: str = "none"  # docker --network; "bridge" when tests need to download packages
+    memory: str | None = "4g"
+    cpus: float | None = 2.0
+    pids_limit: int | None = 512
+    docker_path: str = "docker"
+    extra_args: list[str] = Field(default_factory=list)  # e.g. ["--tmpfs", "/tmp"]
+
+
 class ToolsConfig(BaseModel):
     allowed_commands: list[str] = Field(
         default_factory=lambda: ["pytest", "python -m pytest", "ruff", "npm test", "npm run lint", "go test"]
     )
     command_timeout: int = 600
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
 
 
 class ChecksConfig(BaseModel):

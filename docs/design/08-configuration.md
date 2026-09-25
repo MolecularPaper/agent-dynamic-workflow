@@ -23,6 +23,10 @@
 | `workflow.budget_usd` | 20 | run 예산 |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR 생성 |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
+| `tools.sandbox.kind` | `none`(`adw init` 설정은 `docker`) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
+| `tools.sandbox.image` / `network` | `python:3.12-slim` / `none` | 컨테이너 이미지와 `docker --network` 값 |
+| `tools.sandbox.memory` / `cpus` / `pids_limit` | `4g` / 2 / 512 | 컨테이너 자원 제한 |
+| `tools.sandbox.extra_args` | 없음 | `docker run` 추가 인자(예: `["--tmpfs", "/tmp"]`) |
 | `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.

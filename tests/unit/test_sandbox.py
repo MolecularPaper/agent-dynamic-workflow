@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from adw.config import SandboxConfig
+from adw.tools.shell import command_runner, docker_argv, run_argv, shell_tools
+
+
+def fake_docker(tmp_path: Path, sleep: float = 0) -> Path:
+    """Stand-in for the docker CLI: logs every invocation (one per line) and its environment."""
+    script = tmp_path / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" >> "{tmp_path}/calls"\n'
+        f'env > "{tmp_path}/env"\n'
+        f'if [ "$1" = run ] && [ "{sleep}" != 0 ]; then sleep {sleep}; fi\n'
+        'echo "ran in container"\n'
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+def test_docker_argv_mounts_only_the_worktree_and_drops_privileges(tmp_path):
+    cfg = SandboxConfig(kind="docker", image="img:1", extra_args=["--tmpfs", "/tmp"])
+    argv = docker_argv(cfg, ["pytest", "-q"], tmp_path, "adw-x")
+    assert argv[:3] == ["docker", "run", "--rm"]
+    assert argv[argv.index("-v") + 1] == f"{tmp_path.resolve()}:/work" and argv.count("-v") == 1
+    assert argv[argv.index("--network") + 1] == "none"
+    assert ["--cap-drop", "ALL"] == argv[argv.index("--cap-drop"):argv.index("--cap-drop") + 2]
+    assert "no-new-privileges" in argv and argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert argv[-5:] == ["--tmpfs", "/tmp", "img:1", "pytest", "-q"]  # extra args go before the image
+    assert "--env-file" not in argv and not any(a.startswith("ANTHROPIC") for a in argv)
+
+
+async def test_worker_commands_run_through_docker_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path)))
+    (tool,) = shell_tools(tmp_path, ["pytest"], 30, command_runner(cfg))
+    out = await tool.func(command="pytest -q")
+    assert out == "exit code 0\nran in container\n"
+    call = (tmp_path / "calls").read_text().split()
+    assert call[:2] == ["run", "--rm"] and call[-3:] == [cfg.image, "pytest", "-q"]
+    assert "ANTHROPIC_API_KEY" not in (tmp_path / "env").read_text()  # the docker CLI gets no secrets either
+
+
+async def test_a_timed_out_container_is_removed(tmp_path):
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=5)))
+    code, output = await command_runner(cfg)(["pytest"], tmp_path, 1)
+    assert code == 124 and "timed out" in output
+    run, rm = (tmp_path / "calls").read_text().splitlines()
+    name = run.split()[run.split().index("--name") + 1]
+    assert rm == f"rm -f {name}"  # killing the CLI would leave the container running
+
+
+def test_no_sandbox_runs_on_the_host():
+    assert command_runner(SandboxConfig()) is run_argv
+
+
+def test_a_docker_sandbox_needs_the_docker_cli(tmp_path, monkeypatch):
+    from adw.agents.factory import build_runtime
+    from adw.config import AdwConfig, SetupError
+    from adw.messaging.memory_transport import InMemoryMessenger
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    cfg = AdwConfig()
+    cfg.tools.sandbox = SandboxConfig(kind="docker", docker_path="/nonexistent/docker")
+    with pytest.raises(SetupError, match="tools.sandbox.kind is docker"):
+        build_runtime(tmp_path, InMemoryMessenger(), cfg)

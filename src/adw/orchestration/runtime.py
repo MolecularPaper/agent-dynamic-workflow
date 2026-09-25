@@ -35,7 +35,7 @@ from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
 from adw.tools.base import ToolAudit, ToolBox
 from adw.tools.permissions import toolbox_for
-from adw.tools.shell import run_argv
+from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -387,7 +387,7 @@ class Runtime:
         toolbox: ToolBox = toolbox_for(
             spec.role, address, git=self.git, run=ctx.run, base_branch=ctx.base_branch, worktree=worktree,
             allowed_commands=self.cfg.tools.allowed_commands, command_timeout=self.cfg.tools.command_timeout,
-            audit=self.audit,
+            audit=self.audit, command_runner=command_runner(self.cfg.tools.sandbox),
         )
         header = f"[adw turn={turn} agent={address} work_item={work_item or '-'} run={ctx.run}]"
         effort = self.cfg.models.management_effort if spec.model == self.cfg.models.management_model else None
@@ -423,9 +423,10 @@ class Runtime:
         path = Path(tempfile.mkdtemp(prefix="adw-checks-"))
         await self.git.run("worktree", "add", "--detach", str(path), ref)
         results = []
+        runner = command_runner(self.cfg.tools.sandbox)  # the checks run where the Workers' commands run
         try:
             for cmd in commands:
-                code, output = await run_argv(shlex.split(cmd), path, self.cfg.tools.command_timeout)
+                code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
                 results.append({"command": cmd, "exit_code": code, "output": output[-4000:]})
         finally:
             await self.git.run("worktree", "remove", "--force", str(path), check=False)

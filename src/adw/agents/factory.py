@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
@@ -57,6 +58,10 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
         raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
                          "models.providers.anthropic.kind to claude_code to use the Claude Code login "
                          "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
+    sandbox = cfg.tools.sandbox
+    if sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
+        raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
+                         "or set tools.sandbox.kind to none")
     router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
     git = GitService(project_root, cfg.worktree_root(project_root))
