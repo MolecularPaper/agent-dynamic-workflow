@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -70,3 +72,27 @@ def test_a_docker_sandbox_needs_the_docker_cli(tmp_path, monkeypatch):
     cfg.tools.sandbox = SandboxConfig(kind="docker", docker_path="/nonexistent/docker")
     with pytest.raises(SetupError, match="tools.sandbox.kind is docker"):
         build_runtime(tmp_path, InMemoryMessenger(), cfg)
+
+
+async def test_a_timeout_kills_the_processes_the_command_started(tmp_path):
+    pidfile = tmp_path / "grandchild.pid"
+    # like `npm test`: the wrapper starts the real work in a child process and waits for it
+    started = time.monotonic()
+    code, output = await run_argv(["sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait"], tmp_path, 1)
+    assert code == 124 and "timed out" in output
+    assert time.monotonic() - started < 10  # returns at the timeout, not when the grandchild ends
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        if not _running(pid):
+            break
+        await asyncio.sleep(0.02)
+    assert not _running(pid)  # the grandchild was killed, not left writing as an orphan
+
+
+def _running(pid: int) -> bool:
+    """True while ``pid`` runs; a killed orphan may linger as a zombie when PID 1 does not reap it."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return False
+    return state not in ("Z", "X")

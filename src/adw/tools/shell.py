@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
+import signal
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -35,16 +36,29 @@ def scrubbed_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in _SECRET_HINTS)}
 
 
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL the command and everything it started; killing only the wrapper would leave e.g. the
+    test runner of ``npm test`` writing into the worktree that is about to be committed."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:  # pragma: no cover - Windows has no process groups
+            proc.kill()
+    except ProcessLookupError:
+        pass
+
+
 async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None
                 ) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=str(cwd), env=scrubbed_env(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
-        proc.kill()
+        _kill_group(proc)
         await proc.wait()  # reap it, or its transport outlives the event loop
         if on_timeout is not None:
             await on_timeout()
