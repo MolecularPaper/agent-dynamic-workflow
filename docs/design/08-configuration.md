@@ -21,7 +21,8 @@
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산 |
-| `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR 생성 |
+| `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
+| `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
 | `tools.sandbox.kind` | `none`(`adw init` 설정은 `docker`) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
 | `tools.sandbox.image` / `network` | `python:3.12-slim` / `none` | 컨테이너 이미지와 `docker --network` 값 |
@@ -37,7 +38,8 @@
 | `ANTHROPIC_API_KEY` | Claude(Management 필수). `claude_code`를 쓰면 필요 없다 |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, 사용자 정의(`DEEPSEEK_API_KEY` 등) | 하위 계층 프로바이더 |
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
-| `GITHUB_TOKEN` | PR 생성 |
+| `GITHUB_TOKEN` | GitHub PR 생성 |
+| `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
 | `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |
 
 ## 4. Claude Code 구독으로 실행

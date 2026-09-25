@@ -47,8 +47,16 @@
 | 병합 커밋 | `adw-runtime` |
 | 조직 레지스트리 | `adw-runtime`(임시 인덱스로 worktree 없이 커밋, `commit_file`) |
 
-## 5. PR 생성(`src/adw/gitops/pr.py`)
+## 5. PR·MR 생성(`src/adw/gitops/pr.py`)
 - 완료 시 작업용 브랜치를 `git push -u <remote> <branch>`로 올린다.
-- 그다음 GitHub REST `POST /repos/{owner}/{repo}/pulls`로 PR(head=작업용, base=사용자 브랜치)을 생성한다(출처 R10).
-- 토큰은 `GITHUB_TOKEN`이다.
-- GitHub가 아닌 원격 저장소는 현재 지원하지 않는다. push까지만 수행하고, 최종 보고서에 사유를 기록한다.
+- 호스팅 선택(`git.hosting`, 기본 `auto`)
+  - 원격 URL이 `github.com`이면 GitHub를 쓴다.
+  - 호스트 이름에 `gitlab`이 있거나 `git.gitlab_url`의 호스트와 같으면 GitLab을 쓴다.
+  - `github`/`gitlab`으로 고정할 수도 있다.
+- GitHub: REST `POST /repos/{owner}/{repo}/pulls`로 PR(head=작업용, base=사용자 브랜치)을 생성한다(출처 R10). 토큰은 `GITHUB_TOKEN`이다. 같은 head/base의 PR이 이미 있으면(422) 그 PR의 URL을 반환한다.
+- GitLab(2026-09-25 사용자 결정으로 추가): REST `POST /api/v4/projects/:id/merge_requests`로 MR(source=작업용, target=사용자 브랜치)을 생성한다(출처 R13).
+  - `:id`에는 URL 인코딩한 프로젝트 경로를 넣는다. 중첩 그룹 `group/sub/project`도 지원한다.
+  - 토큰은 `GITLAB_TOKEN`이고 `PRIVATE-TOKEN` 헤더로 보낸다.
+  - 같은 브랜치의 열린 MR이 이미 있으면(409) `state=opened`로 조회해 그 MR의 URL을 반환한다.
+  - 자체 호스팅 GitLab은 `git.gitlab_url`(예: `https://git.example.com`)을 API 기준 주소로 쓴다.
+- 둘 다 아닌 원격 저장소는 push까지만 수행한다. 최종 보고서의 `delivery_error`에 사유와 설정 방법을 기록한다.

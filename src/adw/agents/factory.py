@@ -7,7 +7,7 @@ from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
 from adw.config import AdwConfig, SetupError
-from adw.gitops.pr import GitHubPullRequests
+from adw.gitops.pr import HostedPullRequests
 from adw.gitops.service import GitService
 from adw.llm.base import AgentLoopProvider, LLMProvider
 from adw.llm.catalog import ModelCatalog
@@ -66,4 +66,4 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
     git = GitService(project_root, cfg.worktree_root(project_root))
     return Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router,
-                   pr_creator=GitHubPullRequests())
+                   pr_creator=HostedPullRequests(cfg.git))

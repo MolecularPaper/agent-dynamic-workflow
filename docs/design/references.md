@@ -14,5 +14,6 @@
 | R10 | GitHub REST API: Create a pull request — https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request | 05, `gitops/pr.py` |
 | R11 | 기획서 — `docs/Agent_Workflow.md` | 전체 |
 | R12 | Claude Agent SDK overview / Python reference — https://code.claude.com/docs/en/agent-sdk/overview , https://code.claude.com/docs/en/agent-sdk/python | 04, 08, `llm/claude_code_provider.py` |
+| R13 | GitLab Merge requests API — https://docs.gitlab.com/api/merge_requests/ (create MR, list project MRs), namespaced paths — https://docs.gitlab.com/api/rest/#namespaced-paths . 중복 MR의 409 응답은 https://github.com/renovatebot/renovate/discussions/26262 , https://forum.gitlab.com/t/409-this-merge-request-already-exists-api/21212 로 확인했다(이 환경에서 docs.gitlab.com 직접 조회 불가) | 05, `gitops/pr.py` |
 
 - 비고: 이 개발 환경에서는 메신저 공식 문서 도메인(discord.com, api.slack.com, docs.slack.dev, core.telegram.org)을 직접 조회할 수 없었다. R3~R5는 웹 검색 결과로 확인한 내용이며, R4는 비공식 자료이다. 운영 전에 원문을 다시 확인하는 것을 권장한다.

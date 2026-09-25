@@ -43,7 +43,9 @@ workflow:
 git:
   remote: origin
   push: true
-  create_pr: true                       # uses GITHUB_TOKEN
+  create_pr: true                       # GitHub PR (GITHUB_TOKEN) or GitLab MR (GITLAB_TOKEN)
+  hosting: auto                         # auto | github | gitlab
+  # gitlab_url: https://git.example.com  # self-hosted GitLab
   keep_branches: true
 
 tools:

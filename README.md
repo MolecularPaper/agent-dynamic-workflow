@@ -25,7 +25,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 ```bash
 uv sync
 cd <target-project> && uv run --project <adw-repo> adw init
-export ANTHROPIC_API_KEY=... DISCORD_BOT_TOKEN=... GITHUB_TOKEN=...
+export ANTHROPIC_API_KEY=... DISCORD_BOT_TOKEN=... GITHUB_TOKEN=...   # GitLab: GITLAB_TOKEN=...
 adw models check
 adw serve        # Discord #adw-control 에서 /adw run base:main instruction:"..."
 ```

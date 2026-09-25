@@ -72,6 +72,10 @@ class GitConfig(BaseModel):
     remote: str = "origin"
     push: bool = True
     create_pr: bool = True
+    # Where the PR (GitHub) or merge request (GitLab) is opened. auto: github.com remotes use GitHub,
+    # remotes whose host contains "gitlab" or matches gitlab_url use GitLab.
+    hosting: Literal["auto", "github", "gitlab"] = "auto"
+    gitlab_url: str | None = None  # self-hosted GitLab base URL, e.g. https://git.example.com
     keep_branches: bool = True
     worktree_root: str | None = None  # default: ~/.adw/worktrees/<project>
 
