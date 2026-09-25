@@ -24,7 +24,7 @@
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
-| `tools.sandbox.kind` | `none`(`adw init` 설정은 `docker`) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
+| `tools.sandbox.kind` | `none` (도구를 담은 이미지를 준비한 뒤 `docker`로 전환) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
 | `tools.sandbox.image` / `network` | `python:3.12-slim` / `none` | 컨테이너 이미지와 `docker --network` 값 |
 | `tools.sandbox.memory` / `cpus` / `pids_limit` | `4g` / 2 / 512 | 컨테이너 자원 제한 |
 | `tools.sandbox.extra_args` | 없음 | `docker run` 추가 인자(예: `["--tmpfs", "/tmp"]`) |

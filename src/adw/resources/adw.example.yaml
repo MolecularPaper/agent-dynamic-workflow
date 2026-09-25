@@ -52,9 +52,12 @@ tools:
   allowed_commands: ["pytest", "python -m pytest", "ruff"]
   command_timeout: 600
   sandbox:                              # where Worker commands and checks run
-    kind: docker                        # docker: one throw-away container per command; none: on the host
-    image: python:3.12-slim             # must contain the project's tools (pytest, ruff, ...)
-    network: none                       # use bridge if tests need to download packages
+    kind: none                          # none: on the host; docker: one throw-away container per command
+    # Switch to docker once `image` provides every tool in allowed_commands and checks.commands
+    # (python:3.12-slim has neither pytest nor ruff, and network: none blocks installing them):
+    # kind: docker
+    # image: my-project-ci:latest       # e.g. built FROM python:3.12-slim with `pip install pytest ruff`
+    # network: none                     # use bridge if tests need to download packages
 
 checks:
   commands: ["python -m pytest -q"]     # run on the run branch before the final report

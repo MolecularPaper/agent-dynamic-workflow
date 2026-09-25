@@ -7,7 +7,7 @@
 | 1 | Management 기본 모델을 `claude-opus-5`로 둘지, `claude-opus-5-5`(더 저렴하고 최신)나 `claude-fable-5-1`(최고 성능, 고가)로 둘지 | `claude-opus-5-5`로 변경(`00448f1`). `models.management_model`로 바꿀 수 있다. | 답변(2026-09-25): `claude-opus-5-5` |
 | 2 | 타사 모델(OpenAI, Gemini 등)의 `performance_score`를 누가 어떤 기준으로 정할지 | 기본 카탈로그에 넣지 않았다. `adw models sync` 후 운영자가 입력한다. | 미확인 |
 | 3 | PR 대상이 GitHub가 아닌 경우(GitLab 등)의 지원 필요 여부 | GitLab MR 생성 지원 추가(`git.hosting`, `git.gitlab_url`, `GITLAB_TOKEN`). 그 외 호스팅은 push까지만 수행한다. | 답변(2026-09-25): GitLab도 지원 |
-| 4 | Worker 명령 실행에 컨테이너 격리가 필요한지 | Docker 격리 추가(`tools.sandbox.kind: docker`, `054981c`). `adw init` 설정의 기본값이다. | 답변(2026-09-25): Docker 격리 추가 |
+| 4 | Worker 명령 실행에 컨테이너 격리가 필요한지 | Docker 격리 추가(`tools.sandbox.kind: docker`, `054981c`). 프로젝트 도구를 담은 이미지를 준비한 뒤 켜도록 `adw init` 설정에는 주석으로 안내한다(07 문서). | 답변(2026-09-25): Docker 격리 추가 |
 | 5 | 저장소에 lint·test CI 워크플로를 추가할지 | `.github/workflows/ci.yml` 추가(`866d820`). Python 3.11·3.12에서 ruff와 pytest를 실행한다. | 답변(2026-09-25): 이 PR에 추가 |
 
 - 2번은 2026-09-25 질의(한 번에 4개까지 질의 가능)에서 제외했다. 다음 응답 가능 시간대에 다시 질의한다.

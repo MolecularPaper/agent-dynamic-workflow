@@ -21,7 +21,8 @@
   - 타임아웃: 제한 시간을 넘기면 CLI를 종료하고 `docker rm -f`로 컨테이너도 제거한다.
   - 이미지: `tools.sandbox.image`는 프로젝트의 도구(pytest, ruff 등)를 포함해야 한다.
   - 기동 검사: `docker` CLI가 없으면 `adw serve`/`run`/`resume`이 `SetupError`로 기동을 거부한다.
-- 한계: `kind: none`(라이브러리 기본값)이면 명령이 호스트에서 실행된다. 이때 네트워크 차단과 격리는 ADW를 실행하는 환경에 맡긴다. `adw init`이 만드는 설정은 `docker`를 기본으로 쓴다.
+- 활성화 절차: `adw init`이 만드는 설정은 `kind: none`이다. 공식 `python:3.12-slim` 이미지에는 pytest와 ruff가 없고, `network: none`에서는 설치도 할 수 없다. 그래서 먼저 `allowed_commands`와 `checks.commands`의 도구를 모두 포함한 이미지를 준비한다(예: `FROM python:3.12-slim` + `pip install pytest ruff` + 프로젝트 의존성). 그다음 `kind: docker`와 `image`를 설정한다. 설정 파일에 주석으로 예시를 넣어 두었다.
+- 한계: `kind: none`이면 명령이 호스트에서 실행된다. 이때 네트워크 차단과 격리는 ADW를 실행하는 환경에 맡긴다.
 
 ## 2. 비용 통제
 - 턴마다 사용량(토큰)과 비용(카탈로그 단가 × 토큰)을 계산해 봉투의 `usage`에 기록한다.

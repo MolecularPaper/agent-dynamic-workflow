@@ -167,3 +167,13 @@ def test_models_sync_accepts_an_emptied_operator_catalog(tmp_path, monkeypatch):
         assert result.exit_code == 0, (text, result.output)
         added = yaml.safe_load(catalog.read_text())["models"]
         assert added == [{"id": "new-model", "provider": "local", "performance_score": None}]
+
+
+def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tools(tmp_path):
+    from adw.config import AdwConfig
+
+    root = _project(tmp_path)
+    cfg = AdwConfig.load(root)
+    # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
+    assert cfg.tools.sandbox.kind == "none"
+    assert "kind: docker" in (root / ".adw/config.yaml").read_text()  # documented, commented out
