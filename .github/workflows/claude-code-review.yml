@@ -4,6 +4,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
+# 같은 PR의 리뷰는 한 번에 하나만 실행한다. 진행 중인 리뷰는 끝까지 실행하고(cancel-in-progress: false),
+# 그동안 들어온 실행 중 가장 최근 것만 대기열에 남긴다. 연속 push가 같은 커밋 범위를 병렬로 중복 검토하는 것을 막는다.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   review:
     runs-on: ubuntu-latest
