@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -165,6 +166,32 @@ async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
         res = await s.client.post("/api/runs", content="instruction=x",
                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
         assert res.status_code == 415
+
+
+async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch):
+    """A foreign page can send a no-cors GET (no preflight, no Origin, an accepted Host); the browser
+    still labels it Sec-Fetch-Site: cross-site, and that alone must keep it from a history fetch."""
+    async with _Server(repo) as s:
+        loads: list[str] = []
+
+        async def load_run(run):
+            loads.append(run)
+
+        monkeypatch.setattr(s.messenger, "load_run", load_run)
+        # A run the messenger lists but whose history this process has not fetched (a restart): the
+        # first detail request for it is the one that fetches.
+        s.server._runs, s.server._runs_at = ["r20260926-101500"], time.monotonic()
+        for site in ("cross-site", "same-site", "Cross-Site"):
+            res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": site})
+            assert res.status_code == 403 and "cross-site" in res.json()["error"], site
+            res = await s.client.post("/api/runs/r20260926-101500/cancel", json={}, headers={"Sec-Fetch-Site": site})
+            assert res.status_code == 403, site
+        assert loads == []
+        for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {}):
+            assert (await s.client.get("/api/models", headers=headers)).status_code == 200, headers
+        res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": "same-origin"})
+        assert res.status_code == 200 and loads == ["r20260926-101500"]  # the page itself still loads it
+        assert (await s.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 200  # a link
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])

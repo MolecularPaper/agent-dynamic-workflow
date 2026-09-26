@@ -8,7 +8,11 @@ There is no authentication: the server binds to the loopback address by default 
 requests whose ``Host`` is neither a loopback name, the bind address nor one of
 ``dashboard.allowed_hosts`` (DNS rebinding); a wildcard bind (0.0.0.0, ::) therefore needs
 ``allowed_hosts``. Actions require a JSON body, which browsers only send cross-origin after a CORS
-preflight that this server never answers.
+preflight that this server never answers. Reads have a side effect too (the first request for a run
+this process has not loaded fetches its history), so every ``/api/`` request a browser marks as coming
+from another site (``Sec-Fetch-Site: cross-site`` or ``same-site``, which a ``no-cors`` GET carries even
+though it has no ``Origin`` header) is refused with 403; the page's own requests are ``same-origin`` and
+non-browser clients send no such header.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from adw.gitops.service import GitError
 log = logging.getLogger(__name__)
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
+SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
 GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
 
@@ -126,6 +131,9 @@ class DashboardServer:
         if hostname not in LOOPBACK and hostname != self.host and hostname not in self.allowed_hosts:
             return web.json_response({"error": f"unexpected Host {request.host!r}: add {hostname!r} to "
                                                "dashboard.allowed_hosts"}, status=421)
+        site = request.headers.get("Sec-Fetch-Site", "").lower()
+        if request.path.startswith("/api/") and site not in SAME_SITE:
+            return web.json_response({"error": f"cross-site request refused (Sec-Fetch-Site: {site})"}, status=403)
         if request.method == "POST" and request.content_type != "application/json":
             return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
                                      status=415)
