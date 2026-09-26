@@ -1,4 +1,4 @@
-"""Command line interface: ``adw init | serve | run | status | resume | cancel | org show | models``."""
+"""Command line interface: ``adw init | serve | dashboard | run | status | resume | cancel | org show | models``."""
 
 from __future__ import annotations
 
@@ -62,6 +62,20 @@ def _reports_setup_errors(command):
     return wrapper
 
 
+async def _wait_forever() -> None:
+    await asyncio.Event().wait()
+
+
+async def _start_dashboard(runtime, host: str | None, port: int | None, live: bool):
+    """Serve the admin page next to ``runtime``; returns the server so the caller can stop it."""
+    from adw.dashboard.server import DashboardServer
+
+    cfg = runtime.cfg.dashboard
+    server = DashboardServer(runtime, host=host or cfg.host, port=cfg.port if port is None else port, live=live)
+    typer.echo(f"dashboard at {await server.start()}")
+    return server
+
+
 def _run(coro) -> None:
     """Run a command's coroutine; configuration and startup problems end it with one line and exit 1."""
     try:
@@ -95,15 +109,49 @@ def init(project: Path = ProjectOpt) -> None:
 
 
 @app.command()
-def serve(project: Path = ProjectOpt) -> None:
+def serve(project: Path = ProjectOpt,
+          dashboard: bool = typer.Option(False, "--dashboard", help="Also serve the admin page (dashboard.enabled)")) -> None:
     """Connect to Discord and process runs started with /adw run."""
     root = _root(project)
 
     async def go() -> None:
         runtime, _ = _discord(root)
         await runtime.start()
+        server = await _start_dashboard(runtime, None, None, live=True) if dashboard or runtime.cfg.dashboard.enabled else None
         typer.echo("ADW is listening on Discord (Ctrl+C to stop)")
-        await asyncio.Event().wait()
+        try:
+            await _wait_forever()
+        finally:
+            if server is not None:
+                await server.stop()
+
+    _run(go())
+
+
+@app.command()
+def dashboard(host: str | None = typer.Option(None, help="Bind address (default: dashboard.host, 127.0.0.1)"),
+              port: int | None = typer.Option(None, help="Port (default: dashboard.port, 8765)"),
+              project: Path = ProjectOpt) -> None:
+    """Serve the admin page from the Discord history and git without running agents.
+
+    Works next to a running `adw serve` (which processes the runs) and needs no LLM key. Runs
+    started, answered or cancelled here are messenger posts, exactly like the slash commands."""
+    root = _root(project)
+
+    async def go() -> None:
+        from adw.agents.factory import build_runtime
+
+        cfg = AdwConfig.load(root)
+        messenger = _messenger(root)
+        runtime = build_runtime(root, messenger, cfg, require_providers=False)
+        await messenger.start(lambda _m: asyncio.sleep(0))  # observe only: the agents run in `adw serve`
+        server = await _start_dashboard(runtime, host, port, live=False)
+        typer.echo("Ctrl+C to stop")
+        try:
+            await _wait_forever()
+        finally:
+            await server.stop()
+            await messenger.close()
 
     _run(go())
 
@@ -112,6 +160,7 @@ def serve(project: Path = ProjectOpt) -> None:
 def run(instruction: str, base: str = typer.Option("main", help="Branch the PR will target"),
         local: bool = typer.Option(False, help="Use an in-process console messenger (development only)"),
         timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
+        dashboard: bool = typer.Option(False, "--dashboard", help="Serve the admin page while the run executes"),
         project: Path = ProjectOpt) -> None:
     """Start a run from the command line; the directive is still posted to the messenger."""
     root = _root(project)
@@ -131,11 +180,16 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
         else:
             runtime, _ = _discord(root)
         await runtime.start()
+        server = await _start_dashboard(runtime, None, None, live=True) if dashboard else None
         run_id = await runtime.start_run(base, instruction, "cli")
         typer.echo(f"run {run_id} started")
-        await runtime.wait_finished(run_id, timeout or None)
-        typer.echo(await runtime.status(run_id))
-        await runtime.messenger.close()
+        try:
+            await runtime.wait_finished(run_id, timeout or None)
+            typer.echo(await runtime.status(run_id))
+        finally:
+            if server is not None:
+                await server.stop()
+            await runtime.messenger.close()
 
     _run(go())
 

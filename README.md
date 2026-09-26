@@ -15,6 +15,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - 브랜치 구조: 작업용 → Department → Team → Worker
   - 통합 브랜치는 `git merge-tree` 기반으로 worktree 없이 병합한다.
   - 충돌은 Worker가 해결한다.
+- **관리자 대시보드**: `adw dashboard`로 로컬 웹 페이지(기본 `http://127.0.0.1:8765/`)에서 run 현황·작업 항목·비용·조직·모델을 보고, run 시작·질문 답변·취소를 할 수 있다. 조치는 slash command와 같은 메신저 메시지로 게시된다.
 - **안전장치**
   - 파일 쓰기는 Worker만 할 수 있고, 자기 worktree 샌드박스로 제한된다.
   - 명령은 허용목록 방식으로만 실행된다.
@@ -28,13 +29,14 @@ cd <target-project> && uv run --project <adw-repo> adw init
 export ANTHROPIC_API_KEY=... DISCORD_BOT_TOKEN=... GITHUB_TOKEN=...   # GitLab: GITLAB_TOKEN=...
 adw models check
 adw serve        # Discord #adw-control 에서 /adw run base:main instruction:"..."
+adw dashboard    # 다른 터미널에서: 관리자 대시보드 http://127.0.0.1:8765/
 ```
 
 Claude를 API 키 대신 Claude Code 로그인(Pro/Max 구독)으로 실행하려면 `uv sync --extra claude-code`로 설치하고, 대상 프로젝트의 `.adw/config.yaml`에 `models.providers.anthropic.kind: claude_code`를 설정한다. 이 경우 `ANTHROPIC_API_KEY`는 필요 없다. 자세한 내용은 [설정 문서 4절](docs/design/08-configuration.md)을 본다.
 
 ## 문서
 - [설계 개요](docs/design/00-overview.md): 조직, 메신저 프로토콜, 워크플로우, 런타임, Git, 재개, 보안·비용, 설정, 운영
-- [출처](docs/design/references.md), [확인 필요 항목](docs/design/open-questions.md)
+- [기능 완성도 점검표](docs/design/10-completeness.md), [출처](docs/design/references.md), [확인 필요 항목](docs/design/open-questions.md)
 
 ## 개발
 ```bash

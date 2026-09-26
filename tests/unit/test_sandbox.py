@@ -17,8 +17,8 @@ def fake_docker(tmp_path: Path, sleep: float = 0, rm_sleep: float = 0) -> Path:
     script = tmp_path / "docker"
     script.write_text(
         "#!/bin/sh\n"
+        f'env > "{tmp_path}/env"\n'  # before the call is logged, so the log line implies the env is written
         f'echo "$@" >> "{tmp_path}/calls"\n'
-        f'env > "{tmp_path}/env"\n'
         f'if [ "$1" = run ] && [ "{sleep}" != 0 ]; then sleep {sleep}; fi\n'
         f'if [ "$1" = rm ] && [ "{rm_sleep}" != 0 ]; then sleep {rm_sleep}; fi\n'
         'echo "ran in container"\n'
@@ -210,7 +210,8 @@ async def test_a_cancelled_command_is_killed_with_everything_it_started(tmp_path
     assert not _running(pid)
 
 
-async def test_a_cancelled_docker_command_removes_its_container(tmp_path):
+async def test_a_cancelled_docker_command_removes_its_container(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
     cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=30)))
     task = asyncio.create_task(command_runner(cfg)(["pytest"], tmp_path, 120))
     calls = tmp_path / "calls"
@@ -227,6 +228,7 @@ async def test_a_cancelled_docker_command_removes_its_container(tmp_path):
         await asyncio.sleep(0.02)
     run, rm = calls.read_text().splitlines()
     assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
+    assert "ANTHROPIC_API_KEY" not in (tmp_path / "env").read_text()  # the detached docker CLI gets no secrets either
 
 
 async def test_a_failed_cleanup_does_not_replace_the_cancellation(tmp_path, monkeypatch):

@@ -177,3 +177,32 @@ def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tool
     # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
     assert cfg.tools.sandbox.kind == "none"
     assert "kind: docker" in (root / ".adw/config.yaml").read_text()  # documented, commented out
+
+
+def test_dashboard_command_serves_without_llm_keys(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    messenger = InMemoryMessenger()
+    monkeypatch.setattr("adw.cli._messenger", lambda _root: messenger)
+    urls: list[str] = []
+
+    async def stop_immediately() -> None:
+        import httpx
+
+        async with httpx.AsyncClient() as client:  # the page is up while the command waits
+            res = await client.get(urls[0] + "api/overview")
+            assert res.status_code == 200 and res.json()["health"] == {"live": False}
+
+    original = __import__("adw.cli", fromlist=["_start_dashboard"])._start_dashboard
+
+    async def record(runtime, host, port, live):
+        server = await original(runtime, host, port, live)
+        urls.append(server.url)
+        return server
+
+    monkeypatch.setattr("adw.cli._start_dashboard", record)
+    monkeypatch.setattr("adw.cli._wait_forever", stop_immediately)
+    result = runner.invoke(app, ["dashboard", "--port", "0", "--project", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "dashboard at http://127.0.0.1:" in result.output
+

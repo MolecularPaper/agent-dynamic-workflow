@@ -278,3 +278,34 @@ async def test_messages_of_a_run_started_before_this_process_load_its_history_on
     assert "re-dispatched" in await rt.resume_command("r1")
     await rt.idle()
     await rt.stop()
+
+
+async def test_the_dashboard_reports_a_finished_run(repo):
+    import httpx
+
+    from adw.dashboard.server import DashboardServer
+
+    rt, messenger, _, _ = build_runtime(repo, Scenario())
+    server = DashboardServer(rt, port=0, live=True)
+    async with httpx.AsyncClient(base_url=await server.start()) as client:
+        run = await run_to_completion(rt, messenger)
+        overview = (await client.get("/api/overview")).json()
+        assert overview["health"]["live"] is True and overview["health"]["errors"] == []
+        (row,) = overview["runs"]
+        assert row["run"] == run and row["state"] == "finished" and row["cost_usd"] > 0
+        assert row["pr_url"] == "https://github.com/example/demo/pull/1"
+        assert row["work_items"]["approved"] == row["work_items"]["total"] > 0
+
+        detail = (await client.get(f"/api/runs/{run}")).json()
+        assert len(detail["messages"]) == min(200, len(await messenger.history(run)))
+        assert all(w["approved"] for w in detail["work_item_rows"])
+        assert {u["agent"] for u in detail["usage_by_agent"]} >= {"director", "hr"}
+        assert detail["final_report"]["pr_url"] == row["pr_url"]
+        assert detail["org_summary"] and "security" in detail["org_summary"]  # the run's own registry
+        assert detail["branches"] and not any(b["worktree"] for b in detail["branches"])  # released at the end
+
+        res = await client.post(f"/api/runs/{run}/resume", json={})
+        assert res.status_code == 200 and "re-dispatched 0" in res.json()["result"]
+    await server.stop()
+    await rt.stop()
+

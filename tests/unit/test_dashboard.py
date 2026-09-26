@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+
+from adw.dashboard import data
+from adw.dashboard.server import DashboardServer
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from adw.domain.work import RunView
+from tests.conftest import build_runtime
+
+
+def _view(*envs: Envelope) -> RunView:
+    return RunView(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate(envs))
+
+
+def _directive(run: str = "r1") -> Envelope:
+    return Envelope(run=run, type=MsgType.DIRECTIVE, sender="user", to="director", summary="build it",
+                    payload={"instruction": "build it", "base_branch": "main", "requested_by": "cli"})
+
+
+def test_run_state_follows_the_transcript():
+    d = _directive()
+    assert data.run_state(_view(d)) == "in_progress"
+    q = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", reply_to=d.id, summary="which db?",
+                 payload={"kind": "clarification", "questions": ["which db?"]})
+    assert data.run_state(_view(d, q)) == "waiting_answer"
+    a = Envelope(run="r1", type=MsgType.ANSWER, sender="user", to="director", reply_to=q.id, summary="sqlite")
+    assert data.run_state(_view(d, q, a)) == "in_progress"
+    assert data.run_state(_view(d, q, a), paused_for_limit=True) == "paused_usage_limit"
+    budget = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="more budget?",
+                      payload={"kind": "budget"})
+    assert data.run_state(_view(d, q, a, budget)) == "paused_budget"
+    done = Envelope(run="r1", type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done",
+                    payload={"pr_url": "https://example/pr/1"})
+    assert data.run_state(_view(d, done)) == "finished"
+    cancel = Envelope(run="r1", type=MsgType.CANCEL, sender="user", to="director")
+    assert data.run_state(_view(d, done, cancel)) == "cancelled"
+
+
+def test_run_summary_and_usage_per_agent():
+    d = _directive()
+    order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     branch="adw/r1/_base", summary="do W1", usage=Usage(model="opus", input_tokens=10,
+                                                                          output_tokens=5, usd=0.5))
+    task = Envelope(run="r1", type=MsgType.TASK, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                    work_item="W1/develop/core/K1", summary="write it")
+    review = Envelope(run="r1", type=MsgType.REVIEW, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                      work_item="W1/develop/core/K1", summary="ok", payload={"verdict": "APPROVE"},
+                      usage=Usage(model="team", input_tokens=1, output_tokens=1, usd=0.25))
+    view = _view(d, order, task, review)
+    summary = data.run_summary("r1", view)
+    assert summary["state"] == "in_progress" and summary["cost_usd"] == 0.75
+    assert summary["work_items"] == {"total": 2, "approved": 1}
+    items = data.work_items(view)
+    assert [i["id"] for i in items] == ["W1", "W1/develop/core/K1"]
+    assert items[1]["approved"] and items[1]["verdict"] == "APPROVE" and items[1]["depth"] == 4
+    assert items[0]["owner"] == "div:engineering" and items[0]["branch"] == "adw/r1/_base"
+    usage = data.usage_by_agent(view)
+    assert [(u["agent"], u["turns"], u["usd"]) for u in usage] == [("director", 1, 0.5), ("ldr:develop/core", 1, 0.25)]
+    assert usage[0]["models"] == ["opus"]
+    assert data.run_summary("r2", _view())["loaded"] is False
+
+
+def test_envelope_rows_never_carry_secrets_or_full_payloads():
+    env = Envelope(run="r1", type=MsgType.STATUS, sender="runtime", to="user", summary="x" * 900,
+                   payload={"api_key": "sk-secret"})
+    row = data.envelope_row(env)
+    assert len(row["summary"]) == data.SUMMARY_CHARS and "payload" not in row and "sk-secret" not in str(row)
+
+
+class _Server:
+    """A dashboard over a runtime whose handlers are not started (like `adw dashboard`)."""
+
+    def __init__(self, repo, live: bool = False):
+        self.rt, self.messenger, _, _ = build_runtime(repo, lambda *_: (_ for _ in ()).throw(AssertionError))
+        self.server = DashboardServer(self.rt, port=0, live=live)
+
+    async def __aenter__(self):
+        await self.messenger.start(lambda _m: asyncio.sleep(0))
+        self.client = httpx.AsyncClient(base_url=await self.server.start())
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.client.aclose()
+        await self.server.stop()
+        await self.messenger.close()
+
+
+async def test_overview_lists_runs_and_exposes_no_secret(repo, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-appear")
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        res = await s.client.get("/api/overview")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["health"] == {"live": False}
+        assert [r["run"] for r in body["runs"]] == ["r1"] and body["runs"][0]["state"] == "in_progress"
+        assert body["totals"]["in_progress"] == 1
+        assert "sk-must-not-appear" not in res.text
+        page = await s.client.get("/")
+        assert page.status_code == 200 and "ADW 관리자 대시보드" in page.text
+
+
+async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(repo):
+    async with _Server(repo) as s:
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "add a calculator"})
+        assert res.status_code == 200, res.text
+        run = res.json()["run"]
+        history = await s.messenger.history(run)
+        assert [m.envelope.type for m in history] == [MsgType.DIRECTIVE]
+        assert history[0].envelope.payload["requested_by"] == "dashboard"
+
+        res = await s.client.post("/api/runs", json={"base_branch": "nope", "instruction": "x"})
+        assert res.status_code == 400 and "nope" in res.json()["error"]
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": " "})
+        assert res.status_code == 400
+
+        question = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="budget?",
+                            payload={"kind": "budget"})
+        await s.messenger.post(question)
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
+        assert res.status_code == 200 and "answer recorded" in res.json()["result"]
+        answer = (await s.messenger.history(run))[-1].envelope
+        assert answer.type == MsgType.ANSWER and answer.reply_to == question.id
+        assert answer.payload["approve_budget_usd"] == 5.0
+
+        res = await s.client.get(f"/api/runs/{run}")
+        detail = res.json()
+        assert detail["state"] == "in_progress" and detail["questions"][0]["answered"] is True
+        assert detail["messages"][-1]["type"] == "ANSWER" and detail["status_markdown"].startswith("# ADW run")
+        assert detail["branches"] == []  # no context was built: the dashboard never creates branches
+
+        res = await s.client.post(f"/api/runs/{run}/resume", json={})
+        assert res.status_code == 409
+        res = await s.client.post(f"/api/runs/{run}/cancel", json={})
+        assert res.status_code == 200
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.CANCEL
+        assert (await s.client.get("/api/overview")).json()["runs"][0]["state"] == "cancelled"
+
+
+async def test_org_and_models_endpoints(repo):
+    async with _Server(repo) as s:
+        org = (await s.client.get("/api/org")).json()
+        assert org["from_registry"] is False  # the demo repo has no registry: the default organization
+        assert [d["id"] for d in org["divisions"]] == ["hr", "engineering", "governance"]
+        depts = [p["id"] for d in org["divisions"] for p in d["departments"]]
+        assert depts == ["hr", "develop", "qa", "document", "rule"]
+        models = (await s.client.get("/api/models")).json()
+        assert models["management_model"] == "claude-opus-5-5"
+        assert all(m["available"] for m in models["models"])  # the fake provider is always available
+
+
+async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
+    async with _Server(repo) as s:
+        res = await s.client.get("/api/overview", headers={"Host": "evil.example:1"})
+        assert res.status_code == 421
+        res = await s.client.post("/api/runs", content="instruction=x",
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert res.status_code == 415
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+async def test_the_server_reports_its_url(repo, host):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    server = DashboardServer(rt, host=host, port=0)
+    url = await server.start()
+    try:
+        assert url.startswith("http://") and url.endswith(f":{server.port}/") and server.port > 0
+        if host == "127.0.0.1":
+            assert url == f"http://127.0.0.1:{server.port}/"
+    finally:
+        await server.stop()
