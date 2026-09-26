@@ -130,6 +130,28 @@ async def test_a_cancellation_at_any_point_of_the_timeout_cleanup_removes_the_co
     assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
 
 
+async def test_a_cancellation_while_spawning_the_docker_run_cli_removes_the_container(tmp_path, monkeypatch):
+    """asyncio kills the CLI when a spawn is cancelled, but the CLI may already have asked the daemon for the container."""
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path)))
+    spawn = asyncio.create_subprocess_exec
+
+    async def cancelled_spawn(*argv, **kwargs):
+        if argv[1] == "run":
+            raise asyncio.CancelledError
+        return await spawn(*argv, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", cancelled_spawn)
+    with pytest.raises(asyncio.CancelledError):
+        await command_runner(cfg)(["pytest"], tmp_path, 30)
+    calls = tmp_path / "calls"
+    for _ in range(100):
+        if calls.exists():
+            break
+        await asyncio.sleep(0.02)
+    (rm,) = calls.read_text().splitlines()
+    assert rm.startswith("rm -f adw-")
+
+
 def test_no_sandbox_runs_on_the_host():
     assert command_runner(SandboxConfig()) is run_argv
 

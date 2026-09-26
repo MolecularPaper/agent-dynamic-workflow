@@ -53,11 +53,15 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
 
 async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
                 on_abort: Callable[[], None] | None = None) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=str(cwd) if cwd is not None else None, env=scrubbed_env(),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=str(cwd) if cwd is not None else None, env=scrubbed_env(),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
+        )
+    except BaseException:  # cancelled during the spawn: asyncio kills the CLI, but the container it asked for may exist
+        _abort(on_abort)
+        raise
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
