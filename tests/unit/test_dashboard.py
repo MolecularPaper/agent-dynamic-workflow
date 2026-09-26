@@ -287,3 +287,30 @@ async def test_the_bind_host_is_compared_case_insensitively(repo):
     finally:
         await server.stop()
 
+
+async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
+    from adw.config import SetupError
+    from adw.dashboard.server import host_of
+
+    assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
+    assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
+    assert host_of("[fd00::1]:9") == "fd00::1"
+    assert host_of("http://") is None and host_of(":8765") is None
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    with pytest.raises(SetupError, match="without a host name"):
+        await DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["http://"]).start()
+
+    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5:8765", "[fd00::1]:9"])
+    assert server.allowed_hosts == ["192.168.1.5", "fd00::1"]
+    await server.start()
+    try:
+        assert server.url == f"http://192.168.1.5:{server.port}/"  # no IPv6 brackets around host:port
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
+            for host in (f"192.168.1.5:{server.port}", "192.168.1.5", f"[fd00::1]:{server.port}"):
+                assert (await client.get("/api/models", headers={"Host": host})).status_code == 200, host
+            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
+            assert res.status_code == 421 and "add '192.168.1.9' to" in res.json()["error"]
+    finally:
+        await server.stop()
+

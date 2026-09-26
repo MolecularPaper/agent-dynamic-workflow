@@ -23,6 +23,7 @@ from importlib import resources
 from typing import Any
 
 from aiohttp import web
+from yarl import URL
 
 from adw.config import SetupError
 from adw.dashboard import data
@@ -36,6 +37,18 @@ WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
 
 
+def host_of(entry: str) -> str | None:
+    """The host name of an ``allowed_hosts`` entry, as ``request.url.host`` reports it: lowercase, without
+    scheme, port, path or IPv6 brackets. ``192.168.1.5:8765``, ``http://adw.example/`` and ``[::1]:8765``
+    are accepted; anything without a host is ``None``."""
+    text = entry.strip()
+    try:
+        url = URL(text if "://" in text else f"//{text}")
+    except ValueError:
+        return None
+    return url.host.lower() if url.host else None
+
+
 class DashboardServer:
     def __init__(self, runtime, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
                  allowed_hosts: list[str] | None = None):
@@ -43,7 +56,8 @@ class DashboardServer:
         only observes the messenger and git, and ``resume`` is not available."""
         self.rt = runtime
         self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
-        self.allowed_hosts = [h.strip().lower() for h in allowed_hosts or [] if h.strip()]
+        self.allowed_hosts = [h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h]
+        self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
         self.url: str | None = None
         # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
         # polls every few seconds, so the list is cached and refreshed at most once per runs_min_refresh.
@@ -69,6 +83,8 @@ class DashboardServer:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
+        if self._bad_hosts:
+            raise SetupError(f"dashboard.allowed_hosts entries without a host name: {self._bad_hosts}")
         if self.host in WILDCARD and not self.allowed_hosts:
             raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
                              "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
@@ -81,8 +97,8 @@ class DashboardServer:
         await site.start()
         host, port = self._runner.addresses[0][:2]
         self.port = port
-        shown = self.allowed_hosts[0] if self.host in WILDCARD else host
-        self.url = f"http://{'[' + shown + ']' if ':' in shown and not shown.startswith('[') else shown}:{port}/"
+        shown = self.allowed_hosts[0] if self.host in WILDCARD else host  # both without brackets or port
+        self.url = f"http://{'[' + shown + ']' if ':' in shown else shown}:{port}/"
         return self.url
 
     async def stop(self) -> None:
@@ -95,8 +111,8 @@ class DashboardServer:
     async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
         hostname = (request.url.host or "").lower()
         if hostname not in LOOPBACK and hostname != self.host and hostname not in self.allowed_hosts:
-            return web.json_response({"error": f"unexpected Host {request.host!r}: add it to dashboard.allowed_hosts"},
-                                     status=421)
+            return web.json_response({"error": f"unexpected Host {request.host!r}: add {hostname!r} to "
+                                               "dashboard.allowed_hosts"}, status=421)
         if request.method == "POST" and request.content_type != "application/json":
             return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
                                      status=415)
