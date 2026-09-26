@@ -47,7 +47,7 @@ def _messenger(root: Path):
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
     from adw.messaging.discord_transport import DiscordMessenger
 
-    return DiscordMessenger(AdwConfig.load(root).messenger.discord)
+    return DiscordMessenger(AdwConfig.load(root).messenger.discord, register_commands=False)
 
 
 def _reports_setup_errors(command):
@@ -145,7 +145,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
         cfg = AdwConfig.load(root)
         messenger = _messenger(root)
         runtime = build_runtime(root, messenger, cfg, require_providers=False)
-        await messenger.start(lambda _m: asyncio.sleep(0))  # observe only: the agents run in `adw serve`
+        await messenger.start(lambda _m: asyncio.sleep(0))  # observe only (no /adw commands): agents run in `adw serve`
         server = await _start_dashboard(runtime, host, port, live=False)
         typer.echo("Ctrl+C to stop")
         try:

@@ -206,3 +206,13 @@ def test_dashboard_command_serves_without_llm_keys(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "dashboard at http://127.0.0.1:" in result.output
 
+
+def test_message_only_commands_use_an_observe_only_messenger(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    cfg = root / ".adw" / "config.yaml"
+    cfg.write_text(cfg.read_text().replace("guild_id: 123456789012345678", "guild_id: 42"))
+    from adw.cli import _messenger
+
+    messenger = _messenger(root)
+    assert messenger.register_commands is False and messenger.tree.get_commands() == []
+

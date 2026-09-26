@@ -83,11 +83,15 @@ def run_of_thread(thread_name: str) -> str:
 
 
 class DiscordMessenger(Messenger):
-    def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None):
+    def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None, *, register_commands: bool = True):
+        """``register_commands=False`` for a process that only observes and posts (``adw status``,
+        ``adw dashboard``): it registers no ``/adw`` commands, so the interactions Discord also delivers
+        to this gateway session are ignored here and answered by ``adw serve`` alone."""
         if cfg.guild_id is None:
             raise SetupError("messenger.discord.guild_id must be configured in .adw/config.yaml")
         self.cfg = cfg
         self.commands = commands
+        self.register_commands = register_commands
         intents = discord.Intents.default()
         intents.message_content = True
         intents.guild_messages = True
@@ -109,7 +113,8 @@ class DiscordMessenger(Messenger):
         self._limiter = RateLimiter()
         self._thread_lock = asyncio.Lock()
         self._register_events()
-        self._register_commands()
+        if register_commands:
+            self._register_commands()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, on_message: MessageHandler) -> None:
@@ -143,9 +148,10 @@ class DiscordMessenger(Messenger):
                 guild_id = self.cfg.guild_id
                 assert guild_id is not None  # checked in __init__
                 self._guild = self.client.get_guild(guild_id) or await self.client.fetch_guild(guild_id)
-                guild_obj = discord.Object(id=guild_id)
-                self.tree.copy_global_to(guild=guild_obj)
-                await self.tree.sync(guild=guild_obj)
+                if self.register_commands:
+                    guild_obj = discord.Object(id=guild_id)
+                    self.tree.copy_global_to(guild=guild_obj)
+                    await self.tree.sync(guild=guild_obj)
                 await self._load_trusted_webhooks()
             except Exception as exc:  # noqa: BLE001 - surfaced by start() instead of a silent timeout
                 self._startup_error = exc

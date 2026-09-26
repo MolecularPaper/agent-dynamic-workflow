@@ -128,6 +128,9 @@
   }
 
   function render() {
+    const active = document.activeElement;
+    const focus = active && active.id && active !== document.body
+      ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
     const o = S.overview;
     $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : "";
     $("#hdr-live").innerHTML = o ? (o.health.live ? '<span class="chip ok">에이전트 실행 중(adw serve)</span>'
@@ -142,6 +145,10 @@
     $("#main").innerHTML = html;
     for (const [id, value] of Object.entries(S.drafts)) { const el = document.getElementById(id); if (el) el.value = value; }
     bind();
+    if (focus) {  // re-rendering replaced the element: give the caret back to its successor
+      const el = document.getElementById(focus.id);
+      if (el) { el.focus(); if (focus.start != null && el.setSelectionRange) try { el.setSelectionRange(focus.start, focus.end); } catch (e) {} }
+    }
   }
 
   function runsTable(runs) {

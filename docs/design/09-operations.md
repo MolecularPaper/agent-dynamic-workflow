@@ -71,7 +71,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 | 실행 방법 | 데이터 원천 | 용도 |
 |---|---|---|
-| `adw dashboard [--host] [--port]` | Discord 이력(관찰 전용 연결) + git | `adw serve`가 다른 프로세스나 다른 기기에서 실행 중일 때. LLM 키가 필요 없다. 에이전트는 실행하지 않으므로 "미처리 메시지 재전달"은 불가하다(`/adw resume` 사용) |
+| `adw dashboard [--host] [--port]` | Discord 이력(관찰 전용 연결) + git | `adw serve`가 다른 프로세스나 다른 기기에서 실행 중일 때. LLM 키가 필요 없다. 에이전트는 실행하지 않으므로 "미처리 메시지 재전달"은 불가하다(`/adw resume` 사용). 관찰 전용 연결은 `/adw` slash command를 등록하지 않으므로(같은 봇 토큰의 두 게이트웨이 세션이 같은 인터랙션을 받는다) 명령은 `adw serve`만 응답한다 |
 | `adw serve --dashboard` 또는 `dashboard.enabled: true` | 위와 같음 + 이 프로세스의 메일박스·처리 중 메시지·오류·사용량 한도 정지 상태 | 상시 운영 |
 | `adw run "<지시>" --dashboard [--local]` | run이 끝날 때까지 | 개발·시연 |
 
