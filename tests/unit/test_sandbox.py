@@ -133,3 +133,25 @@ async def test_a_cancelled_docker_command_removes_its_container(tmp_path):
         await asyncio.sleep(0.02)
     run, rm = calls.read_text().splitlines()
     assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
+
+
+async def test_a_failed_cleanup_does_not_replace_the_cancellation(tmp_path, monkeypatch):
+    import subprocess
+
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=30)))
+    task = asyncio.create_task(command_runner(cfg)(["pytest"], worktree, 120))
+    for _ in range(100):
+        if (tmp_path / "calls").exists():
+            break
+        await asyncio.sleep(0.02)
+    worktree.rmdir()  # /adw cancel: cleanup_run removed the worktree while the command still ran
+
+    def broken(*args, **kwargs):  # e.g. fork failing under resource exhaustion
+        raise OSError("cannot start docker rm")
+
+    monkeypatch.setattr(subprocess, "Popen", broken)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):  # not OSError: the mailbox must still see a cancellation
+        await task

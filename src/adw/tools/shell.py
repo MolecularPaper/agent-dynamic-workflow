@@ -7,6 +7,7 @@ container that sees only the worktree.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shlex
 import signal
@@ -18,6 +19,7 @@ from pathlib import Path
 from adw.config import SandboxConfig
 from adw.tools.base import Tool, ToolDenied, schema
 
+log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
 _SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 CONTAINER_WORKDIR = "/work"
@@ -65,9 +67,12 @@ async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[
             await on_timeout()
         return 124, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
-        _kill_group(proc)
-        if on_abort is not None:
-            on_abort()
+        try:
+            _kill_group(proc)
+            if on_abort is not None:
+                on_abort()
+        except OSError:  # a failed cleanup must not replace the cancellation (the mailbox would keep running)
+            log.warning("cleanup of a cancelled command failed", exc_info=True)
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
@@ -105,7 +110,7 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
             await _exec([cfg.docker_path, "rm", "-f", name], cwd, 30)
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
-            subprocess.Popen([cfg.docker_path, "rm", "-f", name], cwd=cwd, stdin=subprocess.DEVNULL,
+            subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
         return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove, on_abort=remove_now)
