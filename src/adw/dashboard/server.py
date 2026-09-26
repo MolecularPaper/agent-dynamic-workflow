@@ -42,11 +42,17 @@ def host_of(entry: str) -> str | None:
     scheme, port, path or IPv6 brackets. ``192.168.1.5:8765``, ``http://adw.example/`` and ``[::1]:8765``
     are accepted; anything without a host is ``None``."""
     text = entry.strip()
-    try:
-        url = URL(text if "://" in text else f"//{text}")
-    except ValueError:
-        return None
-    return url.host.lower() if url.host else None
+    candidates = [text if "://" in text else f"//{text}"]
+    if "://" not in text and text.count(":") > 1 and not text.startswith("["):
+        candidates.append(f"//[{text}]")  # a bare IPv6 address, as `ip addr` prints it and dashboard.host takes it
+    for candidate in candidates:
+        try:
+            url = URL(candidate)
+        except ValueError:
+            continue
+        if url.host:
+            return url.host.lower()
+    return None
 
 
 class DashboardServer:

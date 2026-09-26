@@ -297,6 +297,7 @@ async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
     assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
     assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
     assert host_of("[fd00::1]:9") == "fd00::1"
+    assert host_of("fd00::1") == "fd00::1" and host_of("2001:DB8::5") == "2001:db8::5"  # bare IPv6, as ip addr prints it
     assert host_of("http://") is None and host_of(":8765") is None
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
