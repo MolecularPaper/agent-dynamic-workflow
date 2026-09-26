@@ -79,3 +79,21 @@ async def test_the_hosting_is_picked_from_the_remote_or_the_config():
     assert await hosted(hosting="gitlab").create("https://code.example/t/a.git", "h", "b", "t", "x") == "gitlab"
     with pytest.raises(RuntimeError, match="neither GitHub nor GitLab"):
         await hosted().create("https://code.example/t/a.git", "h", "b", "t", "x")
+
+
+async def test_hosting_gitlab_accepts_a_self_hosted_host_without_gitlab_in_its_name():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"web_url": "https://git.corp.example/team/app/-/merge_requests/1"})
+
+    remote = "git@git.corp.example:team/app.git"
+    assert parse_gitlab_remote(remote) is None
+    assert parse_gitlab_remote(remote, assume_gitlab=True) == ("https://git.corp.example", "team/app")
+    forced = GitLabMergeRequests("tok", transport=httpx.MockTransport(handler), assume_gitlab=True)
+    assert await forced.create(remote, "h", "main", "t", "b") == "https://git.corp.example/team/app/-/merge_requests/1"
+    assert str(seen[0].url) == "https://git.corp.example/api/v4/projects/team%2Fapp/merge_requests"
+    # git.hosting: gitlab is what turns this on for the creator the runtime uses
+    assert HostedPullRequests(GitConfig(hosting="gitlab")).gitlab.assume_gitlab is True
+    assert HostedPullRequests(GitConfig()).gitlab.assume_gitlab is False

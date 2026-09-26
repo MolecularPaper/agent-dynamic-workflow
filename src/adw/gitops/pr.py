@@ -46,8 +46,10 @@ def remote_host_and_path(url: str) -> tuple[str, str, str] | None:
     return (scheme, host, path) if path else None
 
 
-def parse_gitlab_remote(url: str, gitlab_url: str | None = None) -> tuple[str, str] | None:
-    """(API base URL, project path) of a GitLab remote; nested groups are kept (``group/sub/project``)."""
+def parse_gitlab_remote(url: str, gitlab_url: str | None = None, assume_gitlab: bool = False
+                        ) -> tuple[str, str] | None:
+    """(API base URL, project path) of a GitLab remote; nested groups are kept (``group/sub/project``).
+    ``assume_gitlab`` (``git.hosting: gitlab``) accepts any host: the operator declared it is GitLab."""
     parsed = remote_host_and_path(url)
     if parsed is None:
         return None
@@ -56,7 +58,7 @@ def parse_gitlab_remote(url: str, gitlab_url: str | None = None) -> tuple[str, s
         base = gitlab_url.rstrip("/")
         if urlsplit(base).hostname == host.split(":")[0]:
             return base, path
-    if "gitlab" not in host.split(":")[0]:
+    if not assume_gitlab and "gitlab" not in host.split(":")[0]:
         return None
     return f"{scheme}://{host}", path
 
@@ -97,16 +99,17 @@ class GitHubPullRequests:
 
 class GitLabMergeRequests:
     def __init__(self, token: str | None = None, gitlab_url: str | None = None,
-                 transport: httpx.AsyncBaseTransport | None = None):
+                 transport: httpx.AsyncBaseTransport | None = None, assume_gitlab: bool = False):
         self.token = token or os.environ.get("GITLAB_TOKEN")
         self.gitlab_url = gitlab_url
         self.transport = transport
+        self.assume_gitlab = assume_gitlab
 
     async def create(self, remote_url: str, head: str, base: str, title: str, body: str) -> str:
         """Open the merge request, or return the open one for the same source and target branch."""
         if not self.token:
             raise RuntimeError("GITLAB_TOKEN is not set; cannot create the merge request")
-        parsed = parse_gitlab_remote(remote_url, self.gitlab_url)
+        parsed = parse_gitlab_remote(remote_url, self.gitlab_url, self.assume_gitlab)
         if parsed is None:
             raise RuntimeError(f"remote {remote_url!r} is not a GitLab repository; set git.gitlab_url "
                                "for a self-hosted GitLab")
@@ -133,7 +136,8 @@ class HostedPullRequests:
                  gitlab: PullRequestCreator | None = None):
         self.cfg = cfg
         self.github = github or GitHubPullRequests()
-        self.gitlab = gitlab or GitLabMergeRequests(gitlab_url=cfg.gitlab_url)
+        self.gitlab = gitlab or GitLabMergeRequests(gitlab_url=cfg.gitlab_url,
+                                                    assume_gitlab=cfg.hosting == "gitlab")
 
     def pick(self, remote_url: str) -> PullRequestCreator:
         if self.cfg.hosting == "github":
