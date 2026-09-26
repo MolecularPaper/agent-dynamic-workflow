@@ -102,13 +102,14 @@
     return json;
   }
 
+  // Unsent input survives re-renders. The answer form's drafts are kept per run: an answer written for
+  // one run is never restored into another run's form, and it is still there after a detour elsewhere.
+  const DRAFTABLE = "textarea, input[type=text], input[type=number], input:not([type])";
+  const draftKey = (el) => (el.form && el.form.dataset.run ? el.form.dataset.run + "|" : "") + el.id;
   function parseRoute() {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
     const run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
-    // An unsent answer belongs to the run it was written for: never carry it into another run's form,
-    // but keep it while the operator looks at another page and comes back to the same run.
-    if (run && run !== S.draftRun) { delete S.drafts["answer-text"]; delete S.drafts["answer-budget"]; S.draftRun = run; }
     S.run = run;
   }
 
@@ -149,7 +150,7 @@
     const view = { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels, config: renderConfig }[S.route];
     html += view();
     $("#main").innerHTML = html;
-    for (const [id, value] of Object.entries(S.drafts)) { const el = document.getElementById(id); if (el) el.value = value; }
+    document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined) el.value = v; });
     bind();
     if (focus) {  // re-rendering replaced the element: give the caret back to its successor
       const el = document.getElementById(focus.id);
@@ -289,7 +290,7 @@
 
   function bind() {
     document.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => { location.hash = "#/runs/" + encodeURIComponent(tr.dataset.run); }));
-    document.querySelectorAll("textarea, input[type=text], input[type=number], input:not([type])").forEach((el) => el.addEventListener("input", () => { S.drafts[el.id] = el.value; }));
+    document.querySelectorAll(DRAFTABLE).forEach((el) => el.addEventListener("input", () => { S.drafts[draftKey(el)] = el.value; }));
     const start = $("#start-form");
     if (start) start.addEventListener("submit", (ev) => { ev.preventDefault();
       act("run 시작", async () => { const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
@@ -298,7 +299,7 @@
     // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
     if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault(); const run = answer.dataset.run;
       act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null });
-        delete S.drafts["answer-text"]; delete S.drafts["answer-budget"]; return r; }); });
+        delete S.drafts[run + "|answer-text"]; delete S.drafts[run + "|answer-budget"]; return r; }); });
     document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.action, run = b.dataset.run;
       if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;

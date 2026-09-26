@@ -133,6 +133,9 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
         res = await s.client.get(f"/api/runs/{run}")
         detail = res.json()
         assert detail["state"] == "in_progress" and detail["questions"][0]["answered"] is True
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "again"})
+        assert res.status_code == 409 and "no open question" in res.json()["error"]  # nothing posted, draft kept
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.ANSWER  # still the first answer
         assert detail["messages"][-1]["type"] == "ANSWER" and detail["status_markdown"].startswith("# ADW run")
         assert detail["branches"] == []  # no context was built: the dashboard never creates branches
 

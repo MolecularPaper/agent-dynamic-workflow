@@ -269,8 +269,12 @@ class DashboardServer:
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
         budget = body.get("budget_usd")
-        result = await self.rt.answer(await self._existing(request), text, float(budget) if budget else None)
-        return web.json_response({"result": result})
+        run = await self._existing(request)
+        # The form was drawn from an earlier poll: if the question has been answered meanwhile (e.g. on
+        # Discord) the answer would be dropped silently, so refuse it and keep the operator's draft.
+        if not data.open_questions(await self.rt.loaded_view(run)):
+            return web.json_response({"error": f"run {run} has no open question (answered elsewhere?)"}, status=409)
+        return web.json_response({"result": await self.rt.answer(run, text, float(budget) if budget else None)})
 
     async def cancel(self, request: web.Request) -> web.Response:
         return web.json_response({"result": await self.rt.cancel(await self._existing(request))})
