@@ -314,3 +314,17 @@ async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
     finally:
         await server.stop()
 
+
+async def test_a_port_in_use_is_a_setup_error(repo):
+    from adw.config import SetupError
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    first = DashboardServer(rt, port=0)
+    await first.start()
+    try:
+        second = DashboardServer(rt, port=first.port)  # e.g. adw dashboard left running while adw serve restarts
+        with pytest.raises(SetupError, match="dashboard.port"):
+            await second.start()
+    finally:
+        await first.stop()
+

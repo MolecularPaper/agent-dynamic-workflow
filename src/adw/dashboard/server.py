@@ -94,7 +94,13 @@ class DashboardServer:
         self._runner = web.AppRunner(self.app, access_log=None)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
-        await site.start()
+        try:
+            await site.start()
+        except OSError as exc:  # e.g. the port of another adw process: one line, like every other startup failure
+            await self._runner.cleanup()
+            self._runner = None
+            raise SetupError(f"dashboard cannot listen on {self.host}:{self.port} ({exc}); another adw process "
+                             "may already serve it: stop it or set dashboard.port") from exc
         host, port = self._runner.addresses[0][:2]
         self.port = port
         shown = self.allowed_hosts[0] if self.host in WILDCARD else host  # both without brackets or port
