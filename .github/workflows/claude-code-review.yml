@@ -23,6 +23,19 @@ jobs:
         with:
           fetch-depth: 1
 
+      # 리뷰어가 테스트를 직접 실행할 수 있도록 의존성을 미리 설치한다. 네트워크가 필요한 작업(PyPI 다운로드)은
+      # 이 단계에서만 일어나고, 리뷰어의 도구 호출은 아래 UV_OFFLINE=1 로 네트워크 없이 실행된다. ci.yml과 같은 버전을 쓴다.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: python -m pip install "uv==0.8.17"
+
+      - name: Install dependencies (locked)
+        run: uv sync --frozen --extra dev
+
       # 실패해도 Job을 중단하지 않고, 다음 단계에서 실패 원인을 분류한다.
       - name: Run Claude Code Review
         id: claude
@@ -137,6 +150,19 @@ jobs:
             - 타입 불일치
             - API response/request schema 불일치
           
+            ## 검증 실행
+            의존성은 이미 설치되어 있습니다(`uv sync --frozen --extra dev` 완료). 다음 명령을 직접 실행해
+            PR 본문의 검증 결과를 재현하고, 의심되는 동작은 테스트로 확인하세요.
+
+            - `uv run --frozen ruff check src tests`
+            - `uv run --frozen pytest -q` (특정 테스트: `uv run --frozen pytest -q tests/unit/test_x.py -k name`)
+
+            제약:
+            - 이 실행 환경은 네트워크가 차단되어 있습니다(`UV_OFFLINE=1`). 패키지 설치, 외부 URL 접근을 시도하지 마세요.
+            - 파일을 수정·생성·삭제하거나 git 이력을 바꾸지 마세요. 검증 목적으로 코드를 바꿔 볼 필요가 있으면
+              실제로 바꾸지 말고 리뷰 comment에 어떤 변경으로 어떤 결과가 예상되는지 서술하세요.
+            - 실행 결과(통과/실패 수, 실패한 테스트 이름, 오류 메시지)는 최종 요약에 그대로 인용하세요.
+
             ## 테스트
             변경된 동작에 대해 기존 테스트가 충분한지 확인하세요.
           
@@ -213,11 +239,24 @@ jobs:
               "model": "claude-opus-5",
               "modelSettings": {
                 "claude-opus-5": { "effortLevel": "xhigh" }
+              },
+              "env": {
+                "UV_OFFLINE": "1",
+                "PIP_NO_INDEX": "1"
               }
             }
+          # 도구 권한 정책: 격리된 일회용 러너이므로 읽기·분석·테스트 실행은 모두 허용하고,
+          # (1) 저장소·git 이력·PR 상태를 바꾸는 쓰기 작업과 (2) 인터넷 접근만 막는다.
+          # - allowedTools: Bash 전체(테스트 실행용)와 inline comment 도구를 허용한다. Read/Glob/Grep은 기본 허용이다.
+          # - disallowedTools: 규칙은 deny → ask → allow 순으로 평가되므로 아래 deny가 위 Bash 허용보다 우선한다.
+          #   파일 도구(Edit/Write/...), 웹 도구(WebFetch/WebSearch), 액션의 커밋 도구(github_file_ops), 그리고
+          #   쓰기·네트워크·PR 상태 변경 계열 Bash 명령을 막는다. `gh pr comment`, `git diff/log/show`, `uv run`은 허용된다.
+          # 한계: Bash 명령 deny는 절대 경로(/usr/bin/curl)나 `sh -c '...'` 안의 호출은 잡지 못한다. 네트워크는 UV_OFFLINE으로
+          #   uv 경로만 확실히 막히며, 나머지는 러너가 일회용이라는 점에 의존한다. (출처: code.claude.com/docs/en/permissions)
           claude_args: |
             --max-turns 80
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git diff:*)"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash,Read,Glob,Grep"
+            --disallowedTools "Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git push *),Bash(git commit *),Bash(git add *),Bash(git checkout *),Bash(git switch *),Bash(git reset *),Bash(git restore *),Bash(git clean *),Bash(git stash *),Bash(git rebase *),Bash(git merge *),Bash(git cherry-pick *),Bash(git apply *),Bash(git am *),Bash(git tag *),Bash(git branch *),Bash(git fetch *),Bash(git pull *),Bash(git clone *),Bash(git remote *),Bash(rm *),Bash(mv *),Bash(cp *),Bash(tee *),Bash(truncate *),Bash(chmod *),Bash(sed -i*),Bash(sh -c *),Bash(bash -c *),Bash(curl *),Bash(wget *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(pip *),Bash(pip3 *),Bash(uv add *),Bash(uv remove *),Bash(uv sync *),Bash(uv lock *),Bash(uv pip *),Bash(uv tool *),Bash(uv python install *),Bash(npm *),Bash(npx *),Bash(gh api *),Bash(gh pr create *),Bash(gh pr edit *),Bash(gh pr merge *),Bash(gh pr close *),Bash(gh pr reopen *),Bash(gh pr ready *),Bash(gh pr review *),Bash(gh pr checkout *),Bash(gh issue *),Bash(gh release *),Bash(gh repo *),Bash(gh workflow *),Bash(gh run *)"
 
       # 실패 원인이 구독 사용량 한도인지 판별하고, 한도 해제 시각(epoch 초)을 추출한다.
       - name: Classify failure
