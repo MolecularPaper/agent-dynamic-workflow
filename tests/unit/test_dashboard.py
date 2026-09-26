@@ -239,3 +239,22 @@ async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
         runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
         assert run in runs and calls == 2  # a run started here is listed without another scan
 
+
+async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
+    async with _Server(repo) as s:
+        original = s.messenger.list_runs
+
+        async def slow_scan():  # Discord: paginating the archived run threads takes a while
+            snapshot = await original()
+            await asyncio.sleep(0.2)
+            return snapshot
+
+        monkeypatch.setattr(s.messenger, "list_runs", slow_scan)
+        s.server.runs_min_refresh = 0.0
+        scan = asyncio.create_task(s.client.get("/api/overview?refresh=1"))
+        await asyncio.sleep(0.05)  # the scan has read the messenger and is still in flight
+        run = (await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})).json()["run"]
+        assert (await scan).status_code == 200
+        runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
+        assert run in runs  # the finished scan did not overwrite the run started meanwhile
+

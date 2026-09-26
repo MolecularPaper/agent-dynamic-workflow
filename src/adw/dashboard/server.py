@@ -51,6 +51,7 @@ class DashboardServer:
         self._runs: list[str] = []
         self._runs_at: float | None = None
         self._runs_lock = asyncio.Lock()
+        self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
         self._runner: web.AppRunner | None = None
         self.app = web.Application(middlewares=[self._guard])
         self.app.add_routes([
@@ -114,11 +115,16 @@ class DashboardServer:
             age = None if self._runs_at is None else time.monotonic() - self._runs_at
             if age is not None and (age < self.runs_min_refresh or (not force and age < self.runs_ttl)):
                 return self._runs
-            self._runs = sorted(set(await self.rt.messenger.list_runs()))
+            scanned = set(await self.rt.messenger.list_runs())
+            self._started_here -= scanned  # a run the messenger lists no longer needs the local memory
+            self._runs = sorted(scanned | self._started_here)
             self._runs_at = time.monotonic()
             return self._runs
 
     def _remember_run(self, run: str) -> None:
+        """A scan that was already in flight read the messenger before this run existed; keeping the id
+        aside makes the union above list the run whichever finishes first."""
+        self._started_here.add(run)
         if run not in self._runs:
             self._runs = sorted([*self._runs, run])
 
