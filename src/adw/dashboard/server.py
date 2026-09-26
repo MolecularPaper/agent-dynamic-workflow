@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
+GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
 
 
 def host_of(entry: str) -> str | None:
@@ -221,6 +222,8 @@ class DashboardServer:
 
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")
+        if not GIT_REF.fullmatch(ref):
+            return web.json_response({"error": f"invalid git ref {ref!r}"}, status=400)
         text = await self.rt.git.read_file(ref, REGISTRY_PATH)
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         return web.json_response({"ref": ref, "from_registry": text is not None,

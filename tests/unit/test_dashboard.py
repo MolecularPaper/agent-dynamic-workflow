@@ -150,6 +150,9 @@ async def test_org_and_models_endpoints(repo):
         assert [d["id"] for d in org["divisions"]] == ["hr", "engineering", "governance"]
         depts = [p["id"] for d in org["divisions"] for p in d["departments"]]
         assert depts == ["hr", "develop", "qa", "document", "rule"]
+        for ref in ("--output=/tmp/x", "-p", "a b", ""):  # a ref is never a git option or shell-ish text
+            assert (await s.client.get("/api/org", params={"ref": ref})).status_code == 400, ref
+        assert (await s.client.get("/api/org", params={"ref": "main"})).status_code == 200
         models = (await s.client.get("/api/models")).json()
         assert models["management_model"] == "claude-opus-5-5"
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
