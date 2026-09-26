@@ -115,7 +115,9 @@
         if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
         S.overview = await api("/api/overview");
       }
-      if (S.route === "runs" && S.run) S.detail = await api("/api/runs/" + encodeURIComponent(S.run));
+      // Keep the run the request was for: a slow detail response (first load fetches the history)
+      // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
+      if (S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
       if (S.route === "org") S.org = await api("/api/org");
       if (S.route === "models") S.models = await api("/api/models");
     } catch (e) { S.error = e.message; }
@@ -197,7 +199,7 @@
     const o = S.overview; if (!o) return "";
     let html = `<section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
     if (!S.run) return html + '<p class="muted">run을 선택하면 상세가 표시됩니다.</p>';
-    const d = S.detail; if (!d) return html;
+    const d = S.detail; if (!d || d.run !== S.run) return html;  // never show another run's detail
     if (!d.loaded) return html + `<section class="panel"><h2>${esc(d.run)}</h2><p class="muted">이 run에는 DIRECTIVE가 없습니다(메시지 ${d.messages}건).</p></section>`;
     const q = d.open_question;
     const actions = `<div class="toolbar">
