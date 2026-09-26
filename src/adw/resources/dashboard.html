@@ -105,7 +105,10 @@
   function parseRoute() {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
-    S.run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
+    const run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
+    // An unsent answer belongs to the run it was written for: never carry it into another run's form.
+    if (run !== S.run) { delete S.drafts["answer-text"]; delete S.drafts["answer-budget"]; }
+    S.run = run;
   }
 
   async function load() {
