@@ -136,6 +136,15 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "again"})
         assert res.status_code == 409 and "no open question" in res.json()["error"]  # nothing posted, draft kept
         assert (await s.messenger.history(run))[-1].envelope.type == MsgType.ANSWER  # still the first answer
+        # A form drawn for the (now answered) budget question must not answer a question opened since.
+        second = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="proceed?",
+                          payload={"kind": "clarification"})
+        await s.messenger.post(second)
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5", "question_id": question.id})
+        assert res.status_code == 409 and "no longer the open question" in res.json()["error"]
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.QUESTION  # nothing recorded
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "question_id": second.id})
+        assert res.status_code == 200 and (await s.messenger.history(run))[-1].envelope.reply_to == second.id
         assert detail["messages"][-1]["type"] == "ANSWER" and detail["status_markdown"].startswith("# ADW run")
         assert detail["branches"] == []  # no context was built: the dashboard never creates branches
 

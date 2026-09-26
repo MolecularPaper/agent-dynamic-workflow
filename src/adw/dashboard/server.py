@@ -270,10 +270,16 @@ class DashboardServer:
             return web.json_response({"error": "text is required"}, status=400)
         budget = body.get("budget_usd")
         run = await self._existing(request)
-        # The form was drawn from an earlier poll: if the question has been answered meanwhile (e.g. on
-        # Discord) the answer would be dropped silently, so refuse it and keep the operator's draft.
-        if not data.open_questions(await self.rt.loaded_view(run)):
+        # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
+        # Discord) the answer would be dropped silently, and if another question opened since, it would
+        # be recorded against that one: refuse both and keep the operator's draft.
+        questions = data.open_questions(await self.rt.loaded_view(run))
+        if not questions:
             return web.json_response({"error": f"run {run} has no open question (answered elsewhere?)"}, status=409)
+        asked = body.get("question_id")
+        if asked and asked != questions[-1].id:
+            return web.json_response({"error": f"question {asked} is no longer the open question of run {run} "
+                                               "(answered elsewhere, and another question is open now)"}, status=409)
         return web.json_response({"result": await self.rt.answer(run, text, float(budget) if budget else None)})
 
     async def cancel(self, request: web.Request) -> web.Response:
