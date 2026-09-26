@@ -62,19 +62,33 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
         _kill_group(proc)
-        await proc.wait()  # reap it, or its transport outlives the event loop
-        if on_timeout is not None:
-            await on_timeout()
+        try:
+            await proc.wait()  # reap it, or its transport outlives the event loop
+            if on_timeout is not None:
+                await on_timeout()
+        except BaseException:  # cancelled while cleaning up: the rest of the cleanup can no longer be awaited
+            _abort(on_abort)
+            raise
         return 124, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
         try:
             _kill_group(proc)
-            if on_abort is not None:
-                on_abort()
-        except OSError:  # a failed cleanup must not replace the cancellation (the mailbox would keep running)
+        except OSError:
             log.warning("cleanup of a cancelled command failed", exc_info=True)
+        _abort(on_abort)
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace")
+
+
+def _abort(on_abort: Callable[[], None] | None) -> None:
+    """Run the synchronous last-resort cleanup; a failure in it must not replace the cancellation
+    that is being raised (the mailbox would keep running)."""
+    if on_abort is None:
+        return
+    try:
+        on_abort()
+    except OSError:
+        log.warning("cleanup of a cancelled command failed", exc_info=True)
 
 
 async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
@@ -107,8 +121,9 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
         name = f"adw-{uuid.uuid4().hex[:12]}"
 
         async def remove() -> None:  # killing the docker CLI does not stop the container
-            await _exec([cfg.docker_path, "rm", "-f", name], None, 30,  # not in cwd: /adw cancel may have removed it
-                        on_abort=remove_now)  # cancelled mid-removal: hand it to a detached CLI
+            # Not in cwd: /adw cancel may have removed it. A cancellation anywhere in this removal (spawning the CLI,
+            # awaiting it) is handled once, by the timeout cleanup of the outer _exec, which hands it to remove_now.
+            await _exec([cfg.docker_path, "rm", "-f", name], None, 30)
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
             subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,

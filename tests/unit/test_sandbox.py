@@ -94,6 +94,42 @@ async def test_a_cancellation_during_the_timeout_cleanup_still_removes_the_conta
     assert rm == rm_again == f"rm -f {run.split()[run.split().index('--name') + 1]}"
 
 
+async def _timed_out_then_cancelled(tmp_path: Path, monkeypatch, cancel_in: str) -> list[str]:
+    """Run a docker command that times out after 1s, and cancel the task at the exact point of the timeout
+    cleanup named by ``cancel_in``: reaping the killed docker CLI, or spawning the ``docker rm`` CLI."""
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=5)))
+    spawn, wait = asyncio.create_subprocess_exec, asyncio.subprocess.Process.wait
+
+    async def cancelled_spawn(*argv, **kwargs):
+        if argv[1] == "rm":  # the cleanup's docker rm -f: the task is cancelled while it is being spawned
+            raise asyncio.CancelledError
+        return await spawn(*argv, **kwargs)
+
+    async def cancelled_wait(self):  # the task is cancelled while the killed docker run CLI is being reaped
+        await wait(self)
+        raise asyncio.CancelledError
+
+    if cancel_in == "spawn":
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", cancelled_spawn)
+    else:
+        monkeypatch.setattr(asyncio.subprocess.Process, "wait", cancelled_wait)
+    with pytest.raises(asyncio.CancelledError):
+        await command_runner(cfg)(["pytest"], tmp_path, 1)
+    calls = tmp_path / "calls"
+    for _ in range(100):  # the detached docker rm -f logs its call when it runs
+        if calls.exists() and len(calls.read_text().splitlines()) == 2:
+            break
+        await asyncio.sleep(0.02)
+    return calls.read_text().splitlines()
+
+
+@pytest.mark.parametrize("cancel_in", ["wait", "spawn"])
+async def test_a_cancellation_at_any_point_of_the_timeout_cleanup_removes_the_container(tmp_path, monkeypatch,
+                                                                                         cancel_in):
+    run, rm = await _timed_out_then_cancelled(tmp_path, monkeypatch, cancel_in)
+    assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
+
+
 def test_no_sandbox_runs_on_the_host():
     assert command_runner(SandboxConfig()) is run_argv
 
