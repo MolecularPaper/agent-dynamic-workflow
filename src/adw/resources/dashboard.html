@@ -206,12 +206,12 @@
     if (!d.loaded) return html + `<section class="panel"><h2>${esc(d.run)}</h2><p class="muted">이 run에는 DIRECTIVE가 없습니다(메시지 ${d.messages}건).</p></section>`;
     const q = d.open_question;
     const actions = `<div class="toolbar">
-      <button data-action="resume">미처리 메시지 재전달</button>
-      <button data-action="cancel" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
+      <button data-action="resume" data-run="${esc(d.run)}">미처리 메시지 재전달</button>
+      <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
       ${d.pr_url ? `<a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
     const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
       <pre>${esc(q.summary)}</pre>
-      <form class="inline" id="answer-form"><textarea id="answer-text" placeholder="답변"></textarea>
+      <form class="inline" id="answer-form" data-run="${esc(d.run)}"><textarea id="answer-text" placeholder="답변"></textarea>
         <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
         <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
     const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th><th>브랜치</th><th>갱신</th></tr></thead><tbody>` +
@@ -294,20 +294,23 @@
       act("run 시작", async () => { const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
         delete S.drafts["start-instruction"]; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; }); });
     const answer = $("#answer-form");
-    if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault();
-      act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(S.run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null });
+    // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
+    if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault(); const run = answer.dataset.run;
+      act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null });
         delete S.drafts["answer-text"]; delete S.drafts["answer-budget"]; return r; }); });
     document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
-      const a = b.dataset.action;
-      if (a === "cancel" && !confirm(`run ${S.run}을(를) 취소합니까?`)) return;
-      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(S.run) + "/" + a, {}));
+      const a = b.dataset.action, run = b.dataset.run;
+      if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;
+      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, {}));
     }));
     document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
     const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
     const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
   }
 
-  window.addEventListener("hashchange", () => { parseRoute(); load(); });
+  // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the
+  // new run's detail is being fetched, which takes seconds for a run whose history is not loaded yet.
+  window.addEventListener("hashchange", () => { parseRoute(); render(); load(); });
   setInterval(() => { if ($("#auto").checked && !editing()) load(); }, 5000);
   parseRoute(); load();
 })();
