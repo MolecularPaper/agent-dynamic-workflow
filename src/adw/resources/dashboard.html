@@ -283,7 +283,7 @@
 
   function bind() {
     document.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => { location.hash = "#/runs/" + encodeURIComponent(tr.dataset.run); }));
-    document.querySelectorAll("textarea, input[type=text], input:not([type])").forEach((el) => el.addEventListener("input", () => { S.drafts[el.id] = el.value; }));
+    document.querySelectorAll("textarea, input[type=text], input[type=number], input:not([type])").forEach((el) => el.addEventListener("input", () => { S.drafts[el.id] = el.value; }));
     const start = $("#start-form");
     if (start) start.addEventListener("submit", (ev) => { ev.preventDefault();
       act("run 시작", async () => { const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
@@ -291,7 +291,7 @@
     const answer = $("#answer-form");
     if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault();
       act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(S.run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null });
-        delete S.drafts["answer-text"]; return r; }); });
+        delete S.drafts["answer-text"]; delete S.drafts["answer-budget"]; return r; }); });
     document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.action;
       if (a === "cancel" && !confirm(`run ${S.run}을(를) 취소합니까?`)) return;
