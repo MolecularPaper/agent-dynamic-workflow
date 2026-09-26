@@ -58,6 +58,20 @@ async def test_a_timed_out_container_is_removed(tmp_path):
     assert rm == f"rm -f {name}"  # killing the CLI would leave the container running
 
 
+async def test_a_timed_out_container_is_removed_after_its_worktree_is_gone(tmp_path):
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=5)))
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    task = asyncio.create_task(command_runner(cfg)(["pytest"], worktree, 1))
+    while not (tmp_path / "calls").exists():
+        await asyncio.sleep(0.05)
+    worktree.rmdir()  # /adw cancel cleaned the run up while the command was still running
+    code, output = await task
+    assert code == 124 and "timed out" in output
+    run, rm = (tmp_path / "calls").read_text().splitlines()
+    assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
+
+
 def test_no_sandbox_runs_on_the_host():
     assert command_runner(SandboxConfig()) is run_argv
 
