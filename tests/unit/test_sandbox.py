@@ -12,7 +12,7 @@ from adw.config import SandboxConfig
 from adw.tools.shell import command_runner, docker_argv, run_argv, shell_tools
 
 
-def fake_docker(tmp_path: Path, sleep: float = 0) -> Path:
+def fake_docker(tmp_path: Path, sleep: float = 0, rm_sleep: float = 0) -> Path:
     """Stand-in for the docker CLI: logs every invocation (one per line) and its environment."""
     script = tmp_path / "docker"
     script.write_text(
@@ -20,6 +20,7 @@ def fake_docker(tmp_path: Path, sleep: float = 0) -> Path:
         f'echo "$@" >> "{tmp_path}/calls"\n'
         f'env > "{tmp_path}/env"\n'
         f'if [ "$1" = run ] && [ "{sleep}" != 0 ]; then sleep {sleep}; fi\n'
+        f'if [ "$1" = rm ] && [ "{rm_sleep}" != 0 ]; then sleep {rm_sleep}; fi\n'
         'echo "ran in container"\n'
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -63,13 +64,34 @@ async def test_a_timed_out_container_is_removed_after_its_worktree_is_gone(tmp_p
     worktree = tmp_path / "wt"
     worktree.mkdir()
     task = asyncio.create_task(command_runner(cfg)(["pytest"], worktree, 1))
-    while not (tmp_path / "calls").exists():
+    for _ in range(100):
+        if (tmp_path / "calls").exists():
+            break
         await asyncio.sleep(0.05)
     worktree.rmdir()  # /adw cancel cleaned the run up while the command was still running
     code, output = await task
     assert code == 124 and "timed out" in output
     run, rm = (tmp_path / "calls").read_text().splitlines()
     assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"
+
+
+async def test_a_cancellation_during_the_timeout_cleanup_still_removes_the_container(tmp_path):
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=5, rm_sleep=30)))
+    task = asyncio.create_task(command_runner(cfg)(["pytest"], tmp_path, 1))
+    calls = tmp_path / "calls"
+    for _ in range(200):  # until the timeout's docker rm -f is in flight
+        if calls.exists() and len(calls.read_text().splitlines()) == 2:
+            break
+        await asyncio.sleep(0.02)
+    task.cancel()  # Ctrl-C while the removal runs: the killed rm CLI must be handed to a detached one
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if len(calls.read_text().splitlines()) == 3:
+            break
+        await asyncio.sleep(0.02)
+    run, rm, rm_again = calls.read_text().splitlines()
+    assert rm == rm_again == f"rm -f {run.split()[run.split().index('--name') + 1]}"
 
 
 def test_no_sandbox_runs_on_the_host():

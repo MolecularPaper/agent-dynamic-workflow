@@ -107,7 +107,8 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
         name = f"adw-{uuid.uuid4().hex[:12]}"
 
         async def remove() -> None:  # killing the docker CLI does not stop the container
-            await _exec([cfg.docker_path, "rm", "-f", name], None, 30)  # not in cwd: /adw cancel may have removed it
+            await _exec([cfg.docker_path, "rm", "-f", name], None, 30,  # not in cwd: /adw cancel may have removed it
+                        on_abort=remove_now)  # cancelled mid-removal: hand it to a detached CLI
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
             subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,
