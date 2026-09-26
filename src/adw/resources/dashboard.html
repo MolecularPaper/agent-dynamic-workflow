@@ -102,10 +102,11 @@
     return json;
   }
 
-  // Unsent input survives re-renders. The answer form's drafts are kept per run: an answer written for
-  // one run is never restored into another run's form, and it is still there after a detour elsewhere.
+  // Unsent input survives re-renders. The answer form's drafts are kept per question (data-draft =
+  // run|question id): an answer written for one question is never restored into another run's or a
+  // later question's form, and it is still there after a detour to another page.
   const DRAFTABLE = "textarea, input[type=text], input[type=number], input:not([type])";
-  const draftKey = (el) => (el.form && el.form.dataset.run ? el.form.dataset.run + "|" : "") + el.id;
+  const draftKey = (el) => (el.form && el.form.dataset.draft ? el.form.dataset.draft + "|" : "") + el.id;
   function parseRoute() {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
@@ -213,7 +214,7 @@
       ${d.pr_url ? `<a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
     const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
       <pre>${esc(q.summary)}</pre>
-      <form class="inline" id="answer-form" data-run="${esc(d.run)}"><textarea id="answer-text" placeholder="답변"></textarea>
+      <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
         <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
         <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
     const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th><th>브랜치</th><th>갱신</th></tr></thead><tbody>` +
@@ -299,7 +300,7 @@
     // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
     if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault(); const run = answer.dataset.run;
       act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null });
-        delete S.drafts[run + "|answer-text"]; delete S.drafts[run + "|answer-budget"]; return r; }); });
+        delete S.drafts[answer.dataset.draft + "|answer-text"]; delete S.drafts[answer.dataset.draft + "|answer-budget"]; return r; }); });
     document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.action, run = b.dataset.run;
       if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;
