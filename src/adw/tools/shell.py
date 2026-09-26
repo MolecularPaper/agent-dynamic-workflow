@@ -51,10 +51,10 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
-async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
+async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
                 on_abort: Callable[[], None] | None = None) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=str(cwd), env=scrubbed_env(),
+        *argv, cwd=str(cwd) if cwd is not None else None, env=scrubbed_env(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
     )
@@ -107,7 +107,8 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
         name = f"adw-{uuid.uuid4().hex[:12]}"
 
         async def remove() -> None:  # killing the docker CLI does not stop the container
-            await _exec([cfg.docker_path, "rm", "-f", name], cwd, 30)
+            await _exec([cfg.docker_path, "rm", "-f", name], None, 30,  # not in cwd: /adw cancel may have removed it
+                        on_abort=remove_now)  # cancelled mid-removal: hand it to a detached CLI
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
             subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,
