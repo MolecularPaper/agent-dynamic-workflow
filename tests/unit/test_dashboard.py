@@ -275,11 +275,14 @@ async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
 
 async def test_the_bind_host_is_compared_case_insensitively(repo):
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    server = DashboardServer(rt, host="LocalHost", port=0)  # TCPSite resolves the name; Host headers are lowercase
+    assert DashboardServer(rt, host=" Adw.Local ", port=0).host == "adw.local"  # stored like Host headers compare
+    # Bind by address (a name may resolve to ::1 first on CI, with its own ephemeral port) and send the
+    # mixed-case spelling browsers could use: the comparison lowercases both sides.
+    server = DashboardServer(rt, host="127.0.0.1", port=0)
     await server.start()
     try:
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
-            res = await client.get("/api/models", headers={"Host": f"localhost:{server.port}"})
+        async with httpx.AsyncClient(base_url=server.url) as client:
+            res = await client.get("/api/models", headers={"Host": f"LocalHost:{server.port}"})
             assert res.status_code == 200
     finally:
         await server.stop()
