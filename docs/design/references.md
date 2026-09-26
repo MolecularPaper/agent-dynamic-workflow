@@ -1,0 +1,19 @@
+# 출처
+
+| ID | 출처 | 사용 위치 |
+|---|---|---|
+| R1 | Claude Code 번들 `claude-api` 스킬(모델 표 2026-06-24 캐시, `shared/model-migration.md`, `python/claude-api/README.md`, `tool-use.md`). 모델 ID·가격, adaptive thinking·effort, 강제 tool_choice 400, refusal 처리, 서버측 fallbacks(`server-side-fallback-2026-07-01`, `fallbacks: "default"`), 프롬프트 캐싱 | 04, 07, 08, `llm/anthropic_provider.py`, `resources/models.yaml` |
+| R2 | Claude Agent SDK Python 레퍼런스 — https://code.claude.com/docs/en/agent-sdk/python , hooks — https://code.claude.com/docs/en/agent-sdk/hooks | 설계 검토(Agent SDK 대신 프로바이더 중립 실행기를 채택한 비교 근거) |
+| R3 | Discord Rate Limits — https://discord.com/developers/docs/topics/rate-limits | 02, 07, `messaging/ratelimit.py` |
+| R4 | Discord webhook username/avatar 오버라이드와 webhook 한도 — https://discord-webhook.com/en/blog/discord-webhook-username-avatar/ | 02 |
+| R5 | Discord Message Content Privileged Intent FAQ — https://support-dev.discord.com/hc/en-us/articles/4404772028055 , Privileged Intent Review — https://docs.discord.com/developers/gateway/getting-started-with-privileged-intent-review | 02, 09 |
+| R6 | discord.py Intents 문서 — https://discordpy.readthedocs.io/en/latest/intents.html | 02, 09 |
+| R7 | git merge-tree — https://git-scm.com/docs/git-merge-tree | 05, `gitops/service.py` |
+| R8 | git 저장소 구조(ref는 파일로 저장) — https://git-scm.com/docs/gitrepository-layout | 05, `gitops/naming.py` |
+| R9 | git worktree — https://git-scm.com/docs/git-worktree | 05 |
+| R10 | GitHub REST API: Create a pull request — https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request | 05, `gitops/pr.py` |
+| R11 | 기획서 — `docs/Agent_Workflow.md` | 전체 |
+| R12 | Claude Agent SDK overview / Python reference — https://code.claude.com/docs/en/agent-sdk/overview , https://code.claude.com/docs/en/agent-sdk/python | 04, 08, `llm/claude_code_provider.py` |
+| R13 | GitLab Merge requests API — https://docs.gitlab.com/api/merge_requests/ (create MR, list project MRs), namespaced paths — https://docs.gitlab.com/api/rest/#namespaced-paths . 중복 MR의 409 응답은 https://github.com/renovatebot/renovate/discussions/26262 , https://forum.gitlab.com/t/409-this-merge-request-already-exists-api/21212 로 확인했다(이 환경에서 docs.gitlab.com 직접 조회 불가) | 05, `gitops/pr.py` |
+
+- 비고: 이 개발 환경에서는 메신저 공식 문서 도메인(discord.com, api.slack.com, docs.slack.dev, core.telegram.org)을 직접 조회할 수 없었다. R3~R5는 웹 검색 결과로 확인한 내용이며, R4는 비공식 자료이다. 운영 전에 원문을 다시 확인하는 것을 권장한다.

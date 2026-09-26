@@ -1,0 +1,69 @@
+"""Tool abstraction shared by all providers."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from adw.llm.base import ToolSpec
+
+MAX_TOOL_OUTPUT = 20_000
+
+
+class ToolDenied(PermissionError):
+    pass
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    func: Callable[..., Awaitable[str]]
+    writes: bool = False
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(self.name, self.description, self.schema)
+
+
+def schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required or list(properties),
+            "additionalProperties": False}
+
+
+def truncate(text: str, limit: int = MAX_TOOL_OUTPUT) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…[truncated {len(text) - limit} characters]"
+
+
+@dataclass
+class ToolAudit:
+    """Records every write-capable tool call (used to prove only Workers write files)."""
+
+    entries: list[tuple[str, str, str]] = field(default_factory=list)  # (agent, tool, target)
+
+    def record(self, agent: str, tool: str, target: str) -> None:
+        self.entries.append((agent, tool, target))
+
+
+class ToolBox:
+    def __init__(self, agent: str, tools: list[Tool], audit: ToolAudit | None = None):
+        self.agent = agent
+        self._tools = {t.name: t for t in tools}
+        self.audit = audit
+
+    def specs(self) -> list[ToolSpec]:
+        return [t.spec() for t in self._tools.values()]
+
+    def names(self) -> list[str]:
+        return list(self._tools)
+
+    async def call(self, name: str, args: dict[str, Any]) -> str:
+        tool = self._tools.get(name)
+        if tool is None:
+            raise ToolDenied(f"tool {name!r} is not available to {self.agent}")
+        if tool.writes and self.audit is not None:
+            self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))))
+        return truncate(await tool.func(**args))

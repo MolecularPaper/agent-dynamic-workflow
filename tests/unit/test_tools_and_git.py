@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from adw.domain.org import Role
+from adw.gitops import naming
+from adw.gitops.pr import parse_github_remote
+from adw.gitops.service import GitService
+from adw.tools.base import ToolAudit, ToolDenied
+from adw.tools.fs import Sandbox, fs_tools
+from adw.tools.permissions import toolbox_for
+from tests.conftest import sh
+
+
+@pytest.fixture
+def git(repo: Path) -> GitService:
+    return GitService(repo, repo.parent / "wt")
+
+
+def test_sandbox_blocks_escapes(tmp_path: Path):
+    box = Sandbox(tmp_path)
+    (tmp_path / "a.txt").write_text("x")
+    assert box.resolve("a.txt") == (tmp_path / "a.txt").resolve()
+    for bad in ("../x", "/etc/passwd", ".git/config", "sub/../../x"):
+        with pytest.raises(ToolDenied):
+            box.resolve(bad)
+    (tmp_path / "link").symlink_to("/etc")
+    with pytest.raises(ToolDenied):
+        box.resolve("link/passwd")
+
+
+async def test_file_tools_do_not_follow_symlinks_out_of_the_worktree(tmp_path: Path):
+    root, outside = tmp_path / "wt", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.env").write_text("TOKEN=hunter2\n")
+    (root / "linkdir").symlink_to(outside)  # a checked-out repository may contain symlinks
+    (root / "linkfile").symlink_to(outside / "secret.env")
+    (root / "a.py").write_text("x = 1\nx = 2\n")
+    tools = {t.name: t.func for t in fs_tools(root, writable=True)}
+
+    assert await tools["list_files"]() == "a.py"
+    assert await tools["grep"](pattern="TOKEN") == "(no matches)"
+    for path in ("linkdir/secret.env", "linkfile"):
+        with pytest.raises(ToolDenied):
+            await tools["read_file"](path=path)
+        with pytest.raises(ToolDenied):
+            await tools["write_file"](path=path, content="overwritten")
+    assert (outside / "secret.env").read_text() == "TOKEN=hunter2\n"
+
+    assert "matched 2 times" in await tools["edit_file"](path="a.py", old="x = ", new="y = ")
+    assert "does not exist" in await tools["edit_file"](path="b.py", old="a", new="b")
+    assert await tools["delete_file"](path="a.py") == "deleted a.py" and not (root / "a.py").exists()
+    assert "does not exist" in await tools["delete_file"](path="a.py")
+    assert (await tools["grep"](pattern="(")).startswith("error: invalid regex")
+
+
+async def test_only_workers_get_write_tools(git: GitService, repo: Path):
+    audit = ToolAudit()
+    for role in (Role.DIRECTOR, Role.HR, Role.DIVISION, Role.MANAGER, Role.PLANNER, Role.LEADER):
+        box = toolbox_for(role, "x", git=git, run="r1", base_branch="main")
+        assert not {"write_file", "edit_file", "delete_file", "run_command"} & set(box.names())
+        with pytest.raises(ToolDenied):
+            await box.call("write_file", {"path": "a", "content": "b"})
+    wt = repo.parent / "wk"
+    wt.mkdir()
+    worker = toolbox_for(Role.WORKER, "wkr:d/t/w", git=git, run="r1", base_branch="main", worktree=wt,
+                         allowed_commands=["python -c"], audit=audit)
+    assert "write_file" in worker.names() and "view_diff" not in worker.names()
+    await worker.call("write_file", {"path": "src/x.py", "content": "print(1)\n"})
+    assert (wt / "src/x.py").read_text() == "print(1)\n"
+    assert await worker.call("edit_file", {"path": "src/x.py", "old": "1", "new": "2"}) == "edited src/x.py"
+    assert audit.entries[0] == ("wkr:d/t/w", "write_file", "src/x.py")
+    out = await worker.call("run_command", {"command": "python -c print(42)"})
+    assert "exit code 0" in out and "42" in out
+    for bad in ("rm -rf /", "python -c print(1); rm x", "pytest | cat"):
+        with pytest.raises(ToolDenied):
+            await worker.call("run_command", {"command": bad})
+
+
+async def test_gitread_restricts_refs(git: GitService):
+    box = toolbox_for(Role.LEADER, "ldr:x/y", git=git, run="r1", base_branch="main")
+    assert "README" in await box.call("list_files_at", {"ref": "main"})
+    for bad in ("--output=/tmp/x", "other-branch", "main..HEAD"):
+        with pytest.raises(ToolDenied):
+            await box.call("read_file_at", {"ref": bad, "path": "README.md"})
+
+
+def test_branch_names_never_collide():
+    names = [
+        naming.base_branch("r1"),
+        naming.dept_branch("r1", "W1/develop"),
+        naming.team_branch("r1", "W1/develop/core"),
+        naming.worker_branch("r1", "W1/develop/core/K1", "alice"),
+        naming.worker_branch("r1", "W1/develop/core/K2", "alice"),
+    ]
+    assert len(set(names)) == len(names)
+    for a in names:
+        for b in names:
+            assert a == b or not b.startswith(a + "/"), f"{a} is a directory prefix of {b}"
+    with pytest.raises(ValueError):
+        naming.dept_branch("r1", "W1/Bad Name")
+
+
+async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
+    for b in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
+              naming.team_branch("r1", "W1/develop/core"), naming.worker_branch("r1", "W1/develop/core/K1", "a")):
+        await git.create_branch(b, "main")
+    assert len(await git.list_branches("adw/r1/")) == 4
+
+
+async def test_merge_without_worktree_and_conflicts(git: GitService, repo: Path):
+    await git.create_branch("adw/r1/_base", "main")
+    for name, content in (("a", "one\n"), ("b", "two\n")):
+        branch = f"adw/r1/d.w1/t/{name}.k1"
+        await git.create_branch(branch, "adw/r1/_base")
+        wt = await git.ensure_worktree(branch)
+        (wt / "f.txt").write_text(content)
+        assert await git.commit_all(wt, f"{name}", "adw test")
+    first = await git.merge("adw/r1/_base", "adw/r1/d.w1/t/a.k1", "merge a")
+    assert first.merged and first.commit
+    second = await git.merge("adw/r1/_base", "adw/r1/d.w1/t/b.k1", "merge b")
+    assert not second.merged and second.conflicts == ["f.txt"]
+    again = await git.merge("adw/r1/_base", "adw/r1/d.w1/t/a.k1", "merge a")
+    assert again.already_merged
+    wt = await git.ensure_worktree("adw/r1/d.w1/t/b.k1")
+    conflicts = await git.merge_into_worktree(wt, "adw/r1/_base", "adw test")
+    assert conflicts == ["f.txt"] and GitService.files_with_markers(wt, conflicts) == ["f.txt"]
+    (wt / "f.txt").write_text("one\ntwo\n")
+    assert await git.commit_all(wt, "resolve", "adw test")
+    assert (await git.merge("adw/r1/_base", "adw/r1/d.w1/t/b.k1", "merge b")).merged
+    assert sh("git", "show", "adw/r1/_base:f.txt", cwd=repo) == "one\ntwo"
+
+
+async def test_commit_file_and_reset(git: GitService, repo: Path):
+    await git.create_branch("adw/r1/_base", "main")
+    sha = await git.commit_file("adw/r1/_base", ".adw/org/registry.yaml", "a: 1\n", "registry")
+    assert await git.read_file(sha, ".adw/org/registry.yaml") == "a: 1\n"
+    assert await git.commit_file("adw/r1/_base", ".adw/org/registry.yaml", "a: 1\n", "same") == sha
+    await git.reset_branch("adw/r1/_base", "main")
+    assert await git.rev("adw/r1/_base") == await git.rev("main")
+
+
+def test_parse_github_remote():
+    assert parse_github_remote("git@github.com:owner/repo.git") == ("owner", "repo")
+    assert parse_github_remote("https://github.com/owner/repo") == ("owner", "repo")
+    assert parse_github_remote("http://127.0.0.1:1234/git/owner/repo") is None
+
+
+async def test_merge_into_worktree_reports_non_conflict_failures(git: GitService):
+    from adw.gitops.service import GitError
+
+    await git.create_branch("adw/r1/d.w1/t/a.k1", "main")
+    wt = await git.ensure_worktree("adw/r1/d.w1/t/a.k1")
+    with pytest.raises(GitError):
+        await git.merge_into_worktree(wt, "adw/r1/does-not-exist", "adw test")
+
+
+async def test_gitread_missing_ref_is_a_tool_error(git: GitService):
+    box = toolbox_for(Role.MANAGER, "mgr:x", git=git, run="r1", base_branch="main")
+    for tool, args in (("view_diff", {"base": "main", "head": "adw/r1/missing/_team"}),
+                       ("list_files_at", {"ref": "adw/r1/missing/_team"}),
+                       ("git_log", {"ref": "adw/r1/missing/_team"})):
+        out = await box.call(tool, args)
+        assert out.startswith("error:"), (tool, out)
+    out = await box.call("list_files_at", {"ref": "main", "pattern": "*.py"})  # a glob is not a valid regex
+    assert out.startswith("error:") and "repeat" in out
+
+
+async def test_remove_worktree_also_deletes_a_recreated_directory(git: GitService):
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await git.create_branch(branch, "main")
+    wt = await git.ensure_worktree(branch)
+    await git.remove_worktree(branch)
+    (wt / "src").mkdir(parents=True)  # a still-running turn writes after the cancel cleanup
+    (wt / "src" / "late.py").write_text("x = 1\n")
+    await git.remove_worktree(branch)
+    assert not wt.exists()
+
+
+def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
+    box = Sandbox(tmp_path)
+    for alias in (".GIT/config", ".git./config", ".Git", "GIT~1/HEAD"):  # case-insensitive / Windows forms
+        with pytest.raises(ToolDenied):
+            box.resolve(alias)
+    registry = ".adw/org/registry.yaml"
+    assert box.resolve(registry) == (tmp_path / registry).resolve()  # readable
+    for path in (registry, ".ADW/org/Registry.yaml"):
+        with pytest.raises(ToolDenied):
+            box.resolve(path, write=True)
+    box.resolve(".adw/org/ORG_CHART.md", write=True)  # the HR worker writes the chart
+
+
+async def test_commit_discards_worker_changes_to_the_registry(git: GitService, repo: Path):
+    registry = ".adw/org/registry.yaml"
+    await git.commit_file("main", registry, "version: runtime-1\n", "registry")
+    await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
+    wt = await git.ensure_worktree("adw/r1/develop.w1/core/alice.k1")
+    (wt / registry).write_text("version: forged\n")  # e.g. written by a test run, not by the file tools
+    (wt / "calc.py").write_text("x = 1\n")
+    (wt / ".adw/org/new.yaml").write_text("extra\n")
+    sha = await git.commit_all(wt, "work", "wkr", protected=(registry, ".adw/org/new.yaml"))
+    assert sha is not None
+    assert await git.read_file(sha, registry) == "version: runtime-1\n"
+    assert await git.read_file(sha, "calc.py") == "x = 1\n"
+    assert await git.read_file(sha, ".adw/org/new.yaml") is None and not (wt / ".adw/org/new.yaml").exists()
+
+
+async def test_commit_keeps_registry_updates_merged_from_the_parent(git: GitService, repo: Path):
+    registry = ".adw/org/registry.yaml"
+    await git.commit_file("main", registry, "version: runtime-1\n", "registry")
+    await git.commit_file("main", "shared.txt", "base\n", "shared")
+    worker = "adw/r1/develop.w1/core/alice.k1"
+    await git.create_branch(worker, "main")
+    wt = await git.ensure_worktree(worker)
+    (wt / "shared.txt").write_text("worker\n")
+    await git.commit_all(wt, "worker edit", "wkr")
+    await git.commit_file("main", "shared.txt", "parent\n", "parent edit")
+    await git.commit_file("main", registry, "version: runtime-2\n", "registry update")
+    conflicts = await git.merge_into_worktree(wt, "main", "wkr")
+    assert conflicts == ["shared.txt"]
+    (wt / "shared.txt").write_text("resolved\n")
+    (wt / registry).write_text("version: forged\n")
+    sha = await git.commit_all(wt, "resolve", "wkr", protected=(registry,))
+    assert await git.read_file(sha, registry) == "version: runtime-2\n"
+    assert await git.read_file(sha, "shared.txt") == "resolved\n"
+
+
+async def test_pull_request_creation_is_idempotent_and_reports_github_errors():
+    import httpx
+
+    from adw.gitops.pr import GitHubPullRequests
+
+    seen: list[httpx.Request] = []
+
+    def github(existing: list[dict], status: int = 422):
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            if request.method == "POST":
+                if status == 201:
+                    return httpx.Response(201, json={"html_url": "https://github.com/o/r/pull/1"})
+                return httpx.Response(status, json={"message": "Validation Failed",
+                                                    "errors": [{"message": "A pull request already exists"}]})
+            return httpx.Response(200, json=existing)
+        return httpx.MockTransport(handler)
+
+    remote = "https://github.com/o/r.git"
+    created = GitHubPullRequests("tok", transport=github([], status=201))
+    assert await created.create(remote, "adw/r1/_base", "main", "t", "b") == "https://github.com/o/r/pull/1"
+    assert seen[0].headers["authorization"] == "Bearer tok" and seen[0].headers["x-github-api-version"]
+
+    resumed = GitHubPullRequests("tok", transport=github([{"html_url": "https://github.com/o/r/pull/7"}]))
+    assert await resumed.create(remote, "adw/r1/_base", "main", "t", "b") == "https://github.com/o/r/pull/7"
+    assert seen[-1].url.params["head"] == "o:adw/r1/_base" and seen[-1].url.params["base"] == "main"
+
+    rejected = GitHubPullRequests("tok", transport=github([]))
+    with pytest.raises(RuntimeError, match="A pull request already exists"):
+        await rejected.create(remote, "adw/r1/_base", "main", "t", "b")

@@ -1,0 +1,69 @@
+"""Wire providers, catalog, router, git and messenger into a Runtime."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from adw.agents.executor import AgentExecutor
+from adw.config import AdwConfig, SetupError
+from adw.gitops.pr import HostedPullRequests
+from adw.gitops.service import GitService
+from adw.llm.base import AgentLoopProvider, LLMProvider
+from adw.llm.catalog import ModelCatalog
+from adw.llm.router import ModelRouter
+from adw.messaging.base import Messenger
+
+
+def load_catalog(cfg: AdwConfig, project_root: Path) -> ModelCatalog:
+    extra = Path(cfg.models.catalog_path) if cfg.models.catalog_path else project_root / ".adw/models.yaml"
+    return ModelCatalog.load(extra if extra.is_absolute() else project_root / extra)
+
+
+def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvider | AgentLoopProvider]:
+    providers: dict[str, LLMProvider | AgentLoopProvider] = {}
+    fallback_models = frozenset(m.id for m in catalog.all() if m.server_fallbacks)
+    for name, pc in cfg.models.providers.items():
+        if not pc.available():
+            continue
+        if pc.kind == "anthropic":
+            from adw.llm.anthropic_provider import AnthropicProvider
+
+            providers[name] = AnthropicProvider(api_key=pc.api_key(), fallback_models=fallback_models)
+        elif pc.kind == "claude_code":
+            from adw.llm.claude_code_provider import ClaudeCodeProvider
+
+            providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
+        elif pc.kind == "openai_compat":
+            from adw.llm.openai_compat_provider import OpenAICompatProvider
+
+            providers[name] = OpenAICompatProvider(name, pc.api_key(), pc.base_url, pc.max_tokens_param)
+        elif pc.kind == "gemini":
+            try:
+                from adw.llm.gemini_provider import GeminiProvider
+
+                providers[name] = GeminiProvider(pc.api_key())
+            except Exception:  # noqa: BLE001 - optional extra missing
+                continue
+    return providers
+
+
+def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None):
+    from adw.orchestration.runtime import Runtime
+
+    cfg = cfg or AdwConfig.load(project_root)
+    catalog = load_catalog(cfg, project_root)
+    providers = build_providers(cfg, catalog)
+    if "anthropic" not in providers:
+        raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
+                         "models.providers.anthropic.kind to claude_code to use the Claude Code login "
+                         "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
+    sandbox = cfg.tools.sandbox
+    if sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
+        raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
+                         "or set tools.sandbox.kind to none")
+    router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)
+    executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
+    git = GitService(project_root, cfg.worktree_root(project_root))
+    return Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router,
+                   pr_creator=HostedPullRequests(cfg.git))

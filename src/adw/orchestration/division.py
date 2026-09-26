@@ -1,0 +1,190 @@
+"""Division role.
+
+The same logic serves three kinds of division heads:
+- ``div:<id>`` agents of multi-department divisions,
+- ``hr`` for the HR division,
+- ``mgr:<dept>`` when a division has a single department (the Manager acts as Division).
+"""
+
+from __future__ import annotations
+
+from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
+from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.org import Role
+from adw.gitops import naming
+from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.dag import ready, validate_dag
+from adw.orchestration.runtime import RunContext, render
+
+
+class DivisionLogic(AgentHandler):
+    """Division behaviour for a given head address."""
+
+    def division_of(self, ctx: RunContext, head: str) -> str:
+        if head == "hr":
+            return "hr"
+        if head.startswith("div:"):
+            return head.split(":", 1)[1]
+        return ctx.org.department(head.split(":", 1)[1]).division
+
+    def extra_role(self, head: str) -> Role | None:
+        return Role.DIVISION if head.startswith("mgr:") else None
+
+    # ------------------------------------------------------------------ dispatch
+    async def on_work_order(self, env: Envelope, head: str) -> None:
+        ctx = await self.ctx(env)
+        division = self.division_of(ctx, head)
+        depts = [d.id for d in ctx.org.departments_of(division)]
+        wo = env.payload
+        if len(depts) == 1:
+            orders = [{"department": depts[0], "objective": wo.get("objective", ""),
+                       "acceptance_criteria": wo.get("acceptance_criteria", []), "depends_on": []}]
+            usage = None
+        else:
+            async def check(plan: DivisionPlan) -> str | None:
+                ids = [o.department for o in plan.orders]
+                if not ids or len(set(ids)) != len(ids):
+                    return "give at most one order per department and at least one order"
+                bad = [i for i in ids if i not in depts]
+                if bad:
+                    return f"departments {bad} are not in this division; valid: {depts}"
+                return validate_dag({o.department: [d for d in o.depends_on] for o in plan.orders})
+
+            prompt = render(f"Director work order {env.work_item} for your division. Split it per department.", [
+                ("Work order", wo),
+                ("Departments of the division", [
+                    {"id": d.id, "name": d.name, "specialty": d.specialty} for d in ctx.org.departments_of(division)
+                ]),
+                ("Instructions", "Only include departments that have work to do. Use depends_on (department ids) "
+                                 "when a department needs another department's merged result first."),
+            ])
+            plan, usage = await self.rt.llm(ctx, head, "division_dispatch", prompt, DivisionPlan,
+                                            work_item=env.work_item, check=check, extra_role=self.extra_role(head))
+            orders = [o.model_dump() for o in plan.orders]
+        await self.rt.send(env.run, MsgType.DIVISION_PLAN, head, "log", work_item=env.work_item, reply_to=env.id,
+                           usage=usage, summary=f"{len(orders)} department orders", payload={"orders": orders})
+        await self.schedule(ctx, head, env.work_item or "")
+
+    def _orders(self, view, work_item: str) -> list[dict]:
+        plan = view.last(MsgType.DIVISION_PLAN, work_item=work_item)
+        return plan.payload.get("orders", []) if plan else []
+
+    async def schedule(self, ctx: RunContext, head: str, work_item: str) -> None:
+        view = await self.rt.view(ctx.run)
+        orders = {o["department"]: o for o in self._orders(view, work_item)}
+        graph = {d: o.get("depends_on", []) for d, o in orders.items()}
+        done = {d for d in orders if view.is_approved(f"{work_item}/{d}")}
+        issued = {d for d in orders if view.is_issued(f"{work_item}/{d}")}
+        director_wo = view.last(MsgType.WORK_ORDER, work_item=work_item)
+        for dept in ready(graph, done, issued):
+            order = orders[dept]
+            await self.rt.send(ctx.run, MsgType.WORK_ORDER, head, f"mgr:{dept}", work_item=f"{work_item}/{dept}",
+                               branch=naming.dept_branch(ctx.run, f"{work_item}/{dept}"),
+                               summary=order["objective"][:1500],
+                               payload={**order, "division_objective": director_wo.payload if director_wo else {}})
+        if orders and done == set(orders) and view.open_for_submission(work_item):
+            merges = [
+                {"department": e.work_item.split("/")[1], "commit": e.payload.get("commit"),
+                 "summary": e.summary}
+                for e in view.of_type(MsgType.MERGE_NOTICE)
+                if e.work_item and e.work_item.startswith(f"{work_item}/") and e.payload.get("target") == ctx.work_branch
+            ]
+            await self.rt.send(ctx.run, MsgType.SUBMISSION, head, "director", work_item=work_item,
+                               branch=ctx.work_branch, summary=f"Division result for {work_item}",
+                               payload={"merges": merges})
+
+    # ------------------------------------------------------------------ review of departments
+    async def on_submission(self, env: Envelope, head: str) -> None:
+        ctx = await self.ctx(env)
+        view = await self.view(env)
+        wi = env.work_item or ""
+        parent_wi = wi.split("/")[0]
+        dept_branch = naming.dept_branch(ctx.run, wi)
+        probe = await self.rt.git.can_merge(ctx.work_branch, dept_branch)
+        if not probe.merged:
+            await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
+                               summary=f"Merge conflict with the run branch in {probe.conflicts}",
+                               payload={"verdict": Verdict.FEEDBACK.value, "comments": "merge conflict",
+                                        "conflict": {"sync_ref": ctx.work_branch, "files": probe.conflicts}})
+            return
+        if head.startswith("mgr:") and env.sender == head:
+            verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
+        else:
+            order = next((o for o in self._orders(view, parent_wi) if o["department"] == wi.split("/")[1]), {})
+            prompt = render(f"Department result for {wi}. Review it before it is merged into the run branch.", [
+                ("Department order", order),
+                ("Submission", env.payload),
+                ("How to inspect", f"view_diff(base='{ctx.work_branch}', head='{dept_branch}')"),
+                ("History", history_of(view, wi)),
+            ])
+            decision, usage = await self.rt.llm(ctx, head, "division_review", prompt, ReviewDecision, work_item=wi,
+                                                extra_role=self.extra_role(head))
+            verdict, comments = await self.enforce_limits(env, view, wi, head, decision.verdict, decision.comments)
+        commit = None
+        if verdict == Verdict.APPROVE:
+            result = await self.rt.git.merge(ctx.work_branch, dept_branch, f"Merge {wi} into run branch")
+            if not result.merged:  # raced with another merge
+                verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
+                await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
+                                   summary=comments, payload={"verdict": verdict.value, "comments": comments,
+                                                              "conflict": {"sync_ref": ctx.work_branch,
+                                                                           "files": result.conflicts}})
+                return
+            commit = result.commit
+        await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,
+                           summary=comments[:1500], payload={"verdict": verdict.value, "comments": comments})
+        if verdict == Verdict.APPROVE:
+            await self.rt.send(env.run, MsgType.MERGE_NOTICE, head, "log", work_item=wi, branch=ctx.work_branch,
+                               summary=env.payload.get("summary", "")[:1000],
+                               payload={"source": dept_branch, "target": ctx.work_branch, "commit": commit})
+        elif verdict == Verdict.REJECT:
+            await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
+        await self.schedule(ctx, head, parent_wi)
+
+    # ------------------------------------------------------------------ feedback from the Director
+    async def on_director_review(self, env: Envelope, head: str) -> None:
+        if env.verdict != Verdict.FEEDBACK:
+            return
+        ctx = await self.ctx(env)
+        view = await self.view(env)
+        wi = env.work_item or ""
+        orders = self._orders(view, wi)
+        depts = [o["department"] for o in orders]
+        if len(depts) == 1:
+            targets = [{"child": depts[0], "instructions": env.payload.get("comments", "")
+                        + "\n" + "\n".join(env.payload.get("required_changes", []))}]
+            usage = None
+        else:
+            async def check(r: FeedbackRouting) -> str | None:
+                bad = [t.child for t in r.targets if t.child not in depts]
+                return f"unknown departments {bad}; valid: {depts}" if bad or not r.targets else None
+
+            prompt = render(f"The Director gave feedback on {wi}. Route it to the departments that must act.", [
+                ("Feedback", env.payload), ("Department orders", orders),
+            ])
+            routing, usage = await self.rt.llm(ctx, head, "division_route_feedback", prompt, FeedbackRouting,
+                                               work_item=wi, check=check, extra_role=self.extra_role(head))
+            targets = [t.model_dump() for t in routing.targets]
+        for t in targets:
+            await self.rt.send(env.run, MsgType.REVIEW, head, f"mgr:{t['child']}", work_item=f"{wi}/{t['child']}",
+                               reply_to=env.id, usage=usage, summary=t["instructions"][:1500],
+                               payload={"verdict": Verdict.FEEDBACK.value, "comments": t["instructions"],
+                                        "from_director": True})
+            usage = None
+
+
+class DivisionAgent(AgentHandler):
+    """``div:<id>`` addresses."""
+
+    def __init__(self, rt):
+        super().__init__(rt)
+        self.logic = DivisionLogic(rt)
+
+    async def handle(self, env: Envelope) -> None:
+        head = env.to
+        if env.type == MsgType.WORK_ORDER:
+            await self.logic.on_work_order(env, head)
+        elif env.type == MsgType.SUBMISSION:
+            await self.logic.on_submission(env, head)
+        elif env.type == MsgType.REVIEW and env.sender == "director":
+            await self.logic.on_director_review(env, head)

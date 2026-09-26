@@ -1,0 +1,61 @@
+# 04. 에이전트 런타임
+
+## 1. 실행기(`src/adw/agents/executor.py`)
+- 프로바이더 중립 tool loop이다. 매 턴 다음을 수행한다.
+  1. 모델 호출
+  2. 도구 실행
+  3. 결과 반환
+- 종료 조건: 모델이 **종료 도구 `submit`**을 호출해야 한다. `submit`의 입력 스키마는 해당 턴의 pydantic 출력 모델(`agents/schemas.py`)이다.
+  - 스키마 검증 실패나 추가 검증(`check` 콜백) 실패는 `is_error` 도구 결과로 되돌려 모델이 수정하게 한다.
+  - 텍스트만 반환하면 `submit` 호출을 요청하는 메시지를 추가한다.
+  - `max_agent_turns`를 초과하면 `AgentError`를 발생시킨다.
+- 강제 `tool_choice`를 사용하지 않는다.
+  - Claude Opus 5.5와 Fable 5.1은 `tool_choice` any/tool에 400을 반환한다(출처 R1).
+  - 모든 프로바이더를 `auto` + 프롬프트 지시 + 클라이언트 검증 방식으로 통일한다.
+- 스키마의 `$ref`/`$defs`는 인라인으로 풀어 전달한다(`inline_refs`). 프로바이더별 JSON Schema 지원 차이를 없애기 위함이다.
+- 일시 오류(`TransientLLMError`: 429, 5xx, 연결 오류)는 2·4·8·16초 백오프로 재시도한다. 프로바이더별 세마포어로 동시 호출 수를 제한한다.
+- 대화 맥락: 매 턴 메신저 이력에서 해당 work item의 관련 메시지를 모아 **새 대화**를 구성한다(`history_of`). 대화를 별도로 저장하지 않는다(사용자 결정).
+
+## 2. 프로바이더 어댑터(`src/adw/llm/`)
+| 어댑터 | 대상 | 비고 |
+|---|---|---|
+| `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처 R1) |
+| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처 R12) |
+| `OpenAICompatProvider` | OpenAI 및 OpenAI Chat Completions 호환 서버(DeepSeek, xAI, Mistral, Groq, OpenRouter, Ollama, vLLM 등) | `base_url`, `max_tokens_param` 설정 |
+| `GeminiProvider` | Google Gemini | 선택 extra(`google-genai`). 실 API로는 검증하지 않았다. |
+| `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |
+
+- Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처 R1).
+- **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 모든 run을 멈추고, 재설정 시각 + 30초에 미처리 메시지를 자동으로 다시 넣는다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측: 5시간 창 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다. 한도에 걸리기 전에 `submit`이 이미 검증을 통과했다면 그 결과를 유지하고 정상 반환한다. 한도는 다음 턴에서 다시 드러나 그때 멈춘다(같은 턴을 재실행하면 비용이 중복되고, 멱등하지 않은 핸들러는 과제를 중복 발행한다).
+- 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처 R1).
+
+## 3. 모델 카탈로그와 라우터
+- 카탈로그: `src/adw/resources/models.yaml`(Anthropic 모델). 프로젝트의 `.adw/models.yaml`로 확장한다.
+  - 가격(USD/MTok): Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처 R1)
+  - **타사 모델의 현재 정확한 라인업은 모릅니다.** 따라서 기본 카탈로그에 넣지 않는다. `adw models sync`가 각 프로바이더의 models 목록 API에서 id를 가져오고, 점수·가격·컨텍스트는 운영자가 입력한다. 점수가 없는 모델은 선택에서 제외한다.
+- 선택 알고리즘(`ModelRouter.select`)
+  1. API 키가 있는 프로바이더로 필터한다.
+  2. tool_calling, 컨텍스트, 비전, 도메인, 출력 단가 상한으로 필터한다.
+  3. 성능 서열 상한(ceiling) 미만 모델만 남긴다.
+  4. 품질 하한을 적용한다(low 0, medium 60, high 75).
+  5. 전략에 따라 정렬한다: `cost_efficient`(가격 우선), `quality_first`(점수 우선), `balanced`(점수 대비 가격, high는 점수 가중).
+  6. 상위 3개를 대체 후보 체인으로 반환한다.
+- 요구사항 입력: Team·Worker 생성 제안서의 `leader_requirement`/`requirement`(`ModelRequirement`)가 "필요 요구사항에 따른 자동 선택"의 입력이 된다.
+
+## 4. 도구와 권한(`src/adw/tools/`)
+| 도구 | 역할 | 제한 |
+|---|---|---|
+| `view_diff`, `read_file_at`, `list_files_at`, `grep_at`, `git_log` | Worker 외 전 역할 | 이 run의 `adw/<run>/` 브랜치, 사용자 기준 브랜치, 커밋 SHA만 허용한다. `-`로 시작하는 인자와 `..`는 거부한다. |
+| `read_file`, `list_files`, `grep`, `write_file`, `edit_file`, `delete_file` | Worker | 자기 worktree 안으로 한정한다. 절대경로, `..` 탈출, 심볼릭 링크 탈출, `.git` 접근은 거부한다. |
+| `run_command` | Worker | shell 없이 argv로 실행한다. 허용목록 접두어만 허용하고, `; | & $ \` < >`와 개행은 거부한다. 타임아웃을 적용하고, KEY/TOKEN/SECRET/PASSWORD가 포함된 환경 변수는 제거한다. `tools.sandbox.kind: docker`이면 worktree만 마운트한 일회용 컨테이너에서 실행한다. |
+
+- `ToolAudit`은 쓰기 가능 도구 호출을 기록한다. E2E 테스트는 이 기록으로 "쓰기는 Worker만"을 검증한다.
+
+## 5. 프롬프트(`src/adw/agents/prompts/`)
+- system 프롬프트는 다음 요소를 이어 붙여 구성한다(`Runtime.llm`).
+  - `common.md`(프로토콜 규칙, 판정 정의, 데이터와 지시의 구분)
+  - 역할 파일
+  - Division을 겸임하는 경우 `division.md`
+  - persona
+  - Rule Department 산출물(`rules.paths`)
+- user 프롬프트 첫 줄에는 `[adw turn=… agent=… work_item=… run=…]` 머리글을 둔다(로그 추적과 FakeProvider 식별용).

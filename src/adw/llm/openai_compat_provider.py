@@ -1,0 +1,92 @@
+"""OpenAI Chat Completions compatible providers.
+
+The same adapter serves OpenAI and every server exposing the OpenAI Chat
+Completions protocol with function tools (DeepSeek, xAI, Mistral, Groq,
+OpenRouter, Ollama, vLLM, ...) by changing ``base_url``.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import openai
+
+from adw.llm.base import (
+    ChatMessage,
+    Completion,
+    CompletionRequest,
+    LLMError,
+    LLMProvider,
+    TokenUsage,
+    ToolCall,
+    TransientLLMError,
+)
+
+
+def _to_wire(system: str, messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    wire: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for msg in messages:
+        if msg.role == "tool":
+            wire.append({"role": "tool", "tool_call_id": msg.tool_call_id, "content": msg.content})
+        elif msg.role == "assistant":
+            # content may only be null next to tool_calls; an empty turn (the executor nudges after it)
+            # gets a placeholder, as in the Anthropic adapter
+            item: dict[str, Any] = {"role": "assistant",
+                                    "content": msg.content or (None if msg.tool_calls else "(no text)")}
+            if msg.tool_calls:
+                item["tool_calls"] = [
+                    {"id": c.id, "type": "function",
+                     "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
+                    for c in msg.tool_calls
+                ]
+            wire.append(item)
+        else:
+            wire.append({"role": "user", "content": msg.content})
+    return wire
+
+
+class OpenAICompatProvider(LLMProvider):
+    def __init__(self, name: str, api_key: str | None, base_url: str | None = None,
+                 max_tokens_param: str = "max_completion_tokens", client: openai.AsyncOpenAI | None = None):
+        self.name = name
+        self.client = client or openai.AsyncOpenAI(api_key=api_key or "not-needed", base_url=base_url)
+        self.max_tokens_param = max_tokens_param
+
+    async def complete(self, request: CompletionRequest) -> Completion:
+        params: dict[str, Any] = {
+            "model": request.model,
+            "messages": _to_wire(request.system, request.messages),
+            self.max_tokens_param: request.max_tokens,
+        }
+        if request.tools:
+            params["tools"] = [
+                {"type": "function",
+                 "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}
+                for t in request.tools
+            ]
+        try:
+            resp = await self.client.chat.completions.create(**params)
+        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as exc:
+            raise TransientLLMError(str(exc)) from exc
+        if not resp.choices:
+            raise LLMError("empty response")
+        choice = resp.choices[0]
+        calls: list[ToolCall] = []
+        for tc in choice.message.tool_calls or []:
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {"__invalid_json__": tc.function.arguments}
+            calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
+        usage = resp.usage
+        return Completion(
+            text=choice.message.content or "",
+            tool_calls=calls,
+            stop_reason=str(choice.finish_reason),
+            usage=TokenUsage(getattr(usage, "prompt_tokens", 0) or 0, getattr(usage, "completion_tokens", 0) or 0),
+            model=resp.model,
+        )
+
+    async def list_models(self) -> list[str]:
+        return [m.id async for m in self.client.models.list()]

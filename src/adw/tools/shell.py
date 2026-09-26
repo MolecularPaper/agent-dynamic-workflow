@@ -1,0 +1,132 @@
+"""Allow-listed command execution inside a Worker worktree (no shell, argv only).
+
+Commands run either directly on the host or, with ``tools.sandbox.kind: docker``, in a throw-away
+container that sees only the worktree.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shlex
+import signal
+import subprocess
+import uuid
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from adw.config import SandboxConfig
+from adw.tools.base import Tool, ToolDenied, schema
+
+log = logging.getLogger(__name__)
+_FORBIDDEN_CHARS = set(";|&$`<>\n")
+_SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+CONTAINER_WORKDIR = "/work"
+
+CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
+
+
+def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
+    for entry in allowed:
+        prefix = shlex.split(entry)
+        if argv[: len(prefix)] == prefix:
+            return True
+    return False
+
+
+def scrubbed_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in _SECRET_HINTS)}
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL the command and everything it started; killing only the wrapper would leave e.g. the
+    test runner of ``npm test`` writing into the worktree that is about to be committed."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:  # pragma: no cover - Windows has no process groups
+            proc.kill()
+    except ProcessLookupError:
+        pass
+
+
+async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
+                on_abort: Callable[[], None] | None = None) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=str(cwd), env=scrubbed_env(),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        _kill_group(proc)
+        await proc.wait()  # reap it, or its transport outlives the event loop
+        if on_timeout is not None:
+            await on_timeout()
+        return 124, f"timed out after {timeout}s"
+    except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
+        try:
+            _kill_group(proc)
+            if on_abort is not None:
+                on_abort()
+        except OSError:  # a failed cleanup must not replace the cancellation (the mailbox would keep running)
+            log.warning("cleanup of a cancelled command failed", exc_info=True)
+        raise
+    return proc.returncode or 0, out.decode("utf-8", "replace")
+
+
+async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+    """Run on the host, in ``cwd``, with secrets removed from the environment."""
+    return await _exec(argv, cwd, timeout)
+
+
+def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> list[str]:
+    """``docker run`` for one command: only ``cwd`` is mounted, no host environment is passed."""
+    uid = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else None
+    args = [cfg.docker_path, "run", "--rm", "--name", name, "--network", cfg.network,
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "-v", f"{cwd.resolve()}:{CONTAINER_WORKDIR}", "-w", CONTAINER_WORKDIR, "-e", "HOME=/tmp"]
+    if uid:
+        args += ["--user", uid]
+    if cfg.memory:
+        args += ["--memory", cfg.memory]
+    if cfg.cpus:
+        args += ["--cpus", str(cfg.cpus)]
+    if cfg.pids_limit:
+        args += ["--pids-limit", str(cfg.pids_limit)]
+    return [*args, *cfg.extra_args, cfg.image, *argv]
+
+
+def command_runner(cfg: SandboxConfig) -> CommandRunner:
+    if cfg.kind == "none":
+        return run_argv
+
+    async def run_in_docker(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+        name = f"adw-{uuid.uuid4().hex[:12]}"
+
+        async def remove() -> None:  # killing the docker CLI does not stop the container
+            await _exec([cfg.docker_path, "rm", "-f", name], cwd, 30)
+
+        def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
+            subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+        return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove, on_abort=remove_now)
+
+    return run_in_docker
+
+
+def shell_tools(root: Path, allowed: list[str], timeout: int, runner: CommandRunner = run_argv) -> list[Tool]:
+    async def run_command(command: str) -> str:
+        if any(c in _FORBIDDEN_CHARS for c in command):
+            raise ToolDenied("shell operators are not allowed; pass a single command")
+        argv = shlex.split(command)
+        if not argv or not _is_allowed(argv, allowed):
+            raise ToolDenied(f"command not in the allow-list: {allowed}")
+        code, output = await runner(argv, root, timeout)
+        return f"exit code {code}\n{output}"
+
+    return [Tool("run_command", f"Run an allow-listed command in the repository root. Allowed prefixes: {allowed}",
+                 schema({"command": {"type": "string"}}), run_command, writes=True)]
