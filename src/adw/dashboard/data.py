@@ -103,7 +103,8 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False) -> d
         "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == "user"),
         "escalations": len(view.of_type(MsgType.ESCALATION)),
         "work_items": {"total": len(items), "approved": sum(1 for i in items if i["approved"])},
-        "open_question": envelope_row(questions[-1]) if questions else None,
+        "open_question": ({**envelope_row(questions[-1]),
+                           "kind": questions[-1].payload.get("kind", "clarification")} if questions else None),
         "pr_url": report.payload.get("pr_url") if report else None,
     }
 

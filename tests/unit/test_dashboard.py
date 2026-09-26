@@ -33,6 +33,8 @@ def test_run_state_follows_the_transcript():
     budget = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="more budget?",
                       payload={"kind": "budget"})
     assert data.run_state(_view(d, q, a, budget)) == "paused_budget"
+    open_question = data.run_summary("r1", _view(d, q, a, budget))["open_question"]
+    assert open_question["id"] == budget.id and open_question["kind"] == "budget"  # the page labels it by kind
     done = Envelope(run="r1", type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done",
                     payload={"pr_url": "https://example/pr/1"})
     assert data.run_state(_view(d, done)) == "finished"
