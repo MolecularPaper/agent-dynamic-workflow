@@ -96,3 +96,40 @@ def _running(pid: int) -> bool:
     except FileNotFoundError:
         return False
     return state not in ("Z", "X")
+
+
+async def test_a_cancelled_command_is_killed_with_everything_it_started(tmp_path):
+    pidfile = tmp_path / "grandchild.pid"
+    task = asyncio.create_task(run_argv(["sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait"], tmp_path, 120))
+    for _ in range(100):  # until the grandchild is running
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        await asyncio.sleep(0.02)
+    task.cancel()  # e.g. Ctrl-C on adw serve: the command's own session no longer receives SIGINT
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        if not _running(pid):
+            break
+        await asyncio.sleep(0.02)
+    assert not _running(pid)
+
+
+async def test_a_cancelled_docker_command_removes_its_container(tmp_path):
+    cfg = SandboxConfig(kind="docker", docker_path=str(fake_docker(tmp_path, sleep=30)))
+    task = asyncio.create_task(command_runner(cfg)(["pytest"], tmp_path, 120))
+    calls = tmp_path / "calls"
+    for _ in range(100):
+        if calls.exists():
+            break
+        await asyncio.sleep(0.02)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if len(calls.read_text().splitlines()) == 2:
+            break
+        await asyncio.sleep(0.02)
+    run, rm = calls.read_text().splitlines()
+    assert rm == f"rm -f {run.split()[run.split().index('--name') + 1]}"

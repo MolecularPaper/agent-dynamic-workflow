@@ -10,6 +10,7 @@ import asyncio
 import os
 import shlex
 import signal
+import subprocess
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -48,8 +49,8 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
-async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None
-                ) -> tuple[int, str]:
+async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
+                on_abort: Callable[[], None] | None = None) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=str(cwd), env=scrubbed_env(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -63,6 +64,11 @@ async def _exec(argv: list[str], cwd: Path, timeout: int, on_timeout: Callable[[
         if on_timeout is not None:
             await on_timeout()
         return 124, f"timed out after {timeout}s"
+    except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
+        _kill_group(proc)
+        if on_abort is not None:
+            on_abort()
+        raise
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
 
@@ -98,7 +104,11 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
         async def remove() -> None:  # killing the docker CLI does not stop the container
             await _exec([cfg.docker_path, "rm", "-f", name], cwd, 30)
 
-        return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove)
+        def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
+            subprocess.Popen([cfg.docker_path, "rm", "-f", name], cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+        return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove, on_abort=remove_now)
 
     return run_in_docker
 
