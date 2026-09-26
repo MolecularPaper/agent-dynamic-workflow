@@ -112,8 +112,8 @@
     S.error = null;
     try {
       if (S.route === "overview" || S.route === "runs" || S.route === "config") {
-        S.overview = await api("/api/overview" + (S.refresh ? "?refresh=1" : ""));
-        S.refresh = false;
+        if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
+        S.overview = await api("/api/overview");
       }
       if (S.route === "runs" && S.run) S.detail = await api("/api/runs/" + encodeURIComponent(S.run));
       if (S.route === "org") S.org = await api("/api/org");

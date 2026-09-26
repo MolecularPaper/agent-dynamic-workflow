@@ -210,9 +210,21 @@ async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, 
         assert res.status_code == 404 and "unknown run" in res.json()["error"]
         assert (await s.client.post("/api/runs/r20260926-999999/cancel", json={})).status_code == 404
         assert loads == []  # no guild scan for an id that is not in the run list
-        await s.messenger.post(_directive("r20260926-000001"))  # e.g. started on Discord meanwhile
+        scans = 0
+        original = s.messenger.list_runs
+
+        async def counted():
+            nonlocal scans
+            scans += 1
+            return await original()
+
+        monkeypatch.setattr(s.messenger, "list_runs", counted)
         s.server.runs_min_refresh = 0.0
-        assert (await s.client.get("/api/runs/r20260926-000001")).status_code == 200
+        for i in range(5):
+            assert (await s.client.get(f"/api/runs/r20260926-99999{i}")).status_code == 404
+        assert scans == 0  # unknown ids never force a rescan either (the cache is younger than its TTL)
+        await s.messenger.post(_directive("r20260926-000001"))  # e.g. started on Discord meanwhile
+        assert (await s.client.get("/api/runs/r20260926-000001")).status_code == 200  # known from its history
 
 
 async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
@@ -230,9 +242,11 @@ async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
             assert (await s.client.get("/api/overview")).status_code == 200
         assert calls == 1  # three polls, one scan of the messenger
         assert (await s.client.get("/api/overview?refresh=1")).status_code == 200
-        assert calls == 1  # a forced refresh still respects the minimum interval
+        assert calls == 1  # a GET can never force a scan (a foreign page could repeat it)
+        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
+        assert calls == 1  # the refresh action still respects the minimum interval
         s.server.runs_min_refresh = 0.0
-        assert (await s.client.get("/api/overview?refresh=1")).status_code == 200
+        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
         assert calls == 2
         res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
         run = res.json()["run"]
@@ -251,10 +265,22 @@ async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
 
         monkeypatch.setattr(s.messenger, "list_runs", slow_scan)
         s.server.runs_min_refresh = 0.0
-        scan = asyncio.create_task(s.client.get("/api/overview?refresh=1"))
+        scan = asyncio.create_task(s.client.post("/api/runs/refresh", json={}))
         await asyncio.sleep(0.05)  # the scan has read the messenger and is still in flight
         run = (await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})).json()["run"]
         assert (await scan).status_code == 200
         runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
         assert run in runs  # the finished scan did not overwrite the run started meanwhile
+
+
+async def test_the_bind_host_is_compared_case_insensitively(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    server = DashboardServer(rt, host="LocalHost", port=0)  # TCPSite resolves the name; Host headers are lowercase
+    await server.start()
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
+            res = await client.get("/api/models", headers={"Host": f"localhost:{server.port}"})
+            assert res.status_code == 200
+    finally:
+        await server.stop()
 

@@ -42,7 +42,7 @@ class DashboardServer:
         """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
         only observes the messenger and git, and ``resume`` is not available."""
         self.rt = runtime
-        self.host, self.port, self.live = host, port, live
+        self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
         self.allowed_hosts = [h.strip().lower() for h in allowed_hosts or [] if h.strip()]
         self.url: str | None = None
         # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
@@ -61,6 +61,7 @@ class DashboardServer:
             web.get("/api/org", self.org),
             web.get("/api/models", self.models),
             web.post("/api/runs", self.start_run),
+            web.post("/api/runs/refresh", self.refresh_runs),
             web.post("/api/runs/{run}/answer", self.answer),
             web.post("/api/runs/{run}/cancel", self.cancel),
             web.post("/api/runs/{run}/resume", self.resume),
@@ -132,9 +133,9 @@ class DashboardServer:
         """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
         if not RUN_ID.fullmatch(run):
             raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
-        if run in await self.run_ids() or (await self.rt.view(run)).directive is not None:
-            return True
-        return run in await self.run_ids(force=True)  # e.g. started on Discord since the last refresh
+        # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
+        # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
+        return run in await self.run_ids() or (await self.rt.view(run)).directive is not None
 
     async def _existing(self, request: web.Request) -> str:
         run = request.match_info["run"]
@@ -154,7 +155,7 @@ class DashboardServer:
         health = self._health()
         paused = set(health.get("paused_runs", []))
         runs = []
-        for run in await self.run_ids(force=request.query.get("refresh") == "1"):
+        for run in await self.run_ids():
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
             runs.append(data.run_summary(run, view, paused_for_limit=run in paused))
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
@@ -204,6 +205,11 @@ class DashboardServer:
                                  "models": data.catalog_rows(self.rt.catalog, available)})
 
     # ------------------------------------------------------------------ actions
+    async def refresh_runs(self, request: web.Request) -> web.Response:
+        """Rescan the messenger for runs now (an action, so a foreign page cannot trigger it with a GET)."""
+        runs = await self.run_ids(force=True)
+        return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
+
     async def start_run(self, request: web.Request) -> web.Response:
         body = await request.json()
         instruction = str(body.get("instruction", "")).strip()
