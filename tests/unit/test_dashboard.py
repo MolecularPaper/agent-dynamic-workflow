@@ -191,7 +191,10 @@ async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch
             assert (await s.client.get("/api/models", headers=headers)).status_code == 200, headers
         res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": "same-origin"})
         assert res.status_code == 200 and loads == ["r20260926-101500"]  # the page itself still loads it
-        assert (await s.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 200  # a link
+        page = await s.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})
+        assert page.status_code == 200  # a link from elsewhere still opens the page ...
+        assert page.headers["X-Frame-Options"] == "DENY"  # ... but never inside another page's frame
+        assert page.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])

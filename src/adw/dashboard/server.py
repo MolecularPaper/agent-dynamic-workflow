@@ -183,7 +183,11 @@ class DashboardServer:
     # ------------------------------------------------------------------ pages
     async def index(self, request: web.Request) -> web.Response:
         html = resources.files("adw.resources").joinpath("dashboard.html").read_text(encoding="utf-8")
-        return web.Response(text=html, content_type="text/html", charset="utf-8")
+        # Not framable: inside a foreign page's iframe the page's own /api/ calls are same-origin, so the
+        # Sec-Fetch-Site guard would not see them and a single misdirected click could run an action.
+        return web.Response(text=html, content_type="text/html", charset="utf-8",
+                            headers={"Content-Security-Policy": "frame-ancestors 'none'",
+                                     "X-Frame-Options": "DENY"})
 
     def _health(self) -> dict[str, Any]:
         return self.rt.health() if self.live else {"live": False}
