@@ -31,6 +31,7 @@
 | `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
 | `dashboard.enabled` | false | true이면 `adw serve`가 관리자 대시보드도 함께 띄운다(`adw serve --dashboard`와 같음) |
 | `dashboard.host` / `port` | `127.0.0.1` / 8765 | 대시보드 바인드 주소. 인증이 없으므로 루프백 주소를 유지한다(09 문서 7절) |
+| `dashboard.allowed_hosts` | 없음 | 루프백 이름과 `host` 외에 허용할 `Host` 헤더 값. `0.0.0.0`·`::` 같은 와일드카드 바인드에는 필수이며, 없으면 시작을 거부한다 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
 

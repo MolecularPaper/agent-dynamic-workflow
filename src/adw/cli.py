@@ -71,7 +71,8 @@ async def _start_dashboard(runtime, host: str | None, port: int | None, live: bo
     from adw.dashboard.server import DashboardServer
 
     cfg = runtime.cfg.dashboard
-    server = DashboardServer(runtime, host=host or cfg.host, port=cfg.port if port is None else port, live=live)
+    server = DashboardServer(runtime, host=host or cfg.host, port=cfg.port if port is None else port, live=live,
+                             allowed_hosts=cfg.allowed_hosts)
     typer.echo(f"dashboard at {await server.start()}")
     return server
 

@@ -5,13 +5,18 @@ the actions ``POST /api/runs`` (start), ``/api/runs/{run}/answer|cancel|resume``
 same ``Runtime`` methods as the slash commands, so they are messenger posts like everything else.
 
 There is no authentication: the server binds to the loopback address by default and refuses
-requests whose ``Host`` is not the address it serves (DNS rebinding); actions require a JSON body,
-which browsers only send cross-origin after a CORS preflight that this server never answers.
+requests whose ``Host`` is neither a loopback name, the bind address nor one of
+``dashboard.allowed_hosts`` (DNS rebinding); a wildcard bind (0.0.0.0, ::) therefore needs
+``allowed_hosts``. Actions require a JSON body, which browsers only send cross-origin after a CORS
+preflight that this server never answers.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from importlib import resources
@@ -19,6 +24,7 @@ from typing import Any
 
 from aiohttp import web
 
+from adw.config import SetupError
 from adw.dashboard import data
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
@@ -26,15 +32,25 @@ from adw.gitops.service import GitError
 
 log = logging.getLogger(__name__)
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
 
 
 class DashboardServer:
-    def __init__(self, runtime, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True):
+    def __init__(self, runtime, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
+                 allowed_hosts: list[str] | None = None):
         """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
         only observes the messenger and git, and ``resume`` is not available."""
         self.rt = runtime
         self.host, self.port, self.live = host, port, live
+        self.allowed_hosts = [h.strip().lower() for h in allowed_hosts or [] if h.strip()]
         self.url: str | None = None
+        # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
+        # polls every few seconds, so the list is cached and refreshed at most once per runs_min_refresh.
+        self.runs_ttl, self.runs_min_refresh = 30.0, 5.0
+        self._runs: list[str] = []
+        self._runs_at: float | None = None
+        self._runs_lock = asyncio.Lock()
         self._runner: web.AppRunner | None = None
         self.app = web.Application(middlewares=[self._guard])
         self.app.add_routes([
@@ -51,6 +67,10 @@ class DashboardServer:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
+        if self.host in WILDCARD and not self.allowed_hosts:
+            raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
+                             "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
+                             "header is refused), or keep the loopback address")
         if self.host not in LOOPBACK:
             log.warning("dashboard on %s is reachable from the network and has no authentication", self.host)
         self._runner = web.AppRunner(self.app, access_log=None)
@@ -59,7 +79,8 @@ class DashboardServer:
         await site.start()
         host, port = self._runner.addresses[0][:2]
         self.port = port
-        self.url = f"http://{'[' + host + ']' if ':' in host else host}:{port}/"
+        shown = self.allowed_hosts[0] if self.host in WILDCARD else host
+        self.url = f"http://{'[' + shown + ']' if ':' in shown and not shown.startswith('[') else shown}:{port}/"
         return self.url
 
     async def stop(self) -> None:
@@ -70,9 +91,10 @@ class DashboardServer:
     # ------------------------------------------------------------------ guard
     @web.middleware
     async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-        hostname = request.url.host or ""
-        if hostname not in LOOPBACK and hostname != self.host:
-            return web.json_response({"error": f"unexpected Host {request.host!r}"}, status=421)
+        hostname = (request.url.host or "").lower()
+        if hostname not in LOOPBACK and hostname != self.host and hostname not in self.allowed_hosts:
+            return web.json_response({"error": f"unexpected Host {request.host!r}: add it to dashboard.allowed_hosts"},
+                                     status=421)
         if request.method == "POST" and request.content_type != "application/json":
             return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
                                      status=415)
@@ -86,6 +108,34 @@ class DashboardServer:
             log.exception("dashboard request %s failed", request.path)
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
+    # ------------------------------------------------------------------ run list
+    async def run_ids(self, force: bool = False) -> list[str]:
+        async with self._runs_lock:
+            age = None if self._runs_at is None else time.monotonic() - self._runs_at
+            if age is not None and (age < self.runs_min_refresh or (not force and age < self.runs_ttl)):
+                return self._runs
+            self._runs = sorted(set(await self.rt.messenger.list_runs()))
+            self._runs_at = time.monotonic()
+            return self._runs
+
+    def _remember_run(self, run: str) -> None:
+        if run not in self._runs:
+            self._runs = sorted([*self._runs, run])
+
+    async def _known_run(self, run: str) -> bool:
+        """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
+        if not RUN_ID.fullmatch(run):
+            raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
+        if run in await self.run_ids() or (await self.rt.view(run)).directive is not None:
+            return True
+        return run in await self.run_ids(force=True)  # e.g. started on Discord since the last refresh
+
+    async def _existing(self, request: web.Request) -> str:
+        run = request.match_info["run"]
+        if not await self._known_run(run):
+            raise web.HTTPNotFound(text=f'{{"error": "unknown run {run}"}}', content_type="application/json")
+        return run
+
     # ------------------------------------------------------------------ pages
     async def index(self, request: web.Request) -> web.Response:
         html = resources.files("adw.resources").joinpath("dashboard.html").read_text(encoding="utf-8")
@@ -98,13 +148,15 @@ class DashboardServer:
         health = self._health()
         paused = set(health.get("paused_runs", []))
         runs = []
-        for run in await self.rt.messenger.list_runs():
+        for run in await self.run_ids(force=request.query.get("refresh") == "1"):
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
             runs.append(data.run_summary(run, view, paused_for_limit=run in paused))
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
         cfg = self.rt.cfg
+        age = 0.0 if self._runs_at is None else time.monotonic() - self._runs_at
         return web.json_response({
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "runs_age_seconds": round(age, 1),
             "project": cfg.project,
             "config": data.config_summary(cfg),
             "health": health,
@@ -116,7 +168,7 @@ class DashboardServer:
         })
 
     async def run(self, request: web.Request) -> web.Response:
-        run = request.match_info["run"]
+        run = await self._existing(request)
         view = await self.rt.loaded_view(run)
         git = self.rt.git
         worktrees = await git.out("worktree", "list", "--porcelain")
@@ -153,6 +205,7 @@ class DashboardServer:
         if not instruction:
             return web.json_response({"error": "instruction is required"}, status=400)
         run = await self.rt.start_run(base, instruction, "dashboard")
+        self._remember_run(run)
         return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
 
     async def answer(self, request: web.Request) -> web.Response:
@@ -161,15 +214,15 @@ class DashboardServer:
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
         budget = body.get("budget_usd")
-        result = await self.rt.answer(request.match_info["run"], text, float(budget) if budget else None)
+        result = await self.rt.answer(await self._existing(request), text, float(budget) if budget else None)
         return web.json_response({"result": result})
 
     async def cancel(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": await self.rt.cancel(request.match_info["run"])})
+        return web.json_response({"result": await self.rt.cancel(await self._existing(request))})
 
     async def resume(self, request: web.Request) -> web.Response:
         if not self.live:
             return web.json_response({"error": "resume needs the process that runs the agents: use "
                                                "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
                                      status=409)
-        return web.json_response({"result": await self.rt.resume_command(request.match_info["run"])})
+        return web.json_response({"result": await self.rt.resume_command(await self._existing(request))})

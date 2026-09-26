@@ -140,6 +140,9 @@ class DashboardConfig(BaseModel):
     enabled: bool = False  # also serve it from `adw serve`
     host: str = "127.0.0.1"
     port: int = 8765
+    # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
+    # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
+    allowed_hosts: list[str] = Field(default_factory=list)
 
 
 class AdwConfig(BaseModel):

@@ -173,3 +173,69 @@ async def test_the_server_reports_its_url(repo, host):
             assert url == f"http://127.0.0.1:{server.port}/"
     finally:
         await server.stop()
+
+
+async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
+    from adw.config import SetupError
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    with pytest.raises(SetupError, match="allowed_hosts"):
+        await DashboardServer(rt, host="0.0.0.0", port=0).start()
+
+    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5", "Adw.Example"])
+    url = await server.start()
+    try:
+        assert url == f"http://192.168.1.5:{server.port}/"  # the address browsers use, not 0.0.0.0
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
+            for host in (f"192.168.1.5:{server.port}", "adw.example", "localhost"):
+                res = await client.get("/api/models", headers={"Host": host})
+                assert res.status_code == 200, host
+            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
+            assert res.status_code == 421 and "allowed_hosts" in res.json()["error"]
+    finally:
+        await server.stop()
+
+
+async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, monkeypatch):
+    async with _Server(repo) as s:
+        loads: list[str] = []
+
+        async def load_run(run):
+            loads.append(run)
+
+        monkeypatch.setattr(s.messenger, "load_run", load_run)
+        assert (await s.client.get("/api/runs/..%2Fetc")).status_code == 400
+        assert (await s.client.get("/api/runs/W1;rm")).status_code == 400
+        res = await s.client.get("/api/runs/r20260926-999999")
+        assert res.status_code == 404 and "unknown run" in res.json()["error"]
+        assert (await s.client.post("/api/runs/r20260926-999999/cancel", json={})).status_code == 404
+        assert loads == []  # no guild scan for an id that is not in the run list
+        await s.messenger.post(_directive("r20260926-000001"))  # e.g. started on Discord meanwhile
+        s.server.runs_min_refresh = 0.0
+        assert (await s.client.get("/api/runs/r20260926-000001")).status_code == 200
+
+
+async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
+    async with _Server(repo) as s:
+        calls = 0
+        original = s.messenger.list_runs
+
+        async def counted():
+            nonlocal calls
+            calls += 1
+            return await original()
+
+        monkeypatch.setattr(s.messenger, "list_runs", counted)
+        for _ in range(3):
+            assert (await s.client.get("/api/overview")).status_code == 200
+        assert calls == 1  # three polls, one scan of the messenger
+        assert (await s.client.get("/api/overview?refresh=1")).status_code == 200
+        assert calls == 1  # a forced refresh still respects the minimum interval
+        s.server.runs_min_refresh = 0.0
+        assert (await s.client.get("/api/overview?refresh=1")).status_code == 200
+        assert calls == 2
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
+        run = res.json()["run"]
+        runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
+        assert run in runs and calls == 2  # a run started here is listed without another scan
+

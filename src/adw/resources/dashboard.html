@@ -111,7 +111,10 @@
   async function load() {
     S.error = null;
     try {
-      if (S.route === "overview" || S.route === "runs" || S.route === "config") S.overview = await api("/api/overview");
+      if (S.route === "overview" || S.route === "runs" || S.route === "config") {
+        S.overview = await api("/api/overview" + (S.refresh ? "?refresh=1" : ""));
+        S.refresh = false;
+      }
       if (S.route === "runs" && S.run) S.detail = await api("/api/runs/" + encodeURIComponent(S.run));
       if (S.route === "org") S.org = await api("/api/org");
       if (S.route === "models") S.models = await api("/api/models");
@@ -142,8 +145,9 @@
   }
 
   function runsTable(runs) {
-    if (!runs.length) return '<p class="muted">run이 없습니다.</p>';
-    return `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
+    const bar = `<div class="toolbar"><button data-refresh>목록 새로고침</button><span class="muted">목록은 메신저에서 ${Math.round(S.overview.runs_age_seconds)}초 전에 읽었습니다(최대 30초 캐시). 상태와 비용은 매 갱신마다 계산됩니다.</span></div>`;
+    if (!runs.length) return bar + '<p class="muted">run이 없습니다.</p>';
+    return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
       <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
       runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state)}
         ${r.errors ? `<span class="chip bad">오류 ${r.errors}</span>` : ""}${r.escalations ? `<span class="chip warn">에스컬레이션 ${r.escalations}</span>` : ""}</td>
@@ -286,6 +290,7 @@
       if (a === "cancel" && !confirm(`run ${S.run}을(를) 취소합니까?`)) return;
       act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(S.run) + "/" + a, {}));
     }));
+    document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
     const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
     const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
   }
