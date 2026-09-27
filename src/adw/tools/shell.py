@@ -17,11 +17,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from adw.config import SandboxConfig
+from adw.secrets import SECRET_HINTS
 from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
-_SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+_SECRET_HINTS = SECRET_HINTS  # the same words the dashboard's secret store requires in a variable name
 CONTAINER_WORKDIR = "/work"
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]

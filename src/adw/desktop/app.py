@@ -59,7 +59,7 @@ async def start_all(controller: AppController, port: int) -> str:
             raise
         server = build_server(controller, 0)
         url = await server.start()
-    controller.secrets.export()
+    controller.export_secrets()
     if controller.project is not None:
         controller.created = init_project(controller.project)  # a `--project` given on the command line
         if controller.auto_start:
@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
 
     controller = AppController()
     controller.load_state()
-    controller.secrets.export()  # saved keys are in effect (and shown as set) before any runtime starts
+    controller.export_secrets()  # saved keys are in effect (and shown as set) before any runtime starts
     if args.project is not None:
         root = args.project.expanduser().resolve()
         if not (root / ".git").exists():

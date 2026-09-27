@@ -41,6 +41,7 @@ class AppController:
         self.messenger: Any = None
         self.state = "stopped"  # stopped | starting | running | stopping | error
         self.error: str | None = None
+        self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
         self.created: list[str] = []  # files init_project created for the current project
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
@@ -83,11 +84,21 @@ class AppController:
                         "error": self.error},
             "auto_start": self.auto_start,
             "native_dialog": self.window is not None,
-            "secrets_path": str(self.secrets.path),
+            "secrets_path": str(self.secrets.path), "secrets_error": self.secrets_error,
             "state_path": str(self.state_path),
             "home": str(Path.home()),
             "frozen": bool(getattr(sys, "frozen", False)),
         }
+
+    def export_secrets(self) -> None:
+        """Put the saved secrets into the environment; a file that cannot be read is a panel message, the
+        application still starts (settings and the secrets page stay usable for repairing it)."""
+        try:
+            self.secrets.export()
+            self.secrets_error = None
+        except SetupError as exc:
+            self.secrets_error = str(exc)
+            log.warning("%s", exc)
 
     # ------------------------------------------------------------------ project
     async def open_project(self, path: str) -> dict[str, Any]:
@@ -136,7 +147,7 @@ class AppController:
         messenger = None
         try:
             cfg = AdwConfig.load(self.project)
-            self.secrets.export()
+            self.secrets.export()  # a SetupError here ends the start like any other (shown as the runtime error)
             messenger = self._messenger_factory(cfg, self.mode)
             runtime = build_runtime(self.project, messenger, cfg, require_providers=self.mode == "serve")
             if self.mode == "serve":

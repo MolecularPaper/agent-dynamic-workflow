@@ -151,6 +151,10 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         assert res.status_code == 200, res.text
         saved = AdwConfig.load(repo)
         assert saved.workflow.budget_usd == 7 and saved.models.strategy == "quality_first"
+        # A YAML date in a file that fails validation is shown as text, not a 500.
+        (repo / CONFIG_PATH).write_text("project: 2026-09-27\nworkflow:\n  budget_usd: abc\n")
+        res = await d.client.get("/api/settings")
+        assert res.status_code == 200 and res.json()["config"]["project"] == "2026-09-27"
         assert form_sections(AdwConfig())[0]["fields"][0]["path"] == "project"
 
 
@@ -279,6 +283,30 @@ async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, 
             rows = {r["name"]: r for r in (await client.get("/api/secrets")).json()["secrets"]}
             assert rows["DISCORD_BOT_TOKEN"]["source"] == "store" and rows["DISCORD_BOT_TOKEN"]["hint"] == "…cdef"
             assert (await client.get("/api/overview")).status_code == 409
+    finally:
+        await ctl.shutdown()
+        await ctl.server.stop()
+
+
+
+async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, repo, monkeypatch):
+    from adw.desktop.app import start_all
+
+    store_path = tmp_path / "home/secrets.yaml"
+    store_path.parent.mkdir()
+    store_path.write_text("DISCORD_BOT_TOKEN: [\n")
+    ctl = AppController(state_path=tmp_path / "home/desktop.json", secrets=SecretStore(store_path))
+    ctl.project = repo
+    ctl.auto_start = False
+    url = await start_all(ctl, 0)
+    try:
+        async with httpx.AsyncClient(base_url=url) as client:
+            status = (await client.get("/api/app/status")).json()
+            assert "secrets.yaml" in status["secrets_error"]
+            assert (await client.get("/api/settings")).status_code == 200  # repairable from the page
+            assert (await client.get("/api/secrets")).status_code == 400
+            store_path.write_text("")
+            assert (await client.get("/api/secrets")).status_code == 200
     finally:
         await ctl.shutdown()
         await ctl.server.stop()

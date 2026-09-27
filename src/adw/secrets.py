@@ -17,20 +17,32 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from adw.config import AdwConfig
+from adw.config import AdwConfig, SetupError
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
-# of every child process, so a value stored here can never reach a Worker command, git or docker. It also
-# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
+# of every child process (it imports this constant), so a value stored here can never reach a Worker command,
+# git or docker. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD,
+# PYTHONPATH, HOME, ...
 SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 MAX_VALUE_CHARS = 4096
 HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
+
+
+# What the process environment held before the store first replaced a variable (process-wide: every
+# SecretStore instance shares it). delete() restores it, so
+# removing a saved value falls back to the shell's value instead of leaving the variable unset.
+_inherited: dict[str, str | None] = {}
+
+
+def _remember(env: MutableMapping[str, str], name: str) -> None:
+    _inherited.setdefault(name, env.get(name))
 
 
 def adw_home() -> Path:
@@ -66,11 +78,16 @@ class SecretStore:
 
     # ------------------------------------------------------------------ file
     def load(self) -> dict[str, str]:
+        """The saved values; a file that cannot be read is a ``SetupError`` (one line from the CLI, 400 from
+        the dashboard) with the path to repair, not a traceback."""
         if not self.path.exists():
             return {}
-        data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+        try:
+            data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
         if not isinstance(data, dict):
-            raise ValueError(f"{self.path}: the top level must be a mapping of variable names to values")
+            raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
         return {str(k): str(v) for k, v in data.items() if v is not None and str(v) != ""}
 
     def _write(self, values: dict[str, str]) -> None:
@@ -116,11 +133,13 @@ class SecretStore:
         values = self.load()
         values[name] = value
         self._write(values)
-        (os.environ if environ is None else environ)[name] = value
+        env = os.environ if environ is None else environ
+        _remember(env, name)
+        env[name] = value
 
     def delete(self, name: str, environ: dict[str, str] | None = None) -> bool:
-        """Forget ``name``; also unsets it in ``environ`` when the store was its source. Returns whether
-        the store held it."""
+        """Forget ``name``. When the store was its source in ``environ``, the variable goes back to the value
+        the process inherited (the shell's), or is unset when there was none. Returns whether the store held it."""
         self.check_name(name)
         values = self.load()
         stored = values.pop(name, None)
@@ -129,7 +148,11 @@ class SecretStore:
         self._write(values)
         env = os.environ if environ is None else environ
         if env.get(name) == stored:
-            del env[name]
+            original = _inherited.pop(name, None)
+            if original is not None:
+                env[name] = original
+            else:
+                del env[name]
         return True
 
     def export(self, environ: dict[str, str] | None = None) -> list[str]:
@@ -138,6 +161,7 @@ class SecretStore:
         env = os.environ if environ is None else environ
         values = self.load()
         for name, value in values.items():
+            _remember(env, name)
             env[name] = value
         return sorted(values)
 

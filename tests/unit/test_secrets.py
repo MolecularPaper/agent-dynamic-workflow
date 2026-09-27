@@ -6,8 +6,14 @@ import stat
 import pytest
 import yaml
 
-from adw.config import AdwConfig, ProviderConfig
+from adw import secrets
+from adw.config import AdwConfig, ProviderConfig, SetupError
 from adw.secrets import SecretStore, secret_names
+
+
+@pytest.fixture(autouse=True)
+def _fresh_inherited(monkeypatch):
+    monkeypatch.setattr(secrets, "_inherited", {})  # what "the process" inherited is per test here
 
 
 def test_store_round_trip_is_owner_only_and_exports_to_the_environment(tmp_path):
@@ -34,6 +40,32 @@ def test_store_round_trip_is_owner_only_and_exports_to_the_environment(tmp_path)
     assert env["OPENAI_API_KEY"] == "shell-value"  # only a value the store put there is removed
 
 
+def test_deleting_a_saved_value_restores_the_inherited_environment_value(tmp_path):
+    """The store is exported at process start over the shell's variables; deleting a saved value must
+    fall back to the shell's value (source: environment), not leave the variable unset."""
+    store = SecretStore(tmp_path / "s.yaml")
+    store.set("OPENAI_API_KEY", "sk-stored-0123456789", environ={})  # saved in an earlier session...
+    secrets._inherited.clear()  # ...that is, by another process
+    env = {"OPENAI_API_KEY": "sk-shell-0123456789"}
+    cfg = AdwConfig(project="p")
+    assert SecretStore(tmp_path / "s.yaml").export(env) == ["OPENAI_API_KEY"]  # another instance, as the CLI does
+    rows = {r["name"]: r for r in store.status(cfg, environ=env)}
+    assert rows["OPENAI_API_KEY"]["source"] == "store"
+    assert store.delete("OPENAI_API_KEY", environ=env) is True
+    assert env["OPENAI_API_KEY"] == "sk-shell-0123456789"
+    rows = {r["name"]: r for r in store.status(cfg, environ=env)}
+    assert rows["OPENAI_API_KEY"] == {"name": "OPENAI_API_KEY", "used_by": ["models.providers.openai"], "set": True,
+                                      "source": "environment", "hint": "…6789"}
+    # set() over a shell value, then delete: the same fallback
+    store.set("OPENAI_API_KEY", "sk-new-0123456789", environ=env)
+    store.delete("OPENAI_API_KEY", environ=env)
+    assert env["OPENAI_API_KEY"] == "sk-shell-0123456789"
+    # no inherited value: the variable is unset
+    store.set("GITHUB_TOKEN", "ghp-0123456789ab", environ=env)
+    store.delete("GITHUB_TOKEN", environ=env)
+    assert "GITHUB_TOKEN" not in env
+
+
 def test_store_rejects_bad_names_and_values(tmp_path):
     store = SecretStore(tmp_path / "s.yaml")
     for name in ("path", "LD_PRELOAD=x", "", "A B", "1KEY"):
@@ -53,8 +85,22 @@ def test_store_rejects_bad_names_and_values(tmp_path):
         store.set("KEY", "a\nb", environ={})
     assert not store.path.exists()
     store.path.write_text("- not a mapping\n")
-    with pytest.raises(ValueError, match="mapping"):
+    with pytest.raises(SetupError, match="mapping"):
         store.load()
+    store.path.write_text("KEY: [\n")
+    with pytest.raises(SetupError, match="cannot read the saved secrets"):  # one line, not a traceback
+        store.export({})
+
+
+def test_the_secret_words_are_the_ones_scrubbed_from_child_processes():
+    from adw.tools import shell
+
+    assert shell._SECRET_HINTS is secrets.SECRET_HINTS
+    env = {"DEEPSEEK_API_KEY": "x", "DISCORD_BOT_TOKEN": "y", "PATH": "/bin"}
+    scrubbed = {k: v for k, v in env.items() if not any(h in k for h in secrets.SECRET_HINTS)}
+    assert scrubbed == {"PATH": "/bin"}
+    for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN"):
+        assert SecretStore.check_name(name) == name  # every storable name is a scrubbed name
 
 
 def test_status_names_only_the_variables_the_configuration_uses_and_never_values(tmp_path):

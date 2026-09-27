@@ -228,3 +228,15 @@ def test_cli_commands_export_the_saved_secrets_before_reading_the_config(tmp_pat
     result = runner.invoke(app, ["models", "check", "--project", str(root)])
     assert result.exit_code == 0 and "hierarchy OK" in result.output  # the key came from $ADW_HOME/secrets.yaml
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+
+
+def test_an_unreadable_secrets_file_ends_a_command_with_one_line(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/secrets.yaml").write_text("ANTHROPIC_API_KEY: [\n")
+    result = runner.invoke(app, ["models", "list", "--project", str(root)])
+    assert result.exit_code == 1
+    assert "error:" in result.output + (result.stderr or "") and "secrets.yaml" in result.output + (result.stderr or "")
+    assert "Traceback" not in result.output + (result.stderr or "")

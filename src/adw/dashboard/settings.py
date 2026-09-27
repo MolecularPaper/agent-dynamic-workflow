@@ -127,7 +127,9 @@ def json_safe(value: Any) -> Any:
         return {k: json_safe(v) for k, v in value.items()}
     if isinstance(value, list):
         return [json_safe(v) for v in value]
-    return value
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    return str(value)  # e.g. a YAML date in a file that failed validation: shown as text, never a 500
 
 
 def config_json(cfg: AdwConfig) -> dict[str, Any]:
