@@ -48,18 +48,21 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
     return providers
 
 
-def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None):
+def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None, *,
+                  require_providers: bool = True):
+    """``require_providers=False`` builds a runtime that only reads and posts messages (the standalone
+    dashboard): no LLM key or Docker is needed, and its handlers must not be started."""
     from adw.orchestration.runtime import Runtime
 
     cfg = cfg or AdwConfig.load(project_root)
     catalog = load_catalog(cfg, project_root)
     providers = build_providers(cfg, catalog)
-    if "anthropic" not in providers:
+    if require_providers and "anthropic" not in providers:
         raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
                          "models.providers.anthropic.kind to claude_code to use the Claude Code login "
                          "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
     sandbox = cfg.tools.sandbox
-    if sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
+    if require_providers and sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
         raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
                          "or set tools.sandbox.kind to none")
     router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)

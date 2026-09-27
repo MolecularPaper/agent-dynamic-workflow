@@ -130,7 +130,7 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
             await _exec([cfg.docker_path, "rm", "-f", name], None, 30)
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
-            subprocess.Popen([cfg.docker_path, "rm", "-f", name], stdin=subprocess.DEVNULL,
+            subprocess.Popen([cfg.docker_path, "rm", "-f", name], env=scrubbed_env(), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
         return await _exec(docker_argv(cfg, argv, cwd, name), cwd, timeout, on_timeout=remove, on_abort=remove_now)

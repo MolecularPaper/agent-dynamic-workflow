@@ -41,7 +41,8 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | [06-recovery](06-recovery.md) | 상태 도출, 멱등성, 재개 |
 | [07-security-cost](07-security-cost.md) | 보안 경계, 비용 통제 |
 | [08-configuration](08-configuration.md) | 설정 파일과 환경 변수 |
-| [09-operations](09-operations.md) | 설치, Discord 설정, 운영 절차, 검증 한계 |
+| [09-operations](09-operations.md) | 설치, Discord 설정, 운영 절차, 관리자 대시보드, 검증 한계 |
+| [10-completeness](10-completeness.md) | 기획서·설계 항목별 구현 위치와 검증 테스트 대응표 |
 | [references](references.md) | 출처 목록 |
 | [open-questions](open-questions.md) | 사용자 확인이 필요한 항목 |
 | [plan](plan.md) | 승인된 설계 계획(원본) |
@@ -57,6 +58,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 도구 | `src/adw/tools/` |
 | Git | `src/adw/gitops/` |
 | CLI | `src/adw/cli.py` |
+| 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: HTTP), 페이지 `src/adw/resources/dashboard.html` |
 | 테스트 | `tests/unit/`, `tests/integration/` |
 
 ## 6. 계획 대비 변경 사항

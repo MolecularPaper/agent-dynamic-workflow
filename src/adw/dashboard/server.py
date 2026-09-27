@@ -1,0 +1,293 @@
+"""HTTP server of the admin dashboard (aiohttp, which discord.py already depends on).
+
+Endpoints: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``, and
+the actions ``POST /api/runs`` (start), ``/api/runs/{run}/answer|cancel|resume``. Actions go through the
+same ``Runtime`` methods as the slash commands, so they are messenger posts like everything else.
+
+There is no authentication: the server binds to the loopback address by default and refuses
+requests whose ``Host`` is neither a loopback name, the bind address nor one of
+``dashboard.allowed_hosts`` (DNS rebinding); a wildcard bind (0.0.0.0, ::) therefore needs
+``allowed_hosts``. Actions require a JSON body, which browsers only send cross-origin after a CORS
+preflight that this server never answers. Reads have a side effect too (the first request for a run
+this process has not loaded fetches its history), so every ``/api/`` request a browser marks as coming
+from another site (``Sec-Fetch-Site: cross-site`` or ``same-site``, which a ``no-cors`` GET carries even
+though it has no ``Origin`` header) is refused with 403; the page's own requests are ``same-origin`` and
+non-browser clients send no such header.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from importlib import resources
+from typing import Any
+
+from aiohttp import web
+from yarl import URL
+
+from adw.config import SetupError
+from adw.dashboard import data
+from adw.domain.org import REGISTRY_PATH, OrgRegistry
+from adw.domain.seed import default_registry
+from adw.gitops.service import GitError
+
+log = logging.getLogger(__name__)
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
+SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
+GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
+
+
+def host_of(entry: str) -> str | None:
+    """The host name of an ``allowed_hosts`` entry, as ``request.url.host`` reports it: lowercase, without
+    scheme, port, path or IPv6 brackets. ``192.168.1.5:8765``, ``http://adw.example/`` and ``[::1]:8765``
+    are accepted; anything without a host is ``None``."""
+    text = entry.strip()
+    candidates = [text if "://" in text else f"//{text}"]
+    if "://" not in text and text.count(":") > 1 and not text.startswith("["):
+        candidates.append(f"//[{text}]")  # a bare IPv6 address, as `ip addr` prints it and dashboard.host takes it
+    for candidate in candidates:
+        try:
+            url = URL(candidate)
+        except ValueError:
+            continue
+        if url.host:
+            return url.host.lower()
+    return None
+
+
+class DashboardServer:
+    def __init__(self, runtime, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
+                 allowed_hosts: list[str] | None = None):
+        """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
+        only observes the messenger and git, and ``resume`` is not available."""
+        self.rt = runtime
+        self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
+        self.allowed_hosts = [h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h]
+        self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
+        self.url: str | None = None
+        # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
+        # polls every few seconds, so the list is cached and refreshed at most once per runs_min_refresh.
+        self.runs_ttl, self.runs_min_refresh = 30.0, 5.0
+        self._runs: list[str] = []
+        self._runs_at: float | None = None
+        self._runs_lock = asyncio.Lock()
+        self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
+        self._runner: web.AppRunner | None = None
+        self.app = web.Application(middlewares=[self._guard])
+        self.app.add_routes([
+            web.get("/", self.index),
+            web.get("/api/overview", self.overview),
+            web.get("/api/runs/{run}", self.run),
+            web.get("/api/org", self.org),
+            web.get("/api/models", self.models),
+            web.post("/api/runs", self.start_run),
+            web.post("/api/runs/refresh", self.refresh_runs),
+            web.post("/api/runs/{run}/answer", self.answer),
+            web.post("/api/runs/{run}/cancel", self.cancel),
+            web.post("/api/runs/{run}/resume", self.resume),
+        ])
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> str:
+        if self._bad_hosts:
+            raise SetupError(f"dashboard.allowed_hosts entries without a host name: {self._bad_hosts}")
+        if self.host in WILDCARD and not self.allowed_hosts:
+            raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
+                             "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
+                             "header is refused), or keep the loopback address")
+        if self.host not in LOOPBACK:
+            log.warning("dashboard on %s is reachable from the network and has no authentication", self.host)
+        self._runner = web.AppRunner(self.app, access_log=None)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, self.host, self.port)
+        try:
+            await site.start()
+        except OSError as exc:  # e.g. the port of another adw process: one line, like every other startup failure
+            await self._runner.cleanup()
+            self._runner = None
+            raise SetupError(f"dashboard cannot listen on {self.host}:{self.port} ({exc}); another adw process "
+                             "may already serve it: stop it or set dashboard.port") from exc
+        host, port = self._runner.addresses[0][:2]
+        self.port = port
+        shown = self.allowed_hosts[0] if self.host in WILDCARD else host  # both without brackets or port
+        self.url = f"http://{'[' + shown + ']' if ':' in shown else shown}:{port}/"
+        return self.url
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+
+    # ------------------------------------------------------------------ guard
+    @web.middleware
+    async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
+        hostname = (request.url.host or "").lower()
+        if hostname not in LOOPBACK and hostname != self.host and hostname not in self.allowed_hosts:
+            return web.json_response({"error": f"unexpected Host {request.host!r}: add {hostname!r} to "
+                                               "dashboard.allowed_hosts"}, status=421)
+        site = request.headers.get("Sec-Fetch-Site", "").lower()
+        if request.path.startswith("/api/") and site not in SAME_SITE:
+            return web.json_response({"error": f"cross-site request refused (Sec-Fetch-Site: {site})"}, status=403)
+        if request.method == "POST" and request.content_type != "application/json":
+            return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
+                                     status=415)
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except (GitError, ValueError, KeyError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
+            log.exception("dashboard request %s failed", request.path)
+            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+    # ------------------------------------------------------------------ run list
+    async def run_ids(self, force: bool = False) -> list[str]:
+        async with self._runs_lock:
+            age = None if self._runs_at is None else time.monotonic() - self._runs_at
+            if age is not None and (age < self.runs_min_refresh or (not force and age < self.runs_ttl)):
+                return self._runs
+            scanned = set(await self.rt.messenger.list_runs())
+            self._started_here -= scanned  # a run the messenger lists no longer needs the local memory
+            self._runs = sorted(scanned | self._started_here)
+            self._runs_at = time.monotonic()
+            return self._runs
+
+    def _remember_run(self, run: str) -> None:
+        """A scan that was already in flight read the messenger before this run existed; keeping the id
+        aside makes the union above list the run whichever finishes first."""
+        self._started_here.add(run)
+        if run not in self._runs:
+            self._runs = sorted([*self._runs, run])
+
+    async def _known_run(self, run: str) -> bool:
+        """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
+        if not RUN_ID.fullmatch(run):
+            raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
+        # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
+        # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
+        return run in await self.run_ids() or (await self.rt.view(run)).directive is not None
+
+    async def _existing(self, request: web.Request) -> str:
+        run = request.match_info["run"]
+        if not await self._known_run(run):
+            raise web.HTTPNotFound(text=f'{{"error": "unknown run {run}"}}', content_type="application/json")
+        return run
+
+    # ------------------------------------------------------------------ pages
+    async def index(self, request: web.Request) -> web.Response:
+        html = resources.files("adw.resources").joinpath("dashboard.html").read_text(encoding="utf-8")
+        # Not framable: inside a foreign page's iframe the page's own /api/ calls are same-origin, so the
+        # Sec-Fetch-Site guard would not see them and a single misdirected click could run an action.
+        return web.Response(text=html, content_type="text/html", charset="utf-8",
+                            headers={"Content-Security-Policy": "frame-ancestors 'none'",
+                                     "X-Frame-Options": "DENY"})
+
+    def _health(self) -> dict[str, Any]:
+        return self.rt.health() if self.live else {"live": False}
+
+    async def overview(self, request: web.Request) -> web.Response:
+        health = self._health()
+        paused = set(health.get("paused_runs", []))
+        runs = []
+        for run in await self.run_ids():
+            view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
+            runs.append(data.run_summary(run, view, paused_for_limit=run in paused))
+        runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
+        cfg = self.rt.cfg
+        age = 0.0 if self._runs_at is None else time.monotonic() - self._runs_at
+        return web.json_response({
+            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "runs_age_seconds": round(age, 1),
+            "project": cfg.project,
+            "config": data.config_summary(cfg),
+            "health": health,
+            "runs": runs,
+            "totals": {"runs": len(runs), "cost_usd": round(sum(r.get("cost_usd", 0) for r in runs), 6),
+                       "in_progress": sum(1 for r in runs if r["state"] == "in_progress"),
+                       "waiting": sum(1 for r in runs if r["state"].startswith(("waiting", "paused"))),
+                       "finished": sum(1 for r in runs if r["state"] == "finished")},
+        })
+
+    async def run(self, request: web.Request) -> web.Response:
+        run = await self._existing(request)
+        view = await self.rt.loaded_view(run)
+        git = self.rt.git
+        worktrees = await git.out("worktree", "list", "--porcelain")
+        with_worktree = {line[len("branch refs/heads/"):] for line in worktrees.splitlines()
+                         if line.startswith("branch refs/heads/")}
+        branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(f"adw/{run}/")]
+        org = self.rt.org_of(run)
+        if org is None and view.directive is not None:
+            text = await git.read_file(f"adw/{run}/_base", REGISTRY_PATH) if branches else None
+            org = OrgRegistry.from_yaml(text) if text else None
+        paused = run in set(self._health().get("paused_runs", []))
+        return web.json_response(data.run_detail(run, view, branches=branches,
+                                                 org_summary=org.summary() if org else None,
+                                                 paused_for_limit=paused))
+
+    async def org(self, request: web.Request) -> web.Response:
+        ref = request.query.get("ref", "HEAD")
+        if not GIT_REF.fullmatch(ref):
+            return web.json_response({"error": f"invalid git ref {ref!r}"}, status=400)
+        text = await self.rt.git.read_file(ref, REGISTRY_PATH)
+        org = OrgRegistry.from_yaml(text) if text else default_registry()
+        return web.json_response({"ref": ref, "from_registry": text is not None,
+                                 **data.org_tree(org, self.rt.catalog)})
+
+    async def models(self, request: web.Request) -> web.Response:
+        cfg = self.rt.cfg
+        available = {n for n, p in cfg.models.providers.items() if p.available()}
+        return web.json_response({"management_model": cfg.models.management_model, "strategy": cfg.models.strategy,
+                                 "models": data.catalog_rows(self.rt.catalog, available)})
+
+    # ------------------------------------------------------------------ actions
+    async def refresh_runs(self, request: web.Request) -> web.Response:
+        """Rescan the messenger for runs now (an action, so a foreign page cannot trigger it with a GET)."""
+        runs = await self.run_ids(force=True)
+        return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
+
+    async def start_run(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        instruction = str(body.get("instruction", "")).strip()
+        base = str(body.get("base_branch", "main")).strip() or "main"
+        if not instruction:
+            return web.json_response({"error": "instruction is required"}, status=400)
+        run = await self.rt.start_run(base, instruction, "dashboard")
+        self._remember_run(run)
+        return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
+
+    async def answer(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        if not text:
+            return web.json_response({"error": "text is required"}, status=400)
+        budget = body.get("budget_usd")
+        run = await self._existing(request)
+        # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
+        # Discord) the answer would be dropped silently, and if another question opened since, it would
+        # be recorded against that one: refuse both and keep the operator's draft.
+        questions = data.open_questions(await self.rt.loaded_view(run))
+        if not questions:
+            return web.json_response({"error": f"run {run} has no open question (answered elsewhere?)"}, status=409)
+        asked = body.get("question_id")
+        if asked and asked != questions[-1].id:
+            return web.json_response({"error": f"question {asked} is no longer the open question of run {run} "
+                                               "(answered elsewhere, and another question is open now)"}, status=409)
+        return web.json_response({"result": await self.rt.answer(run, text, float(budget) if budget else None)})
+
+    async def cancel(self, request: web.Request) -> web.Response:
+        return web.json_response({"result": await self.rt.cancel(await self._existing(request))})
+
+    async def resume(self, request: web.Request) -> web.Response:
+        if not self.live:
+            return web.json_response({"error": "resume needs the process that runs the agents: use "
+                                               "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
+                                     status=409)
+        return web.json_response({"result": await self.rt.resume_command(await self._existing(request))})

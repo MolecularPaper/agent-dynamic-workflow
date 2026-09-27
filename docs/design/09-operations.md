@@ -39,12 +39,14 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 재개 | `adw serve` 실행 중: Discord `/adw resume run:<run id>`. `adw serve`가 실행 중이 아닐 때만 CLI `adw resume <run>`을 쓴다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다. |
 | 조직 조회 | `adw org show --ref adw/<run>/_base` |
 | 모델 | `adw models list`, `adw models sync`, `adw models check` |
+| 관리자 대시보드 | `adw dashboard`(관찰 전용, `adw serve`와 병행) 또는 `adw serve --dashboard` / `dashboard.enabled: true`(런타임 상태 포함). 7절 참고 |
 
 ## 5. 검증 방법과 결과
-| 항목 | 명령 | 결과(2026-09-25) |
+| 항목 | 명령 | 결과(2026-09-26) |
 |---|---|---|
 | 정적 검사 | `uv run ruff check src tests` | 통과 |
-| 단위·통합 테스트 | `uv run pytest` | 92개 통과, 1개 skip(실호출 테스트) |
+| 타입 검사 | `uv run pyright src` | 오류 2건, 모두 선택 extra `google-genai` 미설치(`gemini_provider.py`)에 의한 것 |
+| 단위·통합 테스트 | `uv run pytest` | 122개 통과, 1개 skip(Claude Agent SDK 미설치 환경의 실호출 테스트) |
 | E2E 시나리오 | `tests/integration/test_e2e_run.py` | 통과 |
 
 - CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
@@ -63,3 +65,19 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 - 실제 LLM 호출: 이 개발 환경에는 LLM API 키가 없다. Anthropic 어댑터는 요청 형태(fallbacks 베타, effort, 강제 tool_choice 미사용, refusal 처리)를 모의 클라이언트로 검증했다.
 - 실제 Discord 연동: 이 개발 환경에서는 discord.com으로 나가는 연결이 차단되어 있다. 채널 라우팅 규칙과 봉투 인코딩은 단위 테스트로 검증했다. 실연동은 위 2~4절 절차로 확인해야 한다.
 - Gemini 어댑터: 실 API로 검증하지 않았다.
+
+## 7. 관리자 대시보드
+로컬 웹 페이지 한 장으로 run·조직·모델·설정·런타임 상태를 확인하고, slash command와 같은 조치(run 시작, 질문 답변, 취소, 재전달)를 한다. 구현은 `src/adw/dashboard/`(aiohttp; discord.py의 의존성이라 추가 설치가 없다)와 `src/adw/resources/dashboard.html`(외부 자원 없는 단일 파일)이다.
+
+| 실행 방법 | 데이터 원천 | 용도 |
+|---|---|---|
+| `adw dashboard [--host] [--port]` | Discord 이력(관찰 전용 연결) + git | `adw serve`가 다른 프로세스나 다른 기기에서 실행 중일 때. LLM 키가 필요 없다. 에이전트는 실행하지 않으므로 "미처리 메시지 재전달"은 불가하다(`/adw resume` 사용). 관찰 전용 연결은 `/adw` slash command를 등록하지 않으므로(같은 봇 토큰의 두 게이트웨이 세션이 같은 인터랙션을 받는다) 명령은 `adw serve`만 응답한다 |
+| `adw serve --dashboard` 또는 `dashboard.enabled: true` | 위와 같음 + 이 프로세스의 메일박스·처리 중 메시지·오류·사용량 한도 정지 상태 | 상시 운영 |
+| `adw run "<지시>" --dashboard [--local]` | run이 끝날 때까지 | 개발·시연 |
+
+기본 주소는 `http://127.0.0.1:8765/`이다. 화면은 개요(run 통계, 런타임 상태, 새 run 시작, run 목록), 실행(작업 항목 트리, 에이전트별 사용량, 열린 질문과 답변 폼, 에스컬레이션·오류, 메시지 타임라인, 브랜치·worktree, 상태 문서, run의 조직), 조직(레지스트리 트리와 변경 이력), 모델(카탈로그와 키 유무), 설정(비밀값 제외)으로 구성되며 5초마다 갱신된다.
+
+동작 원리: 대시보드는 run 목록의 짧은 캐시 외에 자체 상태를 갖지 않는다. run 목록(`list_runs`, Discord에서는 runs 포럼의 아카이브 스레드까지 읽는 REST 호출)은 30초 동안 캐시하고 "목록 새로고침" 버튼(`POST /api/runs/refresh`, JSON 본문 필요)으로 강제 갱신하되 5초에 한 번을 넘지 않는다. run 목록은 GET 요청으로 강제 갱신할 수 없고, 존재하지 않는 run id는 길드 전체 스캔(`load_run`) 전에 404로 거부한다. 다만 이 프로세스가 아직 적재하지 않은 실제 run의 상세 조회(`GET /api/runs/<run>`)는 그 run의 이력을 처음 한 번 내려받으므로, 브라우저가 다른 사이트에서 보낸 요청임을 표시한 `/api/` 요청(`Sec-Fetch-Site: cross-site`·`same-site`. `no-cors` GET에는 `Origin` 헤더가 없어 이 값으로만 구분할 수 있다)은 403으로 거부한다. 대시보드 페이지 자신의 요청은 `same-origin`이고, curl처럼 이 헤더가 없는 클라이언트는 그대로 동작한다(출처: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site ). 모든 화면은 요청 시점에 메신저 이력(`RunView`)·레지스트리·카탈로그에서 도출하고, 조치는 `Runtime.start_run/answer/cancel`을 호출해 메신저에 게시한다. 따라서 Discord의 `/adw` 명령과 결과가 같고, 이력에도 같은 형태로 남는다(요청자는 `dashboard`로 기록된다). Discord에서는 `adw dashboard`가 열지 않은 run의 상태를 알 수 없으므로 run 목록에 "미로드"로 표시되고, 상세를 열면 그때 이력을 내려받는다.
+
+보안: 인증이 없다. 기본값인 루프백 주소에서만 쓴다. `Host` 헤더가 루프백 이름·바인드 주소·`dashboard.allowed_hosts` 중 어느 것도 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다. 네트워크에 노출하려면 `host: 0.0.0.0`과 함께 브라우저가 접속에 쓰는 주소를 `allowed_hosts`에 적어야 하며(없으면 시작을 거부), 이때 시작 로그에 경고가 남는다. 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시).
+

@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import asyncio
+import time
+
+import httpx
+import pytest
+
+from adw.dashboard import data
+from adw.dashboard.server import DashboardServer
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from adw.domain.work import RunView
+from tests.conftest import build_runtime
+
+
+def _view(*envs: Envelope) -> RunView:
+    return RunView(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate(envs))
+
+
+def _directive(run: str = "r1") -> Envelope:
+    return Envelope(run=run, type=MsgType.DIRECTIVE, sender="user", to="director", summary="build it",
+                    payload={"instruction": "build it", "base_branch": "main", "requested_by": "cli"})
+
+
+def test_run_state_follows_the_transcript():
+    d = _directive()
+    assert data.run_state(_view(d)) == "in_progress"
+    q = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", reply_to=d.id, summary="which db?",
+                 payload={"kind": "clarification", "questions": ["which db?"]})
+    assert data.run_state(_view(d, q)) == "waiting_answer"
+    a = Envelope(run="r1", type=MsgType.ANSWER, sender="user", to="director", reply_to=q.id, summary="sqlite")
+    assert data.run_state(_view(d, q, a)) == "in_progress"
+    assert data.run_state(_view(d, q, a), paused_for_limit=True) == "paused_usage_limit"
+    budget = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="more budget?",
+                      payload={"kind": "budget"})
+    assert data.run_state(_view(d, q, a, budget)) == "paused_budget"
+    open_question = data.run_summary("r1", _view(d, q, a, budget))["open_question"]
+    assert open_question["id"] == budget.id and open_question["kind"] == "budget"  # the page labels it by kind
+    done = Envelope(run="r1", type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done",
+                    payload={"pr_url": "https://example/pr/1"})
+    assert data.run_state(_view(d, done)) == "finished"
+    cancel = Envelope(run="r1", type=MsgType.CANCEL, sender="user", to="director")
+    assert data.run_state(_view(d, done, cancel)) == "cancelled"
+
+
+def test_run_summary_and_usage_per_agent():
+    d = _directive()
+    order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     branch="adw/r1/_base", summary="do W1", usage=Usage(model="opus", input_tokens=10,
+                                                                          output_tokens=5, usd=0.5))
+    task = Envelope(run="r1", type=MsgType.TASK, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                    work_item="W1/develop/core/K1", summary="write it")
+    review = Envelope(run="r1", type=MsgType.REVIEW, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                      work_item="W1/develop/core/K1", summary="ok", payload={"verdict": "APPROVE"},
+                      usage=Usage(model="team", input_tokens=1, output_tokens=1, usd=0.25))
+    view = _view(d, order, task, review)
+    summary = data.run_summary("r1", view)
+    assert summary["state"] == "in_progress" and summary["cost_usd"] == 0.75
+    assert summary["work_items"] == {"total": 2, "approved": 1}
+    items = data.work_items(view)
+    assert [i["id"] for i in items] == ["W1", "W1/develop/core/K1"]
+    assert items[1]["approved"] and items[1]["verdict"] == "APPROVE" and items[1]["depth"] == 4
+    assert items[0]["owner"] == "div:engineering" and items[0]["branch"] == "adw/r1/_base"
+    usage = data.usage_by_agent(view)
+    assert [(u["agent"], u["turns"], u["usd"]) for u in usage] == [("director", 1, 0.5), ("ldr:develop/core", 1, 0.25)]
+    assert usage[0]["models"] == ["opus"]
+    assert data.run_summary("r2", _view())["loaded"] is False
+
+
+def test_envelope_rows_never_carry_secrets_or_full_payloads():
+    env = Envelope(run="r1", type=MsgType.STATUS, sender="runtime", to="user", summary="x" * 900,
+                   payload={"api_key": "sk-secret"})
+    row = data.envelope_row(env)
+    assert len(row["summary"]) == data.SUMMARY_CHARS and "payload" not in row and "sk-secret" not in str(row)
+
+
+class _Server:
+    """A dashboard over a runtime whose handlers are not started (like `adw dashboard`)."""
+
+    def __init__(self, repo, live: bool = False):
+        self.rt, self.messenger, _, _ = build_runtime(repo, lambda *_: (_ for _ in ()).throw(AssertionError))
+        self.server = DashboardServer(self.rt, port=0, live=live)
+
+    async def __aenter__(self):
+        await self.messenger.start(lambda _m: asyncio.sleep(0))
+        self.client = httpx.AsyncClient(base_url=await self.server.start())
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.client.aclose()
+        await self.server.stop()
+        await self.messenger.close()
+
+
+async def test_overview_lists_runs_and_exposes_no_secret(repo, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-appear")
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        res = await s.client.get("/api/overview")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["health"] == {"live": False}
+        assert [r["run"] for r in body["runs"]] == ["r1"] and body["runs"][0]["state"] == "in_progress"
+        assert body["totals"]["in_progress"] == 1
+        assert "sk-must-not-appear" not in res.text
+        page = await s.client.get("/")
+        assert page.status_code == 200 and "ADW 관리자 대시보드" in page.text
+
+
+async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(repo):
+    async with _Server(repo) as s:
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "add a calculator"})
+        assert res.status_code == 200, res.text
+        run = res.json()["run"]
+        history = await s.messenger.history(run)
+        assert [m.envelope.type for m in history] == [MsgType.DIRECTIVE]
+        assert history[0].envelope.payload["requested_by"] == "dashboard"
+
+        res = await s.client.post("/api/runs", json={"base_branch": "nope", "instruction": "x"})
+        assert res.status_code == 400 and "nope" in res.json()["error"]
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": " "})
+        assert res.status_code == 400
+
+        question = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="budget?",
+                            payload={"kind": "budget"})
+        await s.messenger.post(question)
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
+        assert res.status_code == 200 and "answer recorded" in res.json()["result"]
+        answer = (await s.messenger.history(run))[-1].envelope
+        assert answer.type == MsgType.ANSWER and answer.reply_to == question.id
+        assert answer.payload["approve_budget_usd"] == 5.0
+
+        res = await s.client.get(f"/api/runs/{run}")
+        detail = res.json()
+        assert detail["state"] == "in_progress" and detail["questions"][0]["answered"] is True
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "again"})
+        assert res.status_code == 409 and "no open question" in res.json()["error"]  # nothing posted, draft kept
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.ANSWER  # still the first answer
+        # A form drawn for the (now answered) budget question must not answer a question opened since.
+        second = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="proceed?",
+                          payload={"kind": "clarification"})
+        await s.messenger.post(second)
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5", "question_id": question.id})
+        assert res.status_code == 409 and "no longer the open question" in res.json()["error"]
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.QUESTION  # nothing recorded
+        res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "question_id": second.id})
+        assert res.status_code == 200 and (await s.messenger.history(run))[-1].envelope.reply_to == second.id
+        assert detail["messages"][-1]["type"] == "ANSWER" and detail["status_markdown"].startswith("# ADW run")
+        assert detail["branches"] == []  # no context was built: the dashboard never creates branches
+
+        res = await s.client.post(f"/api/runs/{run}/resume", json={})
+        assert res.status_code == 409
+        res = await s.client.post(f"/api/runs/{run}/cancel", json={})
+        assert res.status_code == 200
+        assert (await s.messenger.history(run))[-1].envelope.type == MsgType.CANCEL
+        assert (await s.client.get("/api/overview")).json()["runs"][0]["state"] == "cancelled"
+
+
+async def test_org_and_models_endpoints(repo):
+    async with _Server(repo) as s:
+        org = (await s.client.get("/api/org")).json()
+        assert org["from_registry"] is False  # the demo repo has no registry: the default organization
+        assert [d["id"] for d in org["divisions"]] == ["hr", "engineering", "governance"]
+        depts = [p["id"] for d in org["divisions"] for p in d["departments"]]
+        assert depts == ["hr", "develop", "qa", "document", "rule"]
+        for ref in ("--output=/tmp/x", "-p", "a b", ""):  # a ref is never a git option or shell-ish text
+            assert (await s.client.get("/api/org", params={"ref": ref})).status_code == 400, ref
+        assert (await s.client.get("/api/org", params={"ref": "main"})).status_code == 200
+        models = (await s.client.get("/api/models")).json()
+        assert models["management_model"] == "claude-opus-5-5"
+        assert all(m["available"] for m in models["models"])  # the fake provider is always available
+
+
+async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
+    async with _Server(repo) as s:
+        res = await s.client.get("/api/overview", headers={"Host": "evil.example:1"})
+        assert res.status_code == 421
+        res = await s.client.post("/api/runs", content="instruction=x",
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert res.status_code == 415
+
+
+async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch):
+    """A foreign page can send a no-cors GET (no preflight, no Origin, an accepted Host); the browser
+    still labels it Sec-Fetch-Site: cross-site, and that alone must keep it from a history fetch."""
+    async with _Server(repo) as s:
+        loads: list[str] = []
+
+        async def load_run(run):
+            loads.append(run)
+
+        monkeypatch.setattr(s.messenger, "load_run", load_run)
+        # A run the messenger lists but whose history this process has not fetched (a restart): the
+        # first detail request for it is the one that fetches.
+        s.server._runs, s.server._runs_at = ["r20260926-101500"], time.monotonic()
+        for site in ("cross-site", "same-site", "Cross-Site"):
+            res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": site})
+            assert res.status_code == 403 and "cross-site" in res.json()["error"], site
+            res = await s.client.post("/api/runs/r20260926-101500/cancel", json={}, headers={"Sec-Fetch-Site": site})
+            assert res.status_code == 403, site
+        assert loads == []
+        for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {}):
+            assert (await s.client.get("/api/models", headers=headers)).status_code == 200, headers
+        res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": "same-origin"})
+        assert res.status_code == 200 and loads == ["r20260926-101500"]  # the page itself still loads it
+        page = await s.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})
+        assert page.status_code == 200  # a link from elsewhere still opens the page ...
+        assert page.headers["X-Frame-Options"] == "DENY"  # ... but never inside another page's frame
+        assert page.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+async def test_the_server_reports_its_url(repo, host):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    server = DashboardServer(rt, host=host, port=0)
+    url = await server.start()
+    try:
+        assert url.startswith("http://") and url.endswith(f":{server.port}/") and server.port > 0
+        if host == "127.0.0.1":
+            assert url == f"http://127.0.0.1:{server.port}/"
+    finally:
+        await server.stop()
+
+
+async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
+    from adw.config import SetupError
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    with pytest.raises(SetupError, match="allowed_hosts"):
+        await DashboardServer(rt, host="0.0.0.0", port=0).start()
+
+    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5", "Adw.Example"])
+    url = await server.start()
+    try:
+        assert url == f"http://192.168.1.5:{server.port}/"  # the address browsers use, not 0.0.0.0
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
+            for host in (f"192.168.1.5:{server.port}", "adw.example", "localhost"):
+                res = await client.get("/api/models", headers={"Host": host})
+                assert res.status_code == 200, host
+            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
+            assert res.status_code == 421 and "allowed_hosts" in res.json()["error"]
+    finally:
+        await server.stop()
+
+
+async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, monkeypatch):
+    async with _Server(repo) as s:
+        loads: list[str] = []
+
+        async def load_run(run):
+            loads.append(run)
+
+        monkeypatch.setattr(s.messenger, "load_run", load_run)
+        assert (await s.client.get("/api/runs/..%2Fetc")).status_code == 400
+        assert (await s.client.get("/api/runs/W1;rm")).status_code == 400
+        res = await s.client.get("/api/runs/r20260926-999999")
+        assert res.status_code == 404 and "unknown run" in res.json()["error"]
+        assert (await s.client.post("/api/runs/r20260926-999999/cancel", json={})).status_code == 404
+        assert loads == []  # no guild scan for an id that is not in the run list
+        scans = 0
+        original = s.messenger.list_runs
+
+        async def counted():
+            nonlocal scans
+            scans += 1
+            return await original()
+
+        monkeypatch.setattr(s.messenger, "list_runs", counted)
+        s.server.runs_min_refresh = 0.0
+        for i in range(5):
+            assert (await s.client.get(f"/api/runs/r20260926-99999{i}")).status_code == 404
+        assert scans == 0  # unknown ids never force a rescan either (the cache is younger than its TTL)
+        await s.messenger.post(_directive("r20260926-000001"))  # e.g. started on Discord meanwhile
+        assert (await s.client.get("/api/runs/r20260926-000001")).status_code == 200  # known from its history
+
+
+async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
+    async with _Server(repo) as s:
+        calls = 0
+        original = s.messenger.list_runs
+
+        async def counted():
+            nonlocal calls
+            calls += 1
+            return await original()
+
+        monkeypatch.setattr(s.messenger, "list_runs", counted)
+        for _ in range(3):
+            assert (await s.client.get("/api/overview")).status_code == 200
+        assert calls == 1  # three polls, one scan of the messenger
+        assert (await s.client.get("/api/overview?refresh=1")).status_code == 200
+        assert calls == 1  # a GET can never force a scan (a foreign page could repeat it)
+        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
+        assert calls == 1  # the refresh action still respects the minimum interval
+        s.server.runs_min_refresh = 0.0
+        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
+        assert calls == 2
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
+        run = res.json()["run"]
+        runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
+        assert run in runs and calls == 2  # a run started here is listed without another scan
+
+
+async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
+    async with _Server(repo) as s:
+        original = s.messenger.list_runs
+
+        async def slow_scan():  # Discord: paginating the archived run threads takes a while
+            snapshot = await original()
+            await asyncio.sleep(0.2)
+            return snapshot
+
+        monkeypatch.setattr(s.messenger, "list_runs", slow_scan)
+        s.server.runs_min_refresh = 0.0
+        scan = asyncio.create_task(s.client.post("/api/runs/refresh", json={}))
+        await asyncio.sleep(0.05)  # the scan has read the messenger and is still in flight
+        run = (await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})).json()["run"]
+        assert (await scan).status_code == 200
+        runs = [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]]
+        assert run in runs  # the finished scan did not overwrite the run started meanwhile
+
+
+async def test_the_bind_host_is_compared_case_insensitively(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    assert DashboardServer(rt, host=" Adw.Local ", port=0).host == "adw.local"  # stored like Host headers compare
+    # Bind by address (a name may resolve to ::1 first on CI, with its own ephemeral port) and send the
+    # mixed-case spelling browsers could use: the comparison lowercases both sides.
+    server = DashboardServer(rt, host="127.0.0.1", port=0)
+    await server.start()
+    try:
+        async with httpx.AsyncClient(base_url=server.url) as client:
+            res = await client.get("/api/models", headers={"Host": f"LocalHost:{server.port}"})
+            assert res.status_code == 200
+    finally:
+        await server.stop()
+
+
+async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
+    from adw.config import SetupError
+    from adw.dashboard.server import host_of
+
+    assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
+    assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
+    assert host_of("[fd00::1]:9") == "fd00::1"
+    assert host_of("fd00::1") == "fd00::1" and host_of("2001:DB8::5") == "2001:db8::5"  # bare IPv6, as ip addr prints it
+    assert host_of("http://") is None and host_of(":8765") is None
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    with pytest.raises(SetupError, match="without a host name"):
+        await DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["http://"]).start()
+
+    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5:8765", "[fd00::1]:9"])
+    assert server.allowed_hosts == ["192.168.1.5", "fd00::1"]
+    await server.start()
+    try:
+        assert server.url == f"http://192.168.1.5:{server.port}/"  # no IPv6 brackets around host:port
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
+            for host in (f"192.168.1.5:{server.port}", "192.168.1.5", f"[fd00::1]:{server.port}"):
+                assert (await client.get("/api/models", headers={"Host": host})).status_code == 200, host
+            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
+            assert res.status_code == 421 and "add '192.168.1.9' to" in res.json()["error"]
+    finally:
+        await server.stop()
+
+
+async def test_a_port_in_use_is_a_setup_error(repo):
+    from adw.config import SetupError
+
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    first = DashboardServer(rt, port=0)
+    await first.start()
+    try:
+        second = DashboardServer(rt, port=first.port)  # e.g. adw dashboard left running while adw serve restarts
+        with pytest.raises(SetupError, match="dashboard.port"):
+            await second.start()
+    finally:
+        await first.stop()
+

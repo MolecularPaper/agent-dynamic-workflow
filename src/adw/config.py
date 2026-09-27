@@ -133,9 +133,22 @@ class MessengerConfig(BaseModel):
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
 
 
+class DashboardConfig(BaseModel):
+    """Local admin web page (``adw dashboard``, or inside ``adw serve`` when enabled). It has no
+    authentication: keep it on the loopback address unless the network is trusted."""
+
+    enabled: bool = False  # also serve it from `adw serve`
+    host: str = "127.0.0.1"
+    port: int = 8765
+    # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
+    # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
+    allowed_hosts: list[str] = Field(default_factory=list)
+
+
 class AdwConfig(BaseModel):
     project: str = "project"
     messenger: MessengerConfig = Field(default_factory=MessengerConfig)
+    dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     git: GitConfig = Field(default_factory=GitConfig)

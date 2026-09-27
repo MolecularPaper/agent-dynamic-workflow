@@ -1,0 +1,190 @@
+"""Read models of the admin dashboard: JSON-able views derived from the messenger transcript
+(``RunView``), the organization registry, the model catalog and the configuration.
+
+Nothing here talks to the network or keeps state; the server (``server.py``) collects the inputs.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from adw.config import AdwConfig
+from adw.domain.envelope import Envelope, MsgType
+from adw.domain.org import AgentSpec, OrgRegistry
+from adw.domain.work import RunView, depth
+from adw.llm.catalog import ModelCatalog
+from adw.orchestration.status import render_status
+
+SUMMARY_CHARS = 500
+
+
+def open_questions(view: RunView) -> list[Envelope]:
+    return [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
+
+
+def run_state(view: RunView, paused_for_limit: bool = False) -> str:
+    """cancelled | finished | waiting_answer | paused_budget | paused_usage_limit | in_progress."""
+    if view.cancelled:
+        return "cancelled"
+    if view.finished:
+        return "finished"
+    questions = open_questions(view)
+    if questions:
+        return "paused_budget" if questions[-1].payload.get("kind") == "budget" else "waiting_answer"
+    if paused_for_limit:
+        return "paused_usage_limit"
+    return "in_progress"
+
+
+def envelope_row(env: Envelope) -> dict[str, Any]:
+    return {
+        "id": env.id, "ts": env.ts, "type": env.type.value, "sender": env.sender, "to": env.to,
+        "work_item": env.work_item, "reply_to": env.reply_to, "branch": env.branch,
+        "verdict": env.payload.get("verdict"), "summary": env.summary[:SUMMARY_CHARS],
+        "usage": env.usage.model_dump() if env.usage else None,
+    }
+
+
+def work_items(view: RunView) -> list[dict[str, Any]]:
+    """Every issued work item in issue order with its latest state, as the status document lists them."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for env in view.envelopes:
+        wi = env.work_item
+        if not wi or wi in seen or env.type not in (MsgType.WORK_ORDER, MsgType.TASK):
+            continue
+        seen.add(wi)
+        state = view.latest_state(wi)
+        rows.append({
+            "id": wi, "depth": depth(wi), "owner": env.to, "issued_at": env.ts, "branch": env.branch,
+            "state": state.type.value if state else None,
+            "verdict": state.payload.get("verdict") if state else None,
+            "approved": view.is_approved(wi),
+            "updated_at": state.ts if state else env.ts,
+        })
+    return rows
+
+
+def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
+    """Spend per sender, highest first (only envelopes that carry usage: one per model turn)."""
+    totals: dict[str, dict[str, Any]] = {}
+    for env in view.envelopes:
+        if env.usage is None:
+            continue
+        row = totals.setdefault(env.sender, {"agent": env.sender, "turns": 0, "input_tokens": 0,
+                                             "output_tokens": 0, "usd": 0.0, "models": []})
+        row["turns"] += 1
+        row["input_tokens"] += env.usage.input_tokens
+        row["output_tokens"] += env.usage.output_tokens
+        row["usd"] = round(row["usd"] + env.usage.usd, 6)
+        if env.usage.model and env.usage.model not in row["models"]:
+            row["models"].append(env.usage.model)
+    return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
+
+
+def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False) -> dict[str, Any]:
+    """One row of the runs table. A run this process has not loaded has only ``loaded: false``."""
+    directive = view.directive
+    if directive is None:
+        return {"run": run, "loaded": False, "state": "unknown", "messages": len(view.envelopes)}
+    usage = view.total_usage()
+    items = work_items(view)
+    report = view.last(MsgType.FINAL_REPORT)
+    questions = open_questions(view)
+    return {
+        "run": run, "loaded": True, "state": run_state(view, paused_for_limit),
+        "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
+        "base_branch": directive.payload.get("base_branch"),
+        "requested_by": directive.payload.get("requested_by"),
+        "started_at": directive.ts, "updated_at": view.envelopes[-1].ts,
+        "messages": len(view.envelopes),
+        "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "cost_usd": usage.usd,
+        "budget_increase_usd": view.approved_budget_increase(),
+        "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == "user"),
+        "escalations": len(view.of_type(MsgType.ESCALATION)),
+        "work_items": {"total": len(items), "approved": sum(1 for i in items if i["approved"])},
+        "open_question": ({**envelope_row(questions[-1]),
+                           "kind": questions[-1].payload.get("kind", "clarification")} if questions else None),
+        "pr_url": report.payload.get("pr_url") if report else None,
+    }
+
+
+def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
+               paused_for_limit: bool = False, message_limit: int = 200) -> dict[str, Any]:
+    detail = run_summary(run, view, paused_for_limit=paused_for_limit)
+    if not detail["loaded"]:
+        return detail
+    report = view.last(MsgType.FINAL_REPORT)
+    answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
+    detail.update({
+        "work_item_rows": work_items(view),
+        "usage_by_agent": usage_by_agent(view),
+        "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", "clarification")}
+                      for q in view.of_type(MsgType.QUESTION)],
+        "escalations": [envelope_row(e) for e in view.of_type(MsgType.ESCALATION)],
+        "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-20:]],
+        "error_rows": [envelope_row(e) for e in view.of_type(MsgType.ERROR)],
+        "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
+                                                              "pr_url", "delivery_error")} if report else None),
+        "messages": [envelope_row(e) for e in view.envelopes[-message_limit:]],
+        "branches": branches,
+        "status_markdown": render_status(view),
+        "org_summary": org_summary,
+    })
+    return detail
+
+
+def agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
+    score = catalog.score(spec.model) if spec.model and catalog.has(spec.model) else None
+    return {"id": spec.id, "role": spec.role.value, "name": spec.name, "model": spec.model, "score": score,
+            "quality": spec.requirement.quality, "domain": spec.requirement.domain, "persona": spec.persona[:200]}
+
+
+def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
+    divisions = []
+    for div in org.divisions:
+        divisions.append({
+            "id": div.id, "name": div.name, "specialty": div.specialty, "head": org.division_head(div.id),
+            "agent": agent_row(div.agent, catalog) if div.agent else None,
+            "departments": [{
+                "id": dept.id, "name": dept.name, "specialty": dept.specialty,
+                "manager": agent_row(dept.manager, catalog), "planner": agent_row(dept.planner, catalog),
+                "teams": [{
+                    "id": team.id, "name": team.name, "specialty": team.specialty,
+                    "leader": agent_row(team.leader, catalog),
+                    "workers": [agent_row(w, catalog) for w in team.workers],
+                } for team in dept.teams],
+            } for dept in org.departments_of(div.id)],
+        })
+    return {"version": org.version, "divisions": divisions, "history": org.history[-30:],
+            "agents": len(org.all_agents())}
+
+
+def catalog_rows(catalog: ModelCatalog, available: set[str]) -> list[dict[str, Any]]:
+    rows = []
+    for m in catalog.all():
+        rows.append({"id": m.id, "provider": m.provider, "available": m.provider in available,
+                     "score": m.performance_score, "price_in": m.price_in, "price_out": m.price_out,
+                     "context": m.context, "tool_calling": m.tool_calling, "vision": m.vision,
+                     "supports_effort": m.supports_effort, "domains": list(m.domains)})
+    return sorted(rows, key=lambda r: (-(r["score"] or 0), r["id"]))
+
+
+def config_summary(cfg: AdwConfig) -> dict[str, Any]:
+    """The configuration without anything secret (keys and tokens are never in the config anyway;
+    the environment variable *names* are shown so the operator can tell what is missing)."""
+    return {
+        "project": cfg.project,
+        "messenger": {"type": cfg.messenger.type, **cfg.messenger.discord.model_dump()},
+        "models": {"management_model": cfg.models.management_model,
+                   "management_effort": cfg.models.management_effort, "strategy": cfg.models.strategy,
+                   "catalog_path": cfg.models.catalog_path,
+                   "providers": [{"name": n, "kind": p.kind, "api_key_env": p.api_key_env, "base_url": p.base_url,
+                                  "available": p.available()} for n, p in cfg.models.providers.items()]},
+        "workflow": cfg.workflow.model_dump(),
+        "git": cfg.git.model_dump(),
+        "tools": cfg.tools.model_dump(),
+        "checks": cfg.checks.model_dump(),
+        "rules": cfg.rules.model_dump(),
+        "dashboard": cfg.dashboard.model_dump(),
+    }

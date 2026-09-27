@@ -166,6 +166,25 @@ class Runtime:
                 if not self._inflight and all(q.empty() for q in self._queues.values()):
                     return
 
+    def health(self) -> dict[str, Any]:
+        """Snapshot of this process for the admin dashboard (no secrets)."""
+        return {
+            "live": True,
+            "stopped": self._stopped,
+            "mailboxes": [{"address": a, "queued": q.qsize()} for a, q in sorted(self._queues.items())],
+            "inflight": len(self._inflight),
+            "errors": list(self.errors[-50:]),
+            "usage_limit_until": (datetime.fromtimestamp(self._limit_until, UTC).isoformat(timespec="seconds")
+                                  if self._limit_until else None),
+            "paused_runs": sorted(self._limit_runs),
+            "loaded_runs": sorted(self._loaded),
+        }
+
+    def org_of(self, run: str) -> OrgRegistry | None:
+        """The organization a run works with, when this process holds its context."""
+        ctx = self._contexts.get(run)
+        return ctx.org if ctx is not None else None
+
     # ------------------------------------------------------------------ routing
     async def on_message(self, stored: StoredMessage) -> None:
         env = stored.envelope

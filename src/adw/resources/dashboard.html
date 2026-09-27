@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADW 관리자 대시보드</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --text: #1b1f24; --muted: #626b76; --line: #dfe3e8;
+    --accent: #2457d6; --ok: #1a7f37; --warn: #b7791f; --bad: #c0392b; --chip: #eef1f6; --code: #f0f2f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --panel: #171b22; --text: #e7e9ec; --muted: #98a2ad; --line: #2b323c;
+      --accent: #6ea0ff; --ok: #4cc26a; --warn: #e2b04a; --bad: #f0665a; --chip: #222a35; --code: #11151b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  header label { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  nav { display: flex; gap: 4px; padding: 8px 20px 0; flex-wrap: wrap; }
+  nav a { padding: 6px 12px; border-radius: 6px 6px 0 0; text-decoration: none; color: var(--muted); border: 1px solid transparent; }
+  nav a.active { color: var(--text); background: var(--panel); border-color: var(--line); border-bottom-color: var(--panel); }
+  main { padding: 16px 20px 40px; max-width: 1400px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .card .n { font-size: 24px; font-weight: 600; }
+  .card .l { color: var(--muted); font-size: 12px; }
+  .panel { margin-top: 14px; }
+  .panel h2 { font-size: 14px; margin: 0 0 8px; }
+  .panel h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: var(--chip); }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+  .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); } .chip.muted { color: var(--muted); }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  code { background: var(--code); padding: 0 4px; border-radius: 4px; }
+  pre { background: var(--code); padding: 10px; border-radius: 6px; overflow: auto; max-height: 420px; white-space: pre-wrap; }
+  .muted { color: var(--muted); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  form.inline { display: grid; gap: 8px; grid-template-columns: 1fr; }
+  form.inline .row2 { display: flex; gap: 8px; flex-wrap: wrap; }
+  input, textarea, select, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  textarea { width: 100%; min-height: 72px; resize: vertical; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { color: var(--bad); }
+  .msg { padding: 8px 10px; border-radius: 6px; margin: 8px 0; font-size: 13px; }
+  .msg.err { background: rgba(192,57,43,.12); color: var(--bad); }
+  .msg.ok { background: rgba(26,127,55,.12); color: var(--ok); }
+  .tree ul { list-style: none; padding-left: 18px; margin: 4px 0; border-left: 1px dashed var(--line); }
+  .tree > ul { padding-left: 0; border: 0; }
+  .tree li { margin: 4px 0; }
+  .tree .kind { color: var(--muted); font-size: 11px; margin-right: 6px; text-transform: uppercase; }
+  .two { display: grid; gap: 14px; grid-template-columns: 1fr; }
+  @media (min-width: 1100px) { .two { grid-template-columns: 1fr 1fr; } }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .wi-depth-2 td:first-child { padding-left: 24px; } .wi-depth-3 td:first-child { padding-left: 40px; } .wi-depth-4 td:first-child { padding-left: 56px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ADW 관리자 대시보드</h1>
+  <span class="meta" id="hdr-project"></span>
+  <span id="hdr-live"></span>
+  <span class="meta" id="hdr-time"></span>
+  <label><input type="checkbox" id="auto" checked> 5초마다 갱신</label>
+</header>
+<nav id="nav"></nav>
+<main id="main"><p class="muted">불러오는 중…</p></main>
+<script>
+(() => {
+  const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["config", "설정"]];
+  const STATE_LABEL = {
+    in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
+    paused_usage_limit: ["사용량 한도 정지", "warn"], finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
+    unknown: ["미로드", "muted"],
+  };
+  const S = { route: "overview", run: null, overview: null, detail: null, org: null, models: null, error: null,
+              notice: null, typeFilter: "", search: "", drafts: {} };
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const usd = (v) => "$" + Number(v || 0).toFixed(4);
+  const num = (v) => Number(v || 0).toLocaleString();
+  const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
+  const chip = (state) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}</span>`; };
+
+  async function api(path, body) {
+    const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    const res = await fetch(path, opts);
+    let json = {};
+    try { json = await res.json(); } catch (e) { json = { error: res.statusText }; }
+    if (!res.ok) throw new Error(json.error || res.statusText);
+    return json;
+  }
+
+  // Unsent input survives re-renders. The answer form's drafts are kept per question (data-draft =
+  // run|question id): an answer written for one question is never restored into another run's or a
+  // later question's form, and it is still there after a detour to another page.
+  const DRAFTABLE = "textarea, input[type=text], input[type=number], input:not([type])";
+  const draftKey = (el) => (el.form && el.form.dataset.draft ? el.form.dataset.draft + "|" : "") + el.id;
+  function parseRoute() {
+    const parts = location.hash.replace(/^#\/?/, "").split("/");
+    S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
+    const run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
+    S.run = run;
+  }
+
+  async function load() {
+    S.error = null;
+    try {
+      if (S.route === "overview" || S.route === "runs" || S.route === "config") {
+        if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
+        S.overview = await api("/api/overview");
+      }
+      // Keep the run the request was for: a slow detail response (first load fetches the history)
+      // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
+      if (S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
+      if (S.route === "org") S.org = await api("/api/org");
+      if (S.route === "models") S.models = await api("/api/models");
+    } catch (e) { S.error = e.message; }
+    render();
+  }
+
+  function editing() {
+    const el = document.activeElement;
+    return el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && el.id !== "auto";
+  }
+
+  function render() {
+    const active = document.activeElement;
+    const focus = active && active.id && active !== document.body
+      ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+    const o = S.overview;
+    $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : "";
+    $("#hdr-live").innerHTML = o ? (o.health.live ? '<span class="chip ok">에이전트 실행 중(adw serve)</span>'
+                                                  : '<span class="chip muted">관찰 전용(adw dashboard)</span>') : "";
+    $("#hdr-time").textContent = o ? `갱신 ${o.generated_at.replace("T", " ")}` : "";
+    $("#nav").innerHTML = ROUTES.map(([r, l]) => `<a href="#/${r}" class="${S.route === r ? "active" : ""}">${l}</a>`).join("");
+    let html = "";
+    if (S.error) html += `<div class="msg err">오류: ${esc(S.error)}</div>`;
+    if (S.notice) html += `<div class="msg ok">${esc(S.notice)}</div>`;
+    const view = { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels, config: renderConfig }[S.route];
+    html += view();
+    $("#main").innerHTML = html;
+    document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined) el.value = v; });
+    bind();
+    if (focus) {  // re-rendering replaced the element: give the caret back to its successor
+      const el = document.getElementById(focus.id);
+      if (el) { el.focus(); if (focus.start != null && el.setSelectionRange) try { el.setSelectionRange(focus.start, focus.end); } catch (e) {} }
+    }
+  }
+
+  function runsTable(runs) {
+    const bar = `<div class="toolbar"><button data-refresh>목록 새로고침</button><span class="muted">목록은 메신저에서 ${Math.round(S.overview.runs_age_seconds)}초 전에 읽었습니다(최대 30초 캐시). 상태와 비용은 매 갱신마다 계산됩니다.</span></div>`;
+    if (!runs.length) return bar + '<p class="muted">run이 없습니다.</p>';
+    return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
+      <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
+      runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state)}
+        ${r.errors ? `<span class="chip bad">오류 ${r.errors}</span>` : ""}${r.escalations ? `<span class="chip warn">에스컬레이션 ${r.escalations}</span>` : ""}</td>
+        <td>${esc((r.directive || "").slice(0, 120))}</td><td><code>${esc(r.base_branch || "")}</code></td><td>${esc(r.requested_by || "")}</td>
+        <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
+        <td class="num">${r.work_items ? `${r.work_items.approved}/${r.work_items.total}` : ""}</td>
+        <td class="num">${r.loaded ? usd(r.cost_usd) : ""}</td>
+        <td>${r.pr_url ? `<a href="${esc(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
+      "</tbody></table>";
+  }
+
+  function renderOverview() {
+    const o = S.overview; if (!o) return "";
+    const h = o.health, t = o.totals;
+    const cards = [["run", t.runs], ["진행 중", t.in_progress], ["대기·정지", t.waiting], ["완료", t.finished], ["총 비용", usd(t.cost_usd)]]
+      .map(([l, n]) => `<div class="card"><div class="n">${esc(n)}</div><div class="l">${l}</div></div>`).join("");
+    const runtime = h.live ? `
+      <dl><dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
+      <dt>메일박스</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> 대기 ${m.queued}`).join(", ") : "없음"}</dd>
+      <dt>사용량 한도</dt><dd>${h.usage_limit_until ? `<span class="chip warn">${when(h.usage_limit_until)}까지 정지 (${esc(h.paused_runs.join(", "))})</span>` : "정상"}</dd>
+      <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
+      <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
+      : `<p class="muted">이 대시보드는 메신저 이력과 git만 관찰합니다(에이전트는 <code>adw serve</code>가 처리). 메일박스·처리 중 메시지는 <code>adw serve</code>의 <code>dashboard.enabled: true</code>에서 보입니다.</p>`;
+    const providers = o.config.models.providers.map((p) => `<span class="chip ${p.available ? "ok" : "muted"}">${esc(p.name)} ${p.available ? "사용 가능" : "키 없음"}</span>`).join(" ");
+    return `<div class="grid">${cards}</div>
+      <div class="two">
+        <section class="panel"><h2>런타임</h2>${runtime}</section>
+        <section class="panel"><h2>새 run 시작</h2>
+          <form class="inline" id="start-form">
+            <div class="row2"><label>기준 브랜치 <input id="start-base" value="main" size="16"></label>
+              <span class="muted">Management 모델 <code>${esc(o.config.models.management_model)}</code> · 전략 ${esc(o.config.models.strategy)} · 예산 ${usd(o.config.workflow.budget_usd)}</span></div>
+            <textarea id="start-instruction" placeholder="지시사항(DIRECTIVE로 메신저에 게시됩니다)"></textarea>
+            <div class="row2"><button class="primary" type="submit">run 시작</button><span class="muted">프로바이더: ${providers}</span></div>
+          </form></section>
+      </div>
+      <section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
+  }
+
+  function renderRuns() {
+    const o = S.overview; if (!o) return "";
+    let html = `<section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
+    if (!S.run) return html + '<p class="muted">run을 선택하면 상세가 표시됩니다.</p>';
+    const d = S.detail; if (!d || d.run !== S.run) return html;  // never show another run's detail
+    if (!d.loaded) return html + `<section class="panel"><h2>${esc(d.run)}</h2><p class="muted">이 run에는 DIRECTIVE가 없습니다(메시지 ${d.messages}건).</p></section>`;
+    const q = d.open_question;
+    const actions = `<div class="toolbar">
+      <button data-action="resume" data-run="${esc(d.run)}">미처리 메시지 재전달</button>
+      <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
+      ${d.pr_url ? `<a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
+    const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
+      <pre>${esc(q.summary)}</pre>
+      <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
+        <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
+        <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
+    const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th><th>브랜치</th><th>갱신</th></tr></thead><tbody>` +
+      d.work_item_rows.map((w) => `<tr class="wi-depth-${Math.min(w.depth, 4)}"><td><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
+        <td><span class="chip ${w.approved ? "ok" : w.verdict === "REJECT" ? "bad" : w.verdict === "FEEDBACK" ? "warn" : ""}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td>
+        <td><code>${esc(w.branch || "")}</code></td><td>${when(w.updated_at)}</td></tr>`).join("") + "</tbody></table>" : '<p class="muted">아직 작업 항목이 없습니다.</p>';
+    const usage = d.usage_by_agent.length ? `<table><thead><tr><th>에이전트</th><th>모델</th><th class="num">턴</th><th class="num">입력 토큰</th><th class="num">출력 토큰</th><th class="num">비용</th></tr></thead><tbody>` +
+      d.usage_by_agent.map((u) => `<tr><td><code>${esc(u.agent)}</code></td><td>${u.models.map((m) => `<code>${esc(m)}</code>`).join(" ")}</td><td class="num">${u.turns}</td>
+        <td class="num">${num(u.input_tokens)}</td><td class="num">${num(u.output_tokens)}</td><td class="num">${usd(u.usd)}</td></tr>`).join("") + "</tbody></table>" : '<p class="muted">사용량이 기록된 턴이 없습니다.</p>';
+    const list = (rows, empty) => rows.length ? "<ul>" + rows.map((e) => `<li><span class="muted">${when(e.ts)}</span> <code>${esc(e.sender)}</code>${e.work_item ? ` <code>${esc(e.work_item)}</code>` : ""}: ${esc(e.summary)}</li>`).join("") + "</ul>" : `<p class="muted">${empty}</p>`;
+    const report = d.final_report ? `<section class="panel"><h2>최종 보고 · ${esc(d.final_report.title || "")}</h2><pre>${esc(d.final_report.summary || "")}\n\n${esc(d.final_report.details || "")}</pre>
+      ${(d.final_report.risks || []).length ? "<h3>위험</h3><ul>" + d.final_report.risks.map((r) => `<li>${esc(r)}</li>`).join("") + "</ul>" : ""}
+      ${(d.final_report.checks || []).length ? "<h3>최종 검증</h3><pre>" + esc(JSON.stringify(d.final_report.checks, null, 1)) + "</pre>" : ""}
+      ${d.final_report.delivery_error ? `<div class="msg err">전달 실패: ${esc(d.final_report.delivery_error)}</div>` : ""}</section>` : "";
+    const types = [...new Set(d.messages.map((m) => m.type))].sort();
+    const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
+      (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
+    const timeline = `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted">${msgs.length}/${d.messages.length}건 (최근 ${d.messages.length}건만 표시)</span></div>
+      <table><thead><tr><th>시각</th><th>유형</th><th>발신</th><th>수신</th><th>작업 항목</th><th>요약</th><th class="num">비용</th></tr></thead><tbody>` +
+      msgs.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${m.verdict === "APPROVE" ? "ok" : m.verdict === "REJECT" ? "bad" : "warn"}">${esc(m.verdict)}</span>` : ""}</td>
+        <td><code>${esc(m.sender)}</code></td><td><code>${esc(m.to)}</code></td><td><code>${esc(m.work_item || "")}</code></td><td>${esc(m.summary)}</td>
+        <td class="num">${m.usage ? usd(m.usage.usd) : ""}</td></tr>`).join("") + "</tbody></table>";
+    const branches = d.branches.length ? "<ul>" + d.branches.map((b) => `<li><code>${esc(b.branch)}</code>${b.worktree ? ' <span class="chip">worktree</span>' : ""}</li>`).join("") + "</ul>" : '<p class="muted">브랜치가 없습니다(정리됨 또는 미시작).</p>';
+    return html + `<section class="panel"><h2><code>${esc(d.run)}</code> ${chip(d.state)}</h2>
+        <dl><dt>지시</dt><dd>${esc(d.directive)}</dd><dt>기준 브랜치</dt><dd><code>${esc(d.base_branch)}</code></dd><dt>요청자</dt><dd>${esc(d.requested_by || "")}</dd>
+        <dt>시작 / 갱신</dt><dd>${when(d.started_at)} / ${when(d.updated_at)}</dd>
+        <dt>비용</dt><dd>${usd(d.cost_usd)} (입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰${d.budget_increase_usd ? ` · 승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""})</dd></dl>${actions}</section>
+      ${question}${report}
+      <div class="two"><section class="panel"><h2>작업 항목</h2>${items}</section><section class="panel"><h2>에이전트별 사용량</h2>${usage}</section></div>
+      <div class="two"><section class="panel"><h2>에스컬레이션</h2>${list(d.escalations, "없음")}<h3>오류</h3>${list(d.error_rows, "없음")}</section>
+        <section class="panel"><h2>Director 메모</h2>${list(d.status_notes, "없음")}<h3>브랜치</h3>${branches}</section></div>
+      <section class="panel"><h2>메시지</h2>${timeline}</section>
+      <div class="two"><section class="panel"><h2>상태 문서</h2><pre>${esc(d.status_markdown)}</pre></section>
+        <section class="panel"><h2>이 run의 조직</h2><pre>${esc(d.org_summary || "이 프로세스에 run 컨텍스트가 없고 run 브랜치의 레지스트리도 없습니다.")}</pre></section></div>`;
+  }
+
+  const agent = (a, kind) => a ? `<span class="kind">${kind}</span><code>${esc(a.id)}</code> ${esc(a.name)}
+    <span class="chip">${esc(a.model || "모델 미배정")}${a.score != null ? ` · ${a.score}` : ""}</span>` : `<span class="kind">${kind}</span>`;
+
+  function renderOrg() {
+    const o = S.org; if (!o) return "";
+    const tree = o.divisions.map((d) => `<li>${agent(d.agent, "division")} <b>${esc(d.name)}</b> <span class="muted">${esc(d.specialty)}</span> <span class="chip">head: ${esc(d.head)}</span>
+      <ul>${d.departments.map((p) => `<li><span class="kind">department</span><b>${esc(p.name)}</b> <code>${esc(p.id)}</code> <span class="muted">${esc(p.specialty)}</span>
+        <ul><li>${agent(p.manager, "manager")}</li><li>${agent(p.planner, "planner")}</li>
+        ${p.teams.map((t) => `<li><span class="kind">team</span><b>${esc(t.name)}</b> <code>${esc(t.id)}</code> <span class="muted">${esc(t.specialty)}</span>
+          <ul><li>${agent(t.leader, "leader")}</li>${t.workers.map((w) => `<li>${agent(w, "worker")}</li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("");
+    const unassigned = o.divisions.flatMap((d) => d.departments).some((p) => !p.manager.model);
+    return `<section class="panel"><h2>조직도 <span class="muted">(ref <code>${esc(o.ref)}</code>${o.from_registry ? "" : ", 레지스트리 없음: 기본 조직"} · 에이전트 ${o.agents}명)</span></h2>
+      ${unassigned ? '<p class="muted">모델은 run이 시작될 때 run 브랜치의 레지스트리에 배정됩니다. 여기에는 프로젝트 브랜치의 레지스트리가 표시되며, 특정 run의 배정은 실행 화면의 "이 run의 조직"에서 볼 수 있습니다.</p>' : ""}
+      <div class="tree"><ul>${tree}</ul></div>
+      <h3>변경 이력</h3>${o.history.length ? "<ul>" + o.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}</section>`;
+  }
+
+  function renderModels() {
+    const m = S.models; if (!m) return "";
+    return `<section class="panel"><h2>모델 카탈로그 <span class="muted">Management <code>${esc(m.management_model)}</code> · 전략 ${esc(m.strategy)}</span></h2>
+      <table><thead><tr><th>모델</th><th>프로바이더</th><th>상태</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th><th>기능</th><th>도메인</th></tr></thead><tbody>` +
+      m.models.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.provider)}</td><td><span class="chip ${r.available ? "ok" : "muted"}">${r.available ? "사용 가능" : "키 없음"}</span></td>
+        <td class="num">${r.score ?? '<span class="muted">미평가</span>'}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
+        <td>${[r.tool_calling ? "tools" : "", r.vision ? "vision" : "", r.supports_effort ? "effort" : ""].filter(Boolean).join(", ")}</td><td>${esc(r.domains.join(", "))}</td></tr>`).join("") + "</tbody></table></section>";
+  }
+
+  function renderConfig() {
+    const c = S.overview && S.overview.config; if (!c) return "";
+    return Object.entries(c).filter(([k]) => k !== "project").map(([k, v]) => `<section class="panel"><h2>${esc(k)}</h2><pre>${esc(JSON.stringify(v, null, 2))}</pre></section>`).join("");
+  }
+
+  async function act(label, fn) {
+    S.notice = null; S.error = null;
+    try { const r = await fn(); S.notice = `${label}: ${r.result || "완료"}`; await load(); }
+    catch (e) { S.error = `${label} 실패: ${e.message}`; render(); }
+  }
+
+  function bind() {
+    document.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => { location.hash = "#/runs/" + encodeURIComponent(tr.dataset.run); }));
+    document.querySelectorAll(DRAFTABLE).forEach((el) => el.addEventListener("input", () => { S.drafts[draftKey(el)] = el.value; }));
+    const start = $("#start-form");
+    if (start) start.addEventListener("submit", (ev) => { ev.preventDefault();
+      act("run 시작", async () => { const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
+        delete S.drafts["start-instruction"]; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; }); });
+    const answer = $("#answer-form");
+    // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
+    if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault(); const run = answer.dataset.run;
+      act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null, question_id: answer.dataset.question });
+        delete S.drafts[answer.dataset.draft + "|answer-text"]; delete S.drafts[answer.dataset.draft + "|answer-budget"]; return r; }); });
+    document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
+      const a = b.dataset.action, run = b.dataset.run;
+      if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;
+      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, {}));
+    }));
+    document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
+    const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
+    const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
+  }
+
+  // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the
+  // new run's detail is being fetched, which takes seconds for a run whose history is not loaded yet.
+  window.addEventListener("hashchange", () => { parseRoute(); render(); load(); });
+  setInterval(() => { if ($("#auto").checked && !editing()) load(); }, 5000);
+  parseRoute(); load();
+})();
+</script>
+</body>
+</html>

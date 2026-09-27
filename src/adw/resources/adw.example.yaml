@@ -12,6 +12,13 @@ messenger:
     dept_channel_prefix: adw-dept-      # one channel per department, one thread per work order
     avatar_base_url: null               # optional: <url>/<role>.png avatars per agent kind
 
+dashboard:                              # local admin page: `adw dashboard`, or with `adw serve` when enabled
+  enabled: false                        # true: `adw serve` also serves it (live mailboxes, errors, usage limit)
+  host: 127.0.0.1                       # no authentication: keep it on the loopback address
+  port: 8765
+  # allowed_hosts: ["192.168.1.5"]      # required for a network bind (0.0.0.0): Host headers accepted besides
+                                        # loopback names and `host`; any other Host is refused (DNS rebinding)
+
 models:
   management_model: claude-opus-5-5     # Director, Division and HR always run on Claude
   management_effort: high

@@ -272,3 +272,16 @@ def test_the_command_tree_reports_errors():
 
     messenger = DiscordMessenger(DiscordConfig(guild_id=1))
     assert messenger.tree.on_error.__name__ == "on_command_error"
+
+
+def test_an_observe_only_messenger_registers_no_slash_commands():
+    """`adw dashboard`/`adw status` share the bot token with `adw serve`: Discord delivers interactions to
+    both gateway sessions, so only the serving process may own the /adw commands."""
+    from adw.config import DiscordConfig
+    from adw.messaging.discord_transport import DiscordMessenger
+
+    serving = DiscordMessenger(DiscordConfig(guild_id=1))
+    assert [c.name for c in serving.tree.get_commands()] == ["adw"]
+    observer = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
+    assert observer.tree.get_commands() == [] and observer.register_commands is False
+
