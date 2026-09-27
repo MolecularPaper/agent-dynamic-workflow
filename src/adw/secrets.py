@@ -99,11 +99,15 @@ class SecretStore:
         # moved into place so a crash cannot leave a half-written file.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
         try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if hasattr(os, "fchmod"):  # Unix only: on Windows the file relies on the profile directory's ACL
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:  # closes fd, also when the write fails
+                fd = -1
                 fh.write(text)
             os.replace(tmp, self.path)
         except BaseException:
+            if fd != -1:
+                os.close(fd)  # otherwise the descriptor leaks and Windows cannot unlink the open file
             try:
                 os.unlink(tmp)
             except OSError:

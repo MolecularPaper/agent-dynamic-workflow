@@ -130,3 +130,27 @@ def test_status_names_only_the_variables_the_configuration_uses_and_never_values
     text = str(store.status(cfg, environ=env))
     assert "sk-deepseek-0123456789" not in text and "sk-openai-0123456789" not in text
     assert yaml.safe_load(store.path.read_text()) == {"DEEPSEEK_API_KEY": "sk-deepseek-0123456789"}
+
+
+def test_store_writes_without_fchmod_as_on_windows(tmp_path, monkeypatch):
+    """os.fchmod is Unix-only; a Windows build has no such attribute and must still save keys."""
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    store = SecretStore(tmp_path / "s.yaml")
+    store.set("OPENAI_API_KEY", "sk-openai-0123456789", environ={})
+    assert store.load() == {"OPENAI_API_KEY": "sk-openai-0123456789"}
+    assert not list(store.path.parent.glob(".secrets-*"))
+
+
+def test_a_failed_write_leaves_no_temp_file_or_open_descriptor(tmp_path, monkeypatch):
+    store = SecretStore(tmp_path / "s.yaml")
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    before = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+    with pytest.raises(OSError, match="disk full"):
+        store.set("OPENAI_API_KEY", "sk-openai-0123456789", environ={})
+    assert not list(store.path.parent.glob(".secrets-*")) and not store.path.exists()
+    if before is not None:
+        assert len(os.listdir("/proc/self/fd")) == before
