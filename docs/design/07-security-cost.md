@@ -7,7 +7,7 @@
 | Worker가 조직 레지스트리(`.adw/org/registry.yaml`)를 직접 수정해 HR·Director 승인을 우회 | 파일 도구가 쓰기를 거부하고, 명령 실행(테스트 등)으로 바뀐 경우에도 `commit_all`이 커밋 직전 기준 버전(병합 중이면 `MERGE_HEAD`)으로 되돌린다 | `domain/org.py`의 `RUNTIME_OWNED_PATHS`, `tools/fs.py`, `gitops/service.py` |
 | 임의 명령 실행 | shell 미사용(argv 실행), 허용목록 접두어, 연산자 문자 거부, 타임아웃, 선택적 Docker 격리(`tools.sandbox.kind: docker`) | `tools/shell.py` |
 | 비밀값 유출 | 명령 실행 환경에서 KEY/TOKEN/SECRET/PASSWORD 변수 제거. 코드는 비밀값을 환경 변수로만 읽고 설정 파일(`.adw/config.yaml`, 커밋 대상)이나 메시지에 쓰지 않음. 대시보드에서 저장한 값은 저장소 밖의 `$ADW_HOME/secrets.yaml`(0600)에 두고 환경 변수로 내보내며, API는 값을 돌려주지 않음(설정 여부·출처·마지막 4자만) | `tools/shell.py`의 `scrubbed_env`, `config.py`, `secrets.py`, `dashboard/server.py` |
-| 대시보드를 통한 임의 환경 변수 설정 | `POST /api/secrets`는 설정이 참조하는 변수 이름만 받는다(`PATH`, `LD_PRELOAD` 등은 400). 이름은 대문자·숫자·`_`만, 값은 제어 문자 없이 4096자 이하 | `secrets.py`의 `secret_names`, `SecretStore.set` |
+| 대시보드를 통한 임의 환경 변수 설정 | `POST /api/secrets`는 설정이 참조하는 변수 이름만 받고, 그 이름도 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다(설정 API로 `api_key_env`를 `PATH`·`LD_PRELOAD`로 바꿔도 거부). 이 단어들은 `scrubbed_env`가 자식 프로세스 환경에서 제거한다. 값은 제어 문자 없이 4096자 이하 | `secrets.py`의 `secret_names`, `SecretStore.set` |
 | 데스크톱 앱의 폴더 탐색으로 로컬 디렉터리 구조 노출 | 루프백 바인드와 `Sec-Fetch-Site` 검사로 대시보드 페이지 자신만 호출할 수 있다. 디렉터리 이름만 나열하고 파일은 나열하지 않는다 | `desktop/controller.py::browse`, `dashboard/server.py::_guard` |
 | 비-Worker의 파일 변경 | 쓰기 도구 미부여. 호출하면 `ToolDenied` | `tools/permissions.py` |
 | git 옵션 주입, 무관한 이력 열람 | ref 형식 검증, run 브랜치·기준 브랜치·SHA만 허용 | `tools/gitread.py` |

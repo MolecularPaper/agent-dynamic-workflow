@@ -7,7 +7,7 @@
 | `.adw/org/registry.yaml` | 대상 프로젝트(커밋) | 조직 레지스트리 |
 | `.adw/models.yaml` | 대상 프로젝트(선택) | 추가 모델 카탈로그(`adw models sync` 결과 + 운영자 점수) |
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙. 모든 에이전트 프롬프트에 주입(`rules.paths`) |
-| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 시작할 때와 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/adw/secrets.py`) |
+| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 모든 `adw` 명령과 데스크톱 앱이 시작할 때(설정을 읽기 전), 그리고 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/adw/secrets.py`, `cli.py::_config`, `desktop/app.py`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
 
 ## 2. 주요 항목(`src/adw/config.py`)
@@ -48,11 +48,11 @@
 | `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
-- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/adw/dashboard/settings.py::form_sections`). 모든 항목(메신저, 대시보드, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다.
+- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/adw/dashboard/settings.py::form_sections`). 모든 항목(메신저, 대시보드, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 고칠 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
   - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.
   - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다. `dashboard.host`·`port`는 다음 실행부터 적용된다.
-- 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다. 같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`adw.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`). 그 외 이름(`PATH` 등)은 400으로 거부한다. 조회(`GET /api/secrets`)는 설정 여부, 출처(`store`: 이 파일, `environment`: 프로세스 환경), 12자 이상인 값의 마지막 4자만 돌려주고 값은 돌려주지 않는다.
+- 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다. 같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`adw.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`). 이름은 대문자·숫자·`_`이고 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다. 설정 API로 프로바이더의 `api_key_env`를 `LD_PRELOAD`나 `PATH`로 바꿔도 저장할 수 없다. 이 네 단어는 `tools/shell.py::scrubbed_env`가 모든 자식 프로세스(Worker 명령, git, docker)의 환경에서 제거하는 단어이므로, 저장된 값이 자식 프로세스에 전달되지 않는다. 조회(`GET /api/secrets`)는 설정 여부, 출처(`store`: 이 파일, `environment`: 프로세스 환경), 12자 이상인 값의 마지막 4자만 돌려주고 값은 돌려주지 않는다.
   - 같은 이름의 환경 변수가 이미 있어도 파일에 저장한 값이 우선한다(대시보드가 '저장됨'으로 표시하는 값이 실제로 쓰이는 값이다). 환경 변수 값으로 돌아가려면 저장된 값을 삭제한다.
   - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 권한 비트가 적용되지 않으므로 사용자 프로필 폴더의 ACL에 의존한다.
   - 실행 중인 런타임의 LLM 프로바이더 목록은 시작 시점에 만들어지므로, 키를 새로 저장한 뒤에는 런타임을 재시작해야 그 프로바이더가 쓰인다.

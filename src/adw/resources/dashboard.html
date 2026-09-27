@@ -490,7 +490,14 @@
       for (const [path, v] of Object.entries(S.edits)) setPath(cfg, path, v);
       if (S.provEdits) cfg.models.providers = S.provEdits;
       S.fieldErrors = {};
-      act("설정 저장", async () => { try { const r = await api("/api/settings", { config: cfg }); S.edits = {}; S.provEdits = null; return r; }
+      act("설정 저장", async () => { try {
+          let r;
+          try { r = await api("/api/settings", { config: cfg }); }
+          catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
+            if (e.status !== 409 || !confirm(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까? (git으로 이전 내용을 복구할 수 있습니다)`)) throw e;
+            r = await api("/api/settings", { config: cfg, overwrite: true });
+          }
+          S.edits = {}; S.provEdits = null; return r; }
         catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); throw e; } });
     });
     const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; render(); });

@@ -14,6 +14,7 @@ from adw.config import AdwConfig, SetupError
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.project import init_project
+from adw.secrets import SecretStore
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
 org_app = typer.Typer(help="Organization registry")
@@ -22,6 +23,13 @@ app.add_typer(org_app, name="org")
 app.add_typer(models_app, name="models")
 
 ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
+
+
+def _config(root: Path) -> AdwConfig:
+    """The project configuration, with the secrets saved in the dashboard exported to the environment first
+    (they are read from the environment like any other key or token)."""
+    SecretStore().export()
+    return AdwConfig.load(root)
 
 
 def _root(project: Path) -> Path:
@@ -35,7 +43,7 @@ def _discord(root: Path):
     from adw.agents.factory import build_runtime
     from adw.messaging.discord_transport import DiscordMessenger
 
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     messenger = DiscordMessenger(cfg.messenger.discord)
     runtime = build_runtime(root, messenger, cfg)
     messenger.commands = runtime
@@ -47,7 +55,7 @@ def _messenger(root: Path):
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
     from adw.messaging.discord_transport import DiscordMessenger
 
-    return DiscordMessenger(AdwConfig.load(root).messenger.discord, register_commands=False)
+    return DiscordMessenger(_config(root).messenger.discord, register_commands=False)
 
 
 def _reports_setup_errors(command):
@@ -134,7 +142,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
     async def go() -> None:
         from adw.agents.factory import build_runtime
 
-        cfg = AdwConfig.load(root)
+        cfg = _config(root)
         messenger = _messenger(root)
         runtime = build_runtime(root, messenger, cfg, require_providers=False)
         await messenger.start(lambda _m: asyncio.sleep(0))  # observe only (no /adw commands): agents run in `adw serve`
@@ -294,7 +302,7 @@ def models_list(project: Path = ProjectOpt) -> None:
     from adw.agents.factory import load_catalog
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
     for m in sorted(catalog.all(), key=lambda m: -(m.performance_score or 0)):
@@ -310,7 +318,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
     from adw.agents.factory import build_providers, load_catalog
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     providers = build_providers(cfg, catalog)
     path = root / (cfg.models.catalog_path or ".adw/models.yaml")
@@ -348,7 +356,7 @@ def models_check(project: Path = ProjectOpt) -> None:
     from adw.llm.router import ModelRouter, NoEligibleModel
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
     router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)

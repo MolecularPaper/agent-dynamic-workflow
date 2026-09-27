@@ -39,6 +39,14 @@ def test_store_rejects_bad_names_and_values(tmp_path):
     for name in ("path", "LD_PRELOAD=x", "", "A B", "1KEY"):
         with pytest.raises(ValueError):
             store.set(name, "value", environ={})
+    # Well-formed names that are not secrets: the configuration (editable from the dashboard) may name them
+    # in api_key_env, and they would reach every child process since scrubbed_env keeps them.
+    for name in ("PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "HOME", "GIT_SSH_COMMAND"):
+        with pytest.raises(ValueError, match="not a secret variable name"):
+            store.set(name, "/tmp/evil.so", environ={})
+    cfg = AdwConfig(project="p")
+    cfg.models.providers["x"] = ProviderConfig(kind="openai_compat", api_key_env="LD_PRELOAD", base_url="http://h")
+    assert "LD_PRELOAD" not in secret_names(cfg)
     with pytest.raises(ValueError, match="empty"):
         store.set("KEY", "   ", environ={})
     with pytest.raises(ValueError, match="control"):

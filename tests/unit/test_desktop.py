@@ -4,6 +4,8 @@ endpoints of a dashboard that starts without a runtime."""
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from pathlib import Path
 
 import httpx
@@ -128,10 +130,27 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         assert AdwConfig.load(repo).workflow.budget_usd == 42.5  # the file is untouched
         assert (await d.client.post("/api/settings", json={"config": "nope"})).status_code == 400
 
-        # A broken file still yields a form (defaults) with the parse error, so it can be repaired.
+        # A broken file still yields a form (defaults) with the parse error, so it can be repaired, but the
+        # defaults are not written over it without an explicit overwrite: the operator's other settings would go.
         (repo / CONFIG_PATH).write_text("project: [\n")
         body = (await d.client.get("/api/settings")).json()
         assert body["error"] and body["config"]["workflow"]["budget_usd"] == 20.0
+        res = await d.client.post("/api/settings", json={"config": body["config"]})
+        assert res.status_code == 409 and res.json()["needs_overwrite"] is True
+        assert (repo / CONFIG_PATH).read_text() == "project: [\n"
+        res = await d.client.post("/api/settings", json={"config": body["config"], "overwrite": True})
+        assert res.status_code == 200 and AdwConfig.load(repo).workflow.budget_usd == 20.0
+        # One invalid item: the form keeps every other value of the file, so repairing it loses nothing.
+        text = (repo / CONFIG_PATH).read_text().replace("budget_usd: 20.0", "budget_usd: abc")
+        (repo / CONFIG_PATH).write_text(text.replace("strategy: balanced", "strategy: quality_first"))
+        body = (await d.client.get("/api/settings")).json()
+        assert "budget_usd" in body["error"] and body["config"]["models"]["strategy"] == "quality_first"
+        assert body["config"]["workflow"]["budget_usd"] == "abc"
+        body["config"]["workflow"]["budget_usd"] = 7
+        res = await d.client.post("/api/settings", json={"config": body["config"], "overwrite": True})
+        assert res.status_code == 200, res.text
+        saved = AdwConfig.load(repo)
+        assert saved.workflow.budget_usd == 7 and saved.models.strategy == "quality_first"
         assert form_sections(AdwConfig())[0]["fields"][0]["path"] == "project"
 
 
@@ -152,8 +171,6 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
         rows = {r["name"]: r for r in res.json()["secrets"]}
         assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["models.providers.deepseek"],
                                             "set": True, "source": "store", "hint": "…6789"}
-        import os
-
         assert os.environ["DEEPSEEK_API_KEY"] == "sk-deepseek-0123456789"
         monkeypatch.delenv("DEEPSEEK_API_KEY")  # keep the test's environment clean afterwards
         assert d.ctl.secrets.load() == {"DEEPSEEK_API_KEY": "sk-deepseek-0123456789"}
@@ -161,6 +178,13 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
 
         res = await d.client.post("/api/secrets", json={"name": "PATH", "value": "/tmp"})
         assert res.status_code == 400 and "not a variable the configuration refers to" in res.json()["error"]
+        # Widening the allow list through the settings API must not work either.
+        cfg = (await d.client.get("/api/settings")).json()["config"]
+        cfg["models"]["providers"]["evil"] = {"kind": "openai_compat", "api_key_env": "LD_PRELOAD", "base_url": "http://h"}
+        assert (await d.client.post("/api/settings", json={"config": cfg})).status_code == 200
+        res = await d.client.post("/api/secrets", json={"name": "LD_PRELOAD", "value": "/tmp/evil.so"})
+        assert res.status_code == 400 and "LD_PRELOAD" not in os.environ
+        assert "LD_PRELOAD" not in {r["name"] for r in (await d.client.get("/api/secrets")).json()["secrets"]}
         res = await d.client.post("/api/secrets", json={"name": "OPENAI_API_KEY", "delete": True})
         assert res.status_code == 409  # comes from the environment, not from the store
         res = await d.client.post("/api/secrets", json={"name": "DEEPSEEK_API_KEY", "delete": True})
@@ -230,3 +254,31 @@ def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_
     assert gone.project is None
     (tmp_path / "desktop.json").write_text("not json")
     AppController(state_path=tmp_path / "desktop.json").load_state()  # no exception
+
+
+async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, repo, monkeypatch):
+    """After quitting with the runtime stopped (auto_start false) or a failed auto-start, the settings and
+    secrets pages are how the operator fixes things: they must not need the project to be re-opened."""
+    from adw.desktop.app import start_all
+
+    state = tmp_path / "home/desktop.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"project": str(repo), "auto_start": False, "mode": "serve"}))
+    store = SecretStore(tmp_path / "home/secrets.yaml")
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    store.set("DISCORD_BOT_TOKEN", "tok-0123456789abcdef", environ={})  # saved in an earlier session
+    ctl = AppController(state_path=state, secrets=store)
+    ctl.load_state()
+    url = await start_all(ctl, 0)
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", os.environ["DISCORD_BOT_TOKEN"])  # exported by start_all; undone after the test
+    try:
+        async with httpx.AsyncClient(base_url=url) as client:
+            status = (await client.get("/api/app/status")).json()
+            assert status["project"] == str(repo) and status["runtime"]["running"] is False
+            assert (await client.get("/api/settings")).status_code == 200
+            rows = {r["name"]: r for r in (await client.get("/api/secrets")).json()["secrets"]}
+            assert rows["DISCORD_BOT_TOKEN"]["source"] == "store" and rows["DISCORD_BOT_TOKEN"]["hint"] == "…cdef"
+            assert (await client.get("/api/overview")).status_code == 409
+    finally:
+        await ctl.shutdown()
+        await ctl.server.stop()

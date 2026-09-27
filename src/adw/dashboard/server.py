@@ -36,7 +36,7 @@ from yarl import URL
 
 from adw.config import CONFIG_PATH, AdwConfig, SetupError
 from adw.dashboard import data
-from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config
+from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.gitops.service import GitError
@@ -351,18 +351,31 @@ class DashboardServer:
         root = self._root()
         try:
             cfg = AdwConfig.load(root)
-            error = None
+            error, data = None, config_json(cfg)
         except SetupError as exc:
-            cfg, error = AdwConfig(project=root.name), str(exc)  # the form shows defaults plus the parse error
+            # The form carries the file's own values (over defaults) plus the error, so one bad item is
+            # repaired in place; saving then needs the explicit overwrite below.
+            cfg, error = AdwConfig(project=root.name), str(exc)
+            data = unvalidated_config(root, cfg)
         return web.json_response({
             "path": str(root / CONFIG_PATH), "exists": (root / CONFIG_PATH).exists(), "error": error,
-            "config": config_json(cfg), "form": form_sections(cfg),
+            "config": data, "form": form_sections(cfg, data),
             "restart_required": self._restart_required(),
         })
 
     async def save_settings(self, request: web.Request) -> web.Response:
         body = await request.json()
-        cfg = save_config(self._root(), body.get("config"))
+        root = self._root()
+        if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
+            try:
+                AdwConfig.load(root)
+            except SetupError as exc:
+                # The form was drawn from defaults, not from this file: writing it back would silently replace
+                # every setting the operator had. Only an explicit overwrite (after the page asked) does that.
+                return web.json_response({"error": f"the current {CONFIG_PATH} cannot be read ({exc}); saving would "
+                                                   "replace it with the form's values", "needs_overwrite": True},
+                                         status=409)
+        cfg = save_config(root, body.get("config"))
         return web.json_response({"result": f"{CONFIG_PATH} saved", "config": config_json(cfg),
                                  "form": form_sections(cfg), "restart_required": self._restart_required()})
 

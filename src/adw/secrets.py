@@ -25,6 +25,10 @@ import yaml
 from adw.config import AdwConfig
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
+# of every child process, so a value stored here can never reach a Worker command, git or docker. It also
+# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
+SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 MAX_VALUE_CHARS = 4096
 HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 
@@ -42,6 +46,8 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
     if cfg.messenger.type == "discord":
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+    # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
+    uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
         if cfg.git.hosting in ("auto", "github"):
             uses.setdefault("GITHUB_TOKEN", []).append("git.create_pr (GitHub)")
@@ -94,6 +100,9 @@ class SecretStore:
     def check_name(name: str) -> str:
         if not SECRET_NAME.fullmatch(name or ""):
             raise ValueError(f"invalid variable name {name!r} (upper-case letters, digits and _ only)")
+        if not any(h in name for h in SECRET_HINTS):
+            raise ValueError(f"{name!r} is not a secret variable name: it must contain one of {'/'.join(SECRET_HINTS)} "
+                             "(the words removed from the environment of every command ADW runs)")
         return name
 
     def set(self, name: str, value: str, environ: dict[str, str] | None = None) -> None:

@@ -216,3 +216,15 @@ def test_message_only_commands_use_an_observe_only_messenger(tmp_path, monkeypat
     messenger = _messenger(root)
     assert messenger.register_commands is False and messenger.tree.get_commands() == []
 
+
+def test_cli_commands_export_the_saved_secrets_before_reading_the_config(tmp_path, monkeypatch):
+    from adw.secrets import SecretStore
+
+    root = _project(tmp_path)
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    SecretStore().set("ANTHROPIC_API_KEY", "sk-ant-saved-in-the-dashboard", environ={})
+    result = runner.invoke(app, ["models", "check", "--project", str(root)])
+    assert result.exit_code == 0 and "hierarchy OK" in result.output  # the key came from $ADW_HOME/secrets.yaml
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

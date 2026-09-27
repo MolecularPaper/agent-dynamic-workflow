@@ -134,11 +134,30 @@ def config_json(cfg: AdwConfig) -> dict[str, Any]:
     return json_safe(cfg.model_dump(mode="json"))
 
 
-def form_sections(cfg: AdwConfig) -> list[dict[str, Any]]:
+def deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = deep_merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def unvalidated_config(root: Path, fallback: AdwConfig) -> dict[str, Any]:
+    """The file's own values over the defaults when it does not validate as a whole (one bad item must not
+    turn the form into all defaults); the defaults alone when it is not even a YAML mapping."""
+    defaults = config_json(fallback)
+    try:
+        raw = yaml.safe_load((root / CONFIG_PATH).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return defaults
+    return deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
+
+
+def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Flat list of sections (one per model, nested models as their own section) with typed fields. The
-    providers mapping is one field of type ``providers`` whose ``fields`` describe a ProviderConfig."""
+    providers mapping is one field of type ``providers`` whose ``fields`` describe a ProviderConfig.
+    ``data`` (default: ``cfg``'s values) supplies the field values, e.g. those of a file that does not validate."""
     schema = AdwConfig.model_json_schema()
-    data = config_json(cfg)
+    data = config_json(cfg) if data is None else data
     sections: list[dict[str, Any]] = []
 
     def walk(path: str, node: dict[str, Any], value: dict[str, Any]) -> None:
@@ -153,13 +172,16 @@ def form_sections(cfg: AdwConfig) -> list[dict[str, Any]]:
             if resolved.get("type") == "object" and "additionalProperties" in resolved:
                 item = _resolve(schema, resolved["additionalProperties"])
                 plabel, phelp = LABELS.get(sub, (key, ""))
+                raw = value.get(key)
+                providers = {n: p for n, p in raw.items() if isinstance(p, dict)} if isinstance(raw, dict) else {}
                 section["fields"].append({
-                    "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": value.get(key) or {},
+                    "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": providers,
                     "fields": [_provider_field(schema, sub, k, p) for k, p in item["properties"].items()],
-                    "fixed": sorted(n for n in (value.get(key) or {}) if n in ("anthropic", "openai", "gemini")),
+                    "fixed": sorted(n for n in providers if n in ("anthropic", "openai", "gemini")),
                 })
             elif resolved.get("type") == "object" and "properties" in resolved:
-                nested.append((sub, resolved, value.get(key) or {}))
+                child = value.get(key)
+                nested.append((sub, resolved, child if isinstance(child, dict) else {}))
             else:
                 section["fields"].append(_field(schema, sub, prop, value.get(key)))
         for sub, resolved, sub_value in nested:

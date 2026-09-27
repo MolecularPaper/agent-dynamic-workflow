@@ -40,7 +40,10 @@ def _webview():
 def build_server(controller: AppController, port: int):
     from adw.dashboard.server import DashboardServer
 
-    server = DashboardServer(None, host="127.0.0.1", port=port, live=False, controller=controller)
+    # The remembered (or --project) project is known before any runtime exists: settings and secrets must
+    # open right away, e.g. to enter the key a failed auto-start is missing.
+    server = DashboardServer(None, host="127.0.0.1", port=port, live=False, controller=controller,
+                             project_root=controller.project)
     controller.server = server
     return server
 
@@ -56,6 +59,7 @@ async def start_all(controller: AppController, port: int) -> str:
             raise
         server = build_server(controller, 0)
         url = await server.start()
+    controller.secrets.export()
     if controller.project is not None:
         controller.created = init_project(controller.project)  # a `--project` given on the command line
         if controller.auto_start:
@@ -112,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
 
     controller = AppController()
     controller.load_state()
+    controller.secrets.export()  # saved keys are in effect (and shown as set) before any runtime starts
     if args.project is not None:
         root = args.project.expanduser().resolve()
         if not (root / ".git").exists():
