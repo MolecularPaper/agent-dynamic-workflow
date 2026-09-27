@@ -15,7 +15,8 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - 브랜치 구조: 작업용 → Department → Team → Worker
   - 통합 브랜치는 `git merge-tree` 기반으로 worktree 없이 병합한다.
   - 충돌은 Worker가 해결한다.
-- **관리자 대시보드**: `adw dashboard`로 로컬 웹 페이지(기본 `http://127.0.0.1:8765/`)에서 run 현황·작업 항목·비용·조직·모델을 보고, run 시작·질문 답변·취소를 할 수 있다. 조치는 slash command와 같은 메신저 메시지로 게시된다.
+- **관리자 대시보드**: `adw dashboard`로 로컬 웹 페이지(기본 `http://127.0.0.1:8765/`)에서 run 현황·작업 항목·비용·조직·모델을 보고, run 시작·질문 답변·취소를 할 수 있다. 조치는 slash command와 같은 메신저 메시지로 게시된다. 설정(`.adw/config.yaml`)과 API 키·토큰도 같은 화면에서 관리한다.
+- **데스크톱 프로그램**: `adw desktop`(또는 PyInstaller로 만든 단일 실행 파일)은 대시보드를 창으로 띄우고, 프로젝트 선택·설정·API 키 입력·런타임 시작을 모두 화면에서 처리한다. 실행 파일 하나 외에 설치할 것이 없다.
 - **안전장치**
   - 파일 쓰기는 Worker만 할 수 있고, 자기 worktree 샌드박스로 제한된다.
   - 명령은 허용목록 방식으로만 실행된다.
@@ -31,6 +32,14 @@ adw models check
 adw serve        # Discord #adw-control 에서 /adw run base:main instruction:"..."
 adw dashboard    # 다른 터미널에서: 관리자 대시보드 http://127.0.0.1:8765/
 ```
+
+### 데스크톱 프로그램
+```bash
+uv sync --extra desktop            # 창 표시(pywebview). 없으면 시스템 브라우저를 연다
+uv run adw desktop                 # 프로젝트 폴더 선택 → 설정·API 키 입력 → 런타임 시작, 모두 화면에서
+uv sync --extra desktop --extra build && uv run python scripts/build_desktop.py   # dist/adw-desktop 단일 실행 파일
+```
+실행 파일은 빌드한 운영체제에서만 동작한다(Windows용은 Windows에서, macOS용은 macOS에서 빌드). 자세한 내용은 [운영 문서 8절](docs/design/09-operations.md)을 본다.
 
 Claude를 API 키 대신 Claude Code 로그인(Pro/Max 구독)으로 실행하려면 `uv sync --extra claude-code`로 설치하고, 대상 프로젝트의 `.adw/config.yaml`에 `models.providers.anthropic.kind: claude_code`를 설정한다. 이 경우 `ANTHROPIC_API_KEY`는 필요 없다. 자세한 내용은 [설정 문서 4절](docs/design/08-configuration.md)을 본다.
 

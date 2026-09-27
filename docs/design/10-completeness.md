@@ -42,6 +42,8 @@
 | CLI | `adw init/serve/dashboard/run/status/resume/cancel/org show/models list·sync·check` | `test_cli.py` |
 | CI·코드 리뷰 | `.github/workflows/ci.yml`, `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml` | PR #1~#4 |
 | 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`, `adw dashboard`, `adw serve --dashboard` | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run` |
+| 대시보드에서 설정·비밀값 관리(2026-09-27 사용자 요청 2) | `dashboard/settings.py`(스키마 기반 폼, 검증 후 `.adw/config.yaml` 기록), `secrets.py`(`$ADW_HOME/secrets.yaml`, 0600, 환경 변수 내보내기), `GET/POST /api/settings`, `GET/POST /api/secrets` | `tests/unit/test_secrets.py`, `tests/unit/test_desktop.py::test_settings_*`, `test_secrets_endpoint_*` |
+| 데스크톱 프로그램·단일 실행 파일(2026-09-27 사용자 요청 1) | `desktop/controller.py`(프로젝트 선택·초기화, 런타임 시작/중지), `desktop/app.py`(pywebview 창 또는 브라우저), `adw desktop`, `scripts/build_desktop.py`(PyInstaller onefile) | `tests/unit/test_desktop.py`(런타임 시작·중지·실패 보고), Linux 빌드 `dist/adw-desktop` 실행 검증(09 문서 8절) |
 
 ## 3. 이 환경에서 검증하지 못한 항목
 - 실제 LLM 호출(API 키 없음)과 Discord 게이트웨이 연동(discord.com 차단): 프로바이더와 전송 계층은 모의 객체로만 검증했다. 실연동 절차는 `09-operations.md` 2~3절에 있다.
