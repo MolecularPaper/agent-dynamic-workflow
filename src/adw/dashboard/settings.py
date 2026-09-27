@@ -15,6 +15,7 @@ import yaml
 from pydantic import ValidationError
 
 from adw.config import CONFIG_PATH, AdwConfig
+from adw.secrets import SecretStore
 
 # Korean labels and help texts by dotted path (the schema carries the English field names only).
 LABELS: dict[str, tuple[str, str]] = {
@@ -198,18 +199,38 @@ def config_to_yaml(cfg: AdwConfig) -> str:
 
 
 class ConfigInvalid(ValueError):
-    def __init__(self, exc: ValidationError):
-        self.errors = [{"loc": ".".join(str(p) for p in e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+    def __init__(self, exc: ValidationError | None = None, errors: list[dict[str, str]] | None = None):
+        self.errors = errors if errors is not None else [
+            {"loc": ".".join(str(p) for p in e["loc"]), "msg": e["msg"]} for e in (exc.errors() if exc else [])]
         super().__init__("; ".join(f"{e['loc']}: {e['msg']}" for e in self.errors) or str(exc))
+
+
+def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
+    """The variable names the configuration points secrets at must be names the store accepts; otherwise the
+    key could never be entered from the dashboard (the row would have to be hidden and the runtime would
+    fail for a missing token). Reported per field so the form marks the right input."""
+    errors = []
+    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
+    fields += [(f"models.providers.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
+               if p.api_key_env and p.kind != "claude_code"]
+    for loc, name in fields:
+        try:
+            SecretStore.check_name(name)
+        except ValueError as exc:
+            errors.append({"loc": loc, "msg": str(exc)})
+    return errors
 
 
 def validate_config(data: dict[str, Any]) -> AdwConfig:
     if not isinstance(data, dict):
         raise ValueError("config must be a mapping")
     try:
-        return AdwConfig.model_validate(data)
+        cfg = AdwConfig.model_validate(data)
     except ValidationError as exc:
         raise ConfigInvalid(exc) from exc
+    if errors := _secret_name_errors(cfg):
+        raise ConfigInvalid(errors=errors)
+    return cfg
 
 
 def save_config(root: Path, data: dict[str, Any]) -> AdwConfig:

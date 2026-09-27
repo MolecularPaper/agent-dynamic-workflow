@@ -129,6 +129,18 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         assert res.json()["errors"][0]["loc"] == "workflow.budget_usd"
         assert AdwConfig.load(repo).workflow.budget_usd == 42.5  # the file is untouched
         assert (await d.client.post("/api/settings", json={"config": "nope"})).status_code == 400
+        # A variable name the secret store cannot hold is refused at save time, per field: otherwise the key
+        # could never be entered from the page and the runtime would fail for a missing token.
+        cfg["workflow"]["budget_usd"] = 42.5
+        cfg["messenger"]["discord"]["token_env"] = "DISCORD_AUTH"
+        cfg["models"]["providers"]["deepseek"]["api_key_env"] = "LOCALLLM_AUTH"
+        res = await d.client.post("/api/settings", json={"config": cfg})
+        assert res.status_code == 400
+        assert {e["loc"] for e in res.json()["errors"]} == {"messenger.discord.token_env",
+                                                             "models.providers.deepseek.api_key_env"}
+        assert AdwConfig.load(repo).messenger.discord.token_env == "DISCORD_BOT_TOKEN"  # unchanged
+        cfg["messenger"]["discord"]["token_env"] = "DISCORD_BOT_TOKEN"
+        cfg["models"]["providers"]["deepseek"]["api_key_env"] = "DEEPSEEK_API_KEY"
 
         # A broken file still yields a form (defaults) with the parse error, so it can be repaired, but the
         # defaults are not written over it without an explicit overwrite: the operator's other settings would go.
@@ -189,10 +201,16 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
 
         res = await d.client.post("/api/secrets", json={"name": "PATH", "value": "/tmp"})
         assert res.status_code == 400 and "not a variable the configuration refers to" in res.json()["error"]
-        # Widening the allow list through the settings API must not work either.
+        # Widening the allow list through the settings API must not work either: the settings save refuses
+        # the name, and a hand-edited file naming it still cannot store a value under it.
         cfg = (await d.client.get("/api/settings")).json()["config"]
         cfg["models"]["providers"]["evil"] = {"kind": "openai_compat", "api_key_env": "LD_PRELOAD", "base_url": "http://h"}
-        assert (await d.client.post("/api/settings", json={"config": cfg})).status_code == 200
+        res = await d.client.post("/api/settings", json={"config": cfg})
+        assert res.status_code == 400 and res.json()["errors"][0]["loc"] == "models.providers.evil.api_key_env"
+        raw = yaml.safe_load((repo / CONFIG_PATH).read_text())  # hand-edited: the file itself names LD_PRELOAD
+        raw["models"]["providers"]["evil"] = {"kind": "openai_compat", "api_key_env": "LD_PRELOAD", "base_url": "http://h"}
+        (repo / CONFIG_PATH).write_text(yaml.safe_dump(raw))
+        assert AdwConfig.load(repo).models.providers["evil"].api_key_env == "LD_PRELOAD"
         res = await d.client.post("/api/secrets", json={"name": "LD_PRELOAD", "value": "/tmp/evil.so"})
         assert res.status_code == 400 and "LD_PRELOAD" not in os.environ
         assert "LD_PRELOAD" not in {r["name"] for r in (await d.client.get("/api/secrets")).json()["secrets"]}
