@@ -235,8 +235,9 @@ def test_an_unreadable_secrets_file_ends_a_command_with_one_line(tmp_path, monke
     root = _project(tmp_path)
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
-    (tmp_path / "home/secrets.yaml").write_text("ANTHROPIC_API_KEY: [\n")
-    result = runner.invoke(app, ["models", "list", "--project", str(root)])
-    assert result.exit_code == 1
-    assert "error:" in result.output + (result.stderr or "") and "secrets.yaml" in result.output + (result.stderr or "")
-    assert "Traceback" not in result.output + (result.stderr or "")
+    for content in (b"ANTHROPIC_API_KEY: [\n", "ANTHROPIC_API_KEY: \"key-\ud55c\uae00-1234567890\"\n".encode("cp949")):
+        (tmp_path / "home/secrets.yaml").write_bytes(content)  # a YAML syntax error; a file that is not UTF-8
+        result = runner.invoke(app, ["models", "list", "--project", str(root)])
+        out = result.output + (result.stderr or "")
+        assert result.exit_code == 1, out
+        assert "error:" in out and "secrets.yaml" in out and "Traceback" not in out

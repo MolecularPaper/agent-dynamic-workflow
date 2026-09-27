@@ -84,7 +84,7 @@ class SecretStore:
             return {}
         try:
             data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError) as exc:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
             raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
         if not isinstance(data, dict):
             raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
