@@ -376,3 +376,22 @@ async def test_a_port_in_use_is_a_setup_error(repo):
     finally:
         await first.stop()
 
+
+async def test_settings_and_secrets_are_read_only_on_a_network_dashboard(repo, tmp_path, monkeypatch):
+    """`adw dashboard` on 0.0.0.0 has no authentication: the configuration bounds what Workers may run,
+    so it must not be writable from the network (the desktop application and a loopback bind may write)."""
+    from adw.secrets import SecretStore
+
+    async with _Server(repo) as s:
+        s.server.secrets = SecretStore(tmp_path / "s.yaml")
+        s.server.project_root = repo
+        (repo / ".adw").mkdir(exist_ok=True)
+        (repo / ".adw/config.yaml").write_text("project: demo\n")
+        body = (await s.client.get("/api/settings")).json()
+        assert (await s.client.post("/api/settings", json={"config": body["config"]})).status_code == 200  # loopback
+        s.server.host = "0.0.0.0"  # as if bound to the network with allowed_hosts (requests still use a loopback Host)
+        assert (await s.client.get("/api/settings")).status_code == 200  # reads stay available
+        res = await s.client.post("/api/settings", json={"config": body["config"]})
+        assert res.status_code == 403 and "read-only" in res.json()["error"]
+        res = await s.client.post("/api/secrets", json={"name": "ANTHROPIC_API_KEY", "value": "sk-0123456789abcdef"})
+        assert res.status_code == 403 and not (tmp_path / "s.yaml").exists()

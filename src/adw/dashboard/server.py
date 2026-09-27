@@ -3,6 +3,10 @@
 Endpoints: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``, and
 the actions ``POST /api/runs`` (start), ``/api/runs/{run}/answer|cancel|resume``. Actions go through the
 same ``Runtime`` methods as the slash commands, so they are messenger posts like everything else.
+``/api/settings`` reads and writes ``.adw/config.yaml`` and ``/api/secrets`` the secret store (status
+only, never values); ``/api/app/*`` is the desktop application's panel (project, runtime start/stop).
+The server can run without a runtime (the desktop app before a project is configured): the endpoints
+above that need one answer 409 until ``attach()`` is called.
 
 There is no authentication: the server binds to the loopback address by default and refuses
 requests whose ``Host`` is neither a loopback name, the bind address nor one of
@@ -24,16 +28,19 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 from yarl import URL
 
-from adw.config import SetupError
+from adw.config import CONFIG_PATH, AdwConfig, SetupError
 from adw.dashboard import data
+from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.gitops.service import GitError
+from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
@@ -61,12 +68,21 @@ def host_of(entry: str) -> str | None:
     return None
 
 
+NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
+
+
 class DashboardServer:
-    def __init__(self, runtime, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
-                 allowed_hosts: list[str] | None = None):
+    def __init__(self, runtime=None, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
+                 allowed_hosts: list[str] | None = None, project_root: Path | None = None,
+                 secrets: SecretStore | None = None, controller=None):
         """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
-        only observes the messenger and git, and ``resume`` is not available."""
-        self.rt = runtime
+        only observes the messenger and git, and ``resume`` is not available. ``runtime`` may be None
+        (desktop app before start-up): settings, secrets and the app panel work, the rest answers 409.
+        ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop)."""
+        self.rt: Any = runtime  # Runtime, or None until attach()
+        self.controller = controller
+        self.project_root: Path | None = project_root or (Path(runtime.git.repo) if runtime is not None else None)
+        self.secrets = secrets or (controller.secrets if controller is not None else SecretStore())
         self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
         self.allowed_hosts = [h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h]
         self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
@@ -91,7 +107,28 @@ class DashboardServer:
             web.post("/api/runs/{run}/answer", self.answer),
             web.post("/api/runs/{run}/cancel", self.cancel),
             web.post("/api/runs/{run}/resume", self.resume),
+            web.get("/api/settings", self.settings),
+            web.post("/api/settings", self.save_settings),
+            web.get("/api/secrets", self.secrets_status),
+            web.post("/api/secrets", self.save_secret),
+            web.get("/api/app/status", self.app_status),
+            web.post("/api/app/project", self.app_project),
+            web.post("/api/app/runtime/start", self.app_start),
+            web.post("/api/app/runtime/stop", self.app_stop),
+            web.post("/api/app/runtime/restart", self.app_restart),
+            web.get("/api/app/browse", self.app_browse),
+            web.post("/api/app/pick-folder", self.app_pick_folder),
         ])
+
+    def attach(self, runtime, *, live: bool) -> None:
+        """Serve ``runtime`` from now on (desktop app: the runtime was started after the server)."""
+        self.rt, self.live = runtime, live
+        self.project_root = Path(runtime.git.repo)
+        self._runs, self._runs_at, self._started_here = [], None, set()
+
+    def detach(self) -> None:
+        self.rt = None
+        self._runs, self._runs_at, self._started_here = [], None, set()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
@@ -137,11 +174,16 @@ class DashboardServer:
         if request.method == "POST" and request.content_type != "application/json":
             return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
                                      status=415)
+        if self.rt is None and request.path.startswith(NEEDS_RUNTIME):
+            return web.json_response({"error": "the runtime is not running: choose a project and start it in the "
+                                               "app panel", "runtime_stopped": True}, status=409)
         try:
             return await handler(request)
         except web.HTTPException:
             raise
-        except (GitError, ValueError, KeyError) as exc:
+        except ConfigInvalid as exc:
+            return web.json_response({"error": str(exc), "errors": exc.errors}, status=400)
+        except (GitError, ValueError, KeyError, SetupError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
             log.exception("dashboard request %s failed", request.path)
@@ -291,3 +333,154 @@ class DashboardServer:
                                                "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
                                      status=409)
         return web.json_response({"result": await self.rt.resume_command(await self._existing(request))})
+
+    # ------------------------------------------------------------------ settings and secrets
+    def _root(self) -> Path:
+        if self.project_root is None:
+            raise web.HTTPConflict(text='{"error": "no project is open"}', content_type="application/json")
+        return self.project_root
+
+    def _config(self) -> AdwConfig:
+        return AdwConfig.load(self._root())
+
+    def _config_or_defaults(self) -> AdwConfig:
+        """For the secrets page: a configuration file that cannot be read must not lock the keys away too
+        (the default variable names are offered until the file is repaired in the settings form)."""
+        root = self._root()
+        try:
+            return AdwConfig.load(root)
+        except SetupError:
+            return AdwConfig(project=root.name)
+
+    def _restart_required(self) -> bool:
+        return self.rt is not None
+
+    def _writable(self) -> None:
+        """Writing the configuration and the secrets is for the desktop application and a dashboard on the
+        loopback address only. A dashboard exposed to the network (0.0.0.0 + allowed_hosts) has no
+        authentication, and the configuration is what bounds Worker commands, the sandbox and the final
+        checks: rewriting it from the network would turn every run into command execution on the host."""
+        if self.controller is None and self.host not in LOOPBACK:
+            raise web.HTTPForbidden(text='{"error": "settings and secrets are read-only on a dashboard that is '
+                                         'reachable from the network: edit .adw/config.yaml and the environment on '
+                                         'the host, or use the desktop application"}', content_type="application/json")
+
+    async def settings(self, request: web.Request) -> web.Response:
+        """The configuration file as a typed form (values of the file, not of the running runtime)."""
+        root = self._root()
+        try:
+            cfg = AdwConfig.load(root)
+            error, data = None, config_json(cfg)
+        except SetupError as exc:
+            # The form carries the file's own values (over defaults) plus the error, so one bad item is
+            # repaired in place; saving then needs the explicit overwrite below.
+            cfg, error = AdwConfig(project=root.name), str(exc)
+            data = unvalidated_config(root, cfg)
+        return web.json_response({
+            "path": str(root / CONFIG_PATH), "exists": (root / CONFIG_PATH).exists(), "error": error,
+            "config": data, "form": form_sections(cfg, data),
+            "restart_required": self._restart_required(),
+        })
+
+    async def save_settings(self, request: web.Request) -> web.Response:
+        self._writable()
+        body = await request.json()
+        root = self._root()
+        if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
+            try:
+                AdwConfig.load(root)
+            except SetupError as exc:
+                # The form was drawn from defaults, not from this file: writing it back would silently replace
+                # every setting the operator had. Only an explicit overwrite (after the page asked) does that.
+                return web.json_response({"error": f"the current {CONFIG_PATH} cannot be read ({exc}); saving would "
+                                                   "replace it with the form's values", "needs_overwrite": True},
+                                         status=409)
+        cfg = save_config(root, body.get("config"))
+        return web.json_response({"result": f"{CONFIG_PATH} saved", "config": config_json(cfg),
+                                 "form": form_sections(cfg), "restart_required": self._restart_required()})
+
+    async def secrets_status(self, request: web.Request) -> web.Response:
+        """Which of the variables the configuration names are set, and from where; never the values. A file
+        that cannot be read is reported (``error``) with no rows, so the page can offer to move it aside."""
+        cfg = self._config_or_defaults()
+        try:
+            rows, error = self.secrets.status(cfg), None
+        except SetupError as exc:
+            rows, error = [], str(exc)
+        return web.json_response({"path": str(self.secrets.path), "secrets": rows, "error": error,
+                                 "restart_required": self._restart_required()})
+
+    async def save_secret(self, request: web.Request) -> web.Response:
+        self._writable()
+        body = await request.json()
+        if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
+            aside = self.secrets.discard_broken()
+            if self.controller is not None:
+                self.controller.export_secrets()
+            return web.json_response({"result": f"moved the unreadable file to {aside}" if aside else
+                                      "the file is readable; nothing was moved",
+                                      "secrets": self.secrets.status(self._config_or_defaults()),
+                                      "restart_required": self._restart_required()})
+        name = str(body.get("name", ""))
+        allowed = secret_names(self._config_or_defaults())
+        if name not in allowed:
+            return web.json_response({"error": f"{name!r} is not a variable the configuration refers to "
+                                               f"(allowed: {sorted(allowed)})"}, status=400)
+        if body.get("delete"):
+            if not self.secrets.delete(name):
+                return web.json_response({"error": f"{name} is not stored here (set in the environment of this "
+                                                   "process, or not at all)"}, status=409)
+            result = f"{name} removed"
+        else:
+            self.secrets.set(name, str(body.get("value", "")))
+            result = f"{name} saved"
+        return web.json_response({"result": result, "secrets": self.secrets.status(self._config_or_defaults()),
+                                 "restart_required": self._restart_required()})
+
+    # ------------------------------------------------------------------ desktop app panel
+    def _app_status(self) -> dict[str, Any]:
+        if self.controller is not None:
+            return self.controller.status()
+        return {"desktop": False, "project": str(self.project_root) if self.project_root else None,
+                "config_exists": bool(self.project_root and (self.project_root / CONFIG_PATH).exists()),
+                "config_ok": True, "config_error": None, "created": [],
+                "runtime": {"state": "running" if self.rt is not None else "stopped",
+                            "mode": "serve" if self.live else "observe", "running": self.rt is not None,
+                            "error": None},
+                "native_dialog": False, "secrets_path": str(self.secrets.path)}
+
+    async def app_status(self, request: web.Request) -> web.Response:
+        status = self._app_status()
+        status["live"] = self.live and self.rt is not None
+        return web.json_response(status)
+
+    def _controller(self):
+        if self.controller is None:
+            raise web.HTTPConflict(text='{"error": "not the desktop application: the project and the runtime are '
+                                        'fixed by the command line (adw serve / adw dashboard)"}',
+                                   content_type="application/json")
+        return self.controller
+
+    async def app_project(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        status = await self._controller().open_project(str(body.get("path", "")))
+        return web.json_response({"result": f"project {status['project']} opened"
+                                            + (f" (created {', '.join(status['created'])})" if status["created"] else ""),
+                                 **status})
+
+    async def app_start(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        status = await self._controller().start_runtime(body.get("mode"))
+        return web.json_response({"result": "runtime starting", **status})
+
+    async def app_stop(self, request: web.Request) -> web.Response:
+        return web.json_response({"result": "runtime stopped", **await self._controller().stop_runtime()})
+
+    async def app_restart(self, request: web.Request) -> web.Response:
+        return web.json_response({"result": "runtime restarting", **await self._controller().restart_runtime()})
+
+    async def app_browse(self, request: web.Request) -> web.Response:
+        return web.json_response(self._controller().browse(request.query.get("path")))
+
+    async def app_pick_folder(self, request: web.Request) -> web.Response:
+        return web.json_response({"path": await self._controller().pick_folder()})

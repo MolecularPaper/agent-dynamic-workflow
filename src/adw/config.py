@@ -171,7 +171,8 @@ class AdwConfig(BaseModel):
             for name, cfg in ((data.get("models") or {}).get("providers") or {}).items():
                 providers[name] = ProviderConfig.model_validate(cfg)
             cfg = cls.model_validate(data)
-        except (yaml.YAMLError, ValidationError, AttributeError) as exc:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError, AttributeError) as exc:
+            # unreadable, not UTF-8 (a hand-edited file saved as cp949), malformed or invalid: one SetupError
             raise SetupError(f"{CONFIG_PATH}: {exc}") from exc
         cfg.models.providers = providers
         return cfg

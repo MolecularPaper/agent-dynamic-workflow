@@ -81,3 +81,34 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 보안: 인증이 없다. 기본값인 루프백 주소에서만 쓴다. `Host` 헤더가 루프백 이름·바인드 주소·`dashboard.allowed_hosts` 중 어느 것도 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다. 네트워크에 노출하려면 `host: 0.0.0.0`과 함께 브라우저가 접속에 쓰는 주소를 `allowed_hosts`에 적어야 하며(없으면 시작을 거부), 이때 시작 로그에 경고가 남는다. 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시).
 
+## 8. 데스크톱 프로그램(단일 실행 파일)
+2026-09-27 사용자 요청: "GUI 프로그램 형태로 실행 가능하게 빌드, 한 파일만 실행하면 모든 구동 절차가 진행되고 추가 설치가 없을 것", "모든 설정값(API KEY 포함)을 프로그램 대시보드에서 관리할 것".
+
+### 구성
+| 구성 요소 | 파일 | 역할 |
+|---|---|---|
+| 진입점 | `src/adw/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
+| 앱 컨트롤러 | `src/adw/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
+| 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/server.py`의 `/api/app/*`, `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
+| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: 프로바이더와 처리기는 지연 임포트)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다 |
+
+### 실행 방식
+| 방식 | 명령 | 조건 |
+|---|---|---|
+| 개발 환경 | `uv sync --extra desktop && uv run adw desktop [--project <repo>] [--port 8765] [--browser]` | Python 3.11+, uv |
+| 단일 실행 파일 | `uv sync --extra desktop --extra build && uv run python scripts/build_desktop.py` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다 |
+
+첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 id·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 앱 패널에서 런타임 시작(에이전트 실행 또는 관찰 전용). 이후 실행부터는 마지막 프로젝트로 자동 시작한다. 포트 8765가 사용 중이면 빈 포트를 고른다.
+
+### 검증(이 환경, Linux x86_64, 2026-09-27)
+- `uv run python scripts/build_desktop.py`로 `dist/adw-desktop`(약 37 MB) 생성.
+- 실행 파일을 `--browser --no-open --project <새 git 저장소>`로 실행: `GET /api/app/status`가 `frozen: true`를 보고하고, 페이지가 제공되며, 번들 안의 `adw.example.yaml`로 `.adw/config.yaml`과 레지스트리가 만들어졌다. `POST /api/secrets`가 `~/.adw/secrets.yaml`을 0600으로 만들었고, `POST /api/app/runtime/start`(관찰 전용)는 Discord 로그인 단계까지 진행해 토큰 오류를 앱 패널의 상태로 보고했다(프로세스는 계속 동작).
+- 헤드리스 Chromium(playwright)으로 페이지 흐름 검증: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지.
+- 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
+
+### 검증하지 못한 항목과 제약
+- Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
+- 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
+- Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
+- `claude_code` 프로바이더(구독 로그인)는 실행 파일 밖의 `claude` CLI가 필요하다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
+- 비밀값 파일은 평문이다(08 문서 4절).

@@ -64,6 +64,17 @@
   .wi-depth-2 td:first-child { padding-left: 24px; } .wi-depth-3 td:first-child { padding-left: 40px; } .wi-depth-4 td:first-child { padding-left: 56px; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
   dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
+  .fields { display: grid; gap: 8px 14px; grid-template-columns: minmax(180px, max-content) 1fr; align-items: start; }
+  .fields label { padding-top: 6px; } .fields label small { display: block; color: var(--muted); font-size: 11px; line-height: 1.3; }
+  .fields input[type=text], .fields input[type=number], .fields select, .fields textarea { width: 100%; max-width: 560px; }
+  .fields textarea { min-height: 56px; }
+  .fields .ferr { grid-column: 2; color: var(--bad); font-size: 12px; }
+  .prov td input, .prov td select { width: 100%; min-width: 110px; }
+  .browse { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow: auto; margin-top: 8px; }
+  .browse div { padding: 4px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
+  .browse div:hover { background: var(--chip); }
+  .steps { margin: 6px 0 0; padding-left: 20px; } .steps li { margin: 3px 0; }
+  .secret-row input[type=password] { width: 100%; max-width: 420px; }
 </style>
 </head>
 <body>
@@ -78,14 +89,19 @@
 <main id="main"><p class="muted">불러오는 중…</p></main>
 <script>
 (() => {
-  const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["config", "설정"]];
+  const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
+  const RT_LABEL = { stopped: ["런타임 중지", "muted"], starting: ["런타임 시작 중…", "warn"], stopping: ["런타임 중지 중…", "warn"],
+                     error: ["런타임 오류", "bad"] };
   const STATE_LABEL = {
     in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
     paused_usage_limit: ["사용량 한도 정지", "warn"], finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
     unknown: ["미로드", "muted"],
   };
   const S = { route: "overview", run: null, overview: null, detail: null, org: null, models: null, error: null,
-              notice: null, typeFilter: "", search: "", drafts: {} };
+              notice: null, typeFilter: "", search: "", drafts: {},
+              // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
+              app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
+              browse: null, modeChoice: null };
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
@@ -98,17 +114,18 @@
     const res = await fetch(path, opts);
     let json = {};
     try { json = await res.json(); } catch (e) { json = { error: res.statusText }; }
-    if (!res.ok) throw new Error(json.error || res.statusText);
+    if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
     return json;
   }
 
   // Unsent input survives re-renders. The answer form's drafts are kept per question (data-draft =
   // run|question id): an answer written for one question is never restored into another run's or a
   // later question's form, and it is still there after a detour to another page.
-  const DRAFTABLE = "textarea, input[type=text], input[type=number], input:not([type])";
+  const DRAFTABLE = ["textarea", "input[type=text]", "input[type=number]", "input:not([type])"].map((t) => t + ":not([data-nodraft])").join(", ");
   const draftKey = (el) => (el.form && el.form.dataset.draft ? el.form.dataset.draft + "|" : "") + el.id;
   function parseRoute() {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
+    if (parts[0] === "config") parts[0] = "settings";
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
     const run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
     S.run = run;
@@ -117,18 +134,31 @@
   async function load() {
     S.error = null;
     try {
-      if (S.route === "overview" || S.route === "runs" || S.route === "config") {
+      // The app status first: without a running runtime (desktop app before start-up) the run, org and
+      // model endpoints answer 409, so only the app panel and the settings pages are fetched.
+      S.app = await api("/api/app/status");
+      const running = S.app.runtime.running;
+      if (!running) { S.overview = null; S.detail = null; }
+      if (running && (S.route === "overview" || S.route === "runs")) {
         if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
         S.overview = await api("/api/overview");
       }
       // Keep the run the request was for: a slow detail response (first load fetches the history)
       // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
-      if (S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
-      if (S.route === "org") S.org = await api("/api/org");
-      if (S.route === "models") S.models = await api("/api/models");
+      if (running && S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
+      if (running && S.route === "org") S.org = await api("/api/org");
+      if (running && S.route === "models") S.models = await api("/api/models");
+      if (S.route === "settings") {
+        const st = await api("/api/settings");
+        // Unsaved edits belong to the file they were made for: after a project switch (or any other change
+        // of the file path) the new project's form shows the new file's values, not the previous project's edits.
+        if (S.settings && S.settings.path !== st.path) dropEdits();
+        S.settings = st; S.secrets = await api("/api/secrets");
+      }
     } catch (e) { S.error = e.message; }
     render();
   }
+  const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
 
   function editing() {
     const el = document.activeElement;
@@ -139,17 +169,18 @@
     const active = document.activeElement;
     const focus = active && active.id && active !== document.body
       ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
-    const o = S.overview;
-    $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : "";
-    $("#hdr-live").innerHTML = o ? (o.health.live ? '<span class="chip ok">에이전트 실행 중(adw serve)</span>'
-                                                  : '<span class="chip muted">관찰 전용(adw dashboard)</span>') : "";
+    const o = S.overview, a = S.app;
+    $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : (a && a.project ? `프로젝트 ${a.project}` : "");
+    $("#hdr-live").innerHTML = runtimeChip();
     $("#hdr-time").textContent = o ? `갱신 ${o.generated_at.replace("T", " ")}` : "";
     $("#nav").innerHTML = ROUTES.map(([r, l]) => `<a href="#/${r}" class="${S.route === r ? "active" : ""}">${l}</a>`).join("");
     let html = "";
     if (S.error) html += `<div class="msg err">오류: ${esc(S.error)}</div>`;
     if (S.notice) html += `<div class="msg ok">${esc(S.notice)}</div>`;
-    const view = { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels, config: renderConfig }[S.route];
-    html += view();
+    const running = a && a.runtime.running;
+    if (S.route === "settings") html += renderSettings();
+    else if (!running) html += renderApp() + (a ? '<p class="muted">런타임이 실행 중이 아니므로 run·조직·모델 화면은 비어 있습니다. 위 패널에서 프로젝트를 열고 런타임을 시작하세요. 설정과 API 키는 <a href="#/settings">설정</a>에서 관리합니다.</p>' : "");
+    else html += (S.route === "overview" ? renderApp() : "") + { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels }[S.route]();
     $("#main").innerHTML = html;
     document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined) el.value = v; });
     bind();
@@ -278,9 +309,115 @@
         <td>${[r.tool_calling ? "tools" : "", r.vision ? "vision" : "", r.supports_effort ? "effort" : ""].filter(Boolean).join(", ")}</td><td>${esc(r.domains.join(", "))}</td></tr>`).join("") + "</tbody></table></section>";
   }
 
-  function renderConfig() {
-    const c = S.overview && S.overview.config; if (!c) return "";
-    return Object.entries(c).filter(([k]) => k !== "project").map(([k, v]) => `<section class="panel"><h2>${esc(k)}</h2><pre>${esc(JSON.stringify(v, null, 2))}</pre></section>`).join("");
+  function runtimeChip() {
+    const a = S.app; if (!a) return "";
+    const r = a.runtime;
+    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 adw serve가 처리)</span>';
+    const [label, cls] = RT_LABEL[r.state] || [r.state, ""];
+    return `<span class="chip ${cls}">${esc(label)}</span>`;
+  }
+
+  // Desktop application panel: project folder, runtime start/stop. In `adw serve --dashboard` / `adw dashboard`
+  // the same panel only shows the fixed project and state (the API answers 409 to its actions).
+  function renderApp() {
+    const a = S.app; if (!a) return "";
+    const r = a.runtime, desktop = a.desktop, busy = r.state === "starting" || r.state === "stopping";
+    const mode = S.modeChoice || r.mode;
+    const project = a.project ? `<code>${esc(a.project)}</code>` : '<span class="chip warn">선택되지 않음</span>';
+    const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다. <a href="#/settings">설정</a>에서 Discord 서버 id와 프로바이더를 입력하세요.</div>` : "";
+    const cfgErr = a.config_error ? `<div class="msg err">설정 파일 오류: ${esc(a.config_error)}</div>` : "";
+    const rtErr = r.error ? `<div class="msg err">런타임 시작 실패: ${esc(r.error)}</div>` : "";
+    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} — <a href="#/settings">설정</a>의 'API 키·토큰'에서 파일을 치우거나, 밖에서 고치면 자동으로 반영됩니다.</div>` : "";
+    const picker = desktop ? `<div class="row2" style="margin-top:6px"><input id="app-project-path" placeholder="git 저장소 폴더 경로" size="48" value="${esc(a.project || "")}">
+        <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
+    const controls = desktop ? `<div class="row2" style="margin-top:6px"><label>실행 방식 <select id="rt-mode" ${busy ? "disabled" : ""}>
+          <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행(이 프로그램이 run을 처리)</option>
+          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(다른 adw serve가 처리)</option></select></label>
+        ${r.running ? `<button id="rt-stop" class="danger" ${busy ? "disabled" : ""}>런타임 중지</button><button id="rt-restart" ${busy ? "disabled" : ""}>재시작</button>`
+                    : `<button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>런타임 시작</button>`}</div>` : "";
+    const steps = !r.running && desktop ? `<ol class="steps muted">
+        <li>git 저장소 폴더를 선택해 프로젝트를 엽니다(<code>.adw/config.yaml</code>이 없으면 만들어집니다).</li>
+        <li><a href="#/settings">설정</a>에서 Discord 서버 id, 채널 이름, 프로바이더를 입력하고 저장합니다.</li>
+        <li>같은 화면의 'API 키·토큰'에서 Discord 봇 토큰과 LLM API 키를 저장합니다(값은 <code>${esc(a.secrets_path || "")}</code>에 소유자 전용 권한으로 보관).</li>
+        <li>런타임을 시작합니다. 첫 시작에는 Discord 로그인으로 수 초가 걸립니다.</li></ol>` : "";
+    return `<section class="panel"><h2>${desktop ? "프로그램" : "프로세스"} ${runtimeChip()}</h2>
+      <dl><dt>프로젝트</dt><dd>${project}</dd><dt>런타임</dt><dd>${r.running ? (a.live ? "에이전트 실행 중" : "관찰 전용") : esc((RT_LABEL[r.state] || [r.state])[0])}</dd></dl>
+      ${picker}${controls}${created}${cfgErr}${rtErr}${secErr}${steps}</section>`;
+  }
+
+  function renderBrowse() {
+    const b = S.browse; if (!b) return "";
+    return `<div class="browse"><div class="muted"><code>${esc(b.path)}</code>${b.git ? ' <span class="chip ok">git 저장소</span>' : ""}
+        ${b.parent !== null && b.parent !== undefined ? ` <button id="browse-up">상위 폴더</button>` : ""} <button id="browse-choose" class="primary" ${b.git ? "" : "disabled"}>이 폴더 열기</button></div>
+      ${b.entries.map((e) => `<div data-browse="${esc(e.path)}">${esc(e.name)}${e.git ? ' <span class="chip ok">git</span>' : ""}</div>`).join("") || '<div class="muted">하위 폴더가 없습니다.</div>'}</div>`;
+  }
+
+  // Settings: a form generated from the configuration model (GET /api/settings), saved as a whole to
+  // .adw/config.yaml; secrets are shown as set/unset only and saved one at a time (POST /api/secrets).
+  const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
+  function renderField(f) {
+    const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
+    const lab = `<label for="${id}">${esc(f.label)}<small>${esc(f.help)}${f.nullable ? " (비우면 없음)" : ""}</small></label>`;
+    let input;
+    if (f.type === "boolean") input = `<div><input type="checkbox" id="${id}" data-path="${esc(f.path)}" data-type="boolean" data-nodraft ${v ? "checked" : ""}></div>`;
+    else if (f.type === "enum") input = `<select id="${id}" data-path="${esc(f.path)}" data-type="enum" data-nodraft>${f.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${f.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    else if (f.type === "integer" || f.type === "number") input = `<input type="number" id="${id}" data-path="${esc(f.path)}" data-type="${f.type}" data-nodraft ${f.type === "number" ? 'step="any"' : 'step="1"'} value="${v == null ? "" : esc(v)}">`;
+    else if (f.type === "string_list") input = `<textarea id="${id}" data-path="${esc(f.path)}" data-type="string_list" data-nodraft placeholder="한 줄에 하나">${esc((v || []).join("\n"))}</textarea>`;
+    else if (f.type === "providers") input = renderProviders(f);
+    else input = `<input type="text" id="${id}" data-path="${esc(f.path)}" data-type="string" data-nodraft value="${v == null ? "" : esc(v)}">`;
+    return lab + input + (err ? `<div class="ferr">${esc(err)}</div>` : "");
+  }
+
+  function renderProviders(f) {
+    const provs = S.provEdits || f.value, names = Object.keys(provs);
+    const cell = (name, k, v) => {
+      const id = `prov-${name}-${k.path}`.replace(/[^A-Za-z0-9_-]/g, "-");
+      if (k.type === "enum") return `<select id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft>${k.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${k.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+      return `<input type="text" id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft value="${v == null ? "" : esc(v)}" placeholder="${k.nullable ? "(없음)" : ""}">`;
+    };
+    return `<div><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th title="${esc(k.help)}">${esc(k.label)}</th>`).join("")}<th></th></tr></thead><tbody>` +
+      names.map((n) => `<tr><td><code>${esc(n)}</code></td>${f.fields.map((k) => `<td>${cell(n, k, provs[n][k.path])}</td>`).join("")}
+        <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">삭제</button>`}</td></tr>`).join("") +
+      `<tr><td><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+        <td colspan="${f.fields.length - 1}" class="muted">이름은 소문자·숫자·-·_ 로 시작은 소문자. 추가 뒤 '설정 저장'을 눌러야 파일에 기록됩니다.</td><td><button id="prov-add">추가</button></td></tr></tbody></table></div>`;
+  }
+
+  function renderSettings() {
+    const st = S.settings, a = S.app; if (!st) return a ? renderApp() : "";
+    const dirty = Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
+    const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음: 저장하면 만들어집니다)"}</span></h2>
+      ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
+      <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button>
+        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다(대시보드 주소·포트는 다음 실행부터)." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
+    const sections = st.form.map((sec) => `<section class="panel"><h2>${esc(sec.label)}${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
+      ${sec.help ? `<p class="muted">${esc(sec.help)}</p>` : ""}<div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
+    return head + renderSecrets() + sections;
+  }
+
+  function renderSecrets() {
+    const sc = S.secrets; if (!sc) return "";
+    const src = (r) => !r.set ? '<span class="chip bad">없음</span>' : r.source === "store" ? `<span class="chip ok">저장됨 ${esc(r.hint || "")}</span>` : `<span class="chip ok">환경 변수 ${esc(r.hint || "")}</span>`;
+    const rows = sc.secrets.map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
+      <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
+      <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
+    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)}<br>아래 버튼은 파일을 <code>secrets.yaml.broken-&lt;시각&gt;</code>으로 옮기고 빈 저장소로 계속합니다(값은 다시 입력). <button id="secrets-reset" class="danger">깨진 파일 치우기</button></div>` : "";
+    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}
+      <p class="muted">설정이 참조하는 환경 변수만 나열됩니다(프로바이더의 API 키 변수, Discord 봇 토큰, PR 생성 토큰). 저장한 값은 위 파일에 소유자 전용 권한(0600)으로 평문 보관되고 이 프로세스의 환경 변수로 내보내집니다. 값은 화면에 다시 표시되지 않습니다(마지막 4자만).${sc.restart_required ? " 실행 중인 런타임의 LLM 프로바이더 목록은 재시작 후에 바뀝니다." : ""}</p>
+      <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
+  }
+
+  function setPath(obj, path, value) {
+    const keys = path.split("."); let cur = obj;
+    for (const k of keys.slice(0, -1)) { if (cur[k] == null || typeof cur[k] !== "object") cur[k] = {}; cur = cur[k]; }
+    cur[keys[keys.length - 1]] = value;
+  }
+  function parseField(el) {
+    const t = el.dataset.type, v = el.value;
+    if (t === "boolean") return el.checked;
+    if (t === "integer") return v.trim() === "" ? null : v.trim();  // kept as text: ids above 2^53 (Discord) would round
+    if (t === "number") return v.trim() === "" ? null : Number(v);
+    if (t === "string_list") return v.split("\n").map((x) => x.trim()).filter(Boolean);
+    return v === "" ? null : v;
   }
 
   async function act(label, fn) {
@@ -307,8 +444,79 @@
       act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, {}));
     }));
     document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
+    bindApp(); bindSettings();
     const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
     const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
+  }
+
+  function bindApp() {
+    const open = (path) => act("프로젝트 열기", async () => { const r = await api("/api/app/project", { path }); S.browse = null; delete S.drafts["app-project-path"];
+      dropEdits(); return r; });  // pending settings edits were for the previous project's file
+    const openBtn = $("#app-open"); if (openBtn) openBtn.addEventListener("click", () => open($("#app-project-path").value.trim()));
+    const pick = $("#app-pick");
+    if (pick) pick.addEventListener("click", async () => {
+      if (S.app.native_dialog) {
+        try { const r = await api("/api/app/pick-folder", {}); if (r.path) { S.drafts["app-project-path"] = r.path; open(r.path); } }
+        catch (e) { S.error = `폴더 선택 실패: ${e.message}`; render(); }
+      } else if (S.browse) { S.browse = null; render(); }
+      else browse($("#app-project-path").value.trim() || "");
+    });
+    document.querySelectorAll("[data-browse]").forEach((d) => d.addEventListener("click", () => browse(d.dataset.browse)));
+    const up = $("#browse-up"); if (up) up.addEventListener("click", () => browse(S.browse.parent));
+    const choose = $("#browse-choose"); if (choose) choose.addEventListener("click", () => open(S.browse.path));
+    const mode = $("#rt-mode"); if (mode) mode.addEventListener("change", () => { S.modeChoice = mode.value; });
+    const start = $("#rt-start"); if (start) start.addEventListener("click", () => act("런타임 시작", () => api("/api/app/runtime/start", { mode: $("#rt-mode").value })));
+    const stop = $("#rt-stop"); if (stop) stop.addEventListener("click", () => act("런타임 중지", () => api("/api/app/runtime/stop", {})));
+    const restart = $("#rt-restart"); if (restart) restart.addEventListener("click", () => act("런타임 재시작", () => api("/api/app/runtime/restart", {})));
+  }
+  async function browse(path) {
+    try { S.browse = await api("/api/app/browse?path=" + encodeURIComponent(path || "")); S.error = null; }
+    catch (e) { S.error = `폴더 탐색 실패: ${e.message}`; }
+    render();
+  }
+
+  function bindSettings() {
+    document.querySelectorAll("[data-path]").forEach((el) => el.addEventListener(el.dataset.type === "boolean" || el.dataset.type === "enum" ? "change" : "input", () => {
+      S.edits[el.dataset.path] = parseField(el); const save = $("#settings-save"), reset = $("#settings-reset");
+      if (save) { save.disabled = false; save.textContent = `설정 저장 (${Object.keys(S.edits).length + (S.provEdits ? 1 : 0)}건 변경)`; } if (reset) reset.disabled = false;
+    }));
+    const providers = () => { if (!S.provEdits) { const f = S.settings.form.flatMap((s) => s.fields).find((x) => x.type === "providers"); S.provEdits = JSON.parse(JSON.stringify(f.value)); } return S.provEdits; };
+    document.querySelectorAll("[data-prov]").forEach((el) => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => {
+      const p = providers(); p[el.dataset.prov][el.dataset.key] = el.value === "" ? null : el.value; const save = $("#settings-save"); if (save) save.disabled = false;
+    }));
+    document.querySelectorAll("[data-prov-del]").forEach((b) => b.addEventListener("click", () => { delete providers()[b.dataset.provDel]; render(); }));
+    const add = $("#prov-add");
+    if (add) add.addEventListener("click", () => {
+      const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
+      if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 소문자로 시작하고 소문자·숫자·-·_만 쓸 수 있습니다."; render(); return; }
+      if (providers()[name]) { S.error = `프로바이더 ${name}은(는) 이미 있습니다.`; render(); return; }
+      providers()[name] = { kind, api_key_env: kind === "claude_code" ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
+                            max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
+      S.error = null; render();
+    });
+    const save = $("#settings-save");
+    if (save) save.addEventListener("click", () => {
+      const cfg = JSON.parse(JSON.stringify(S.settings.config));
+      for (const [path, v] of Object.entries(S.edits)) setPath(cfg, path, v);
+      if (S.provEdits) cfg.models.providers = S.provEdits;
+      S.fieldErrors = {};
+      act("설정 저장", async () => { try {
+          let r;
+          try { r = await api("/api/settings", { config: cfg }); }
+          catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
+            if (e.status !== 409 || !confirm(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까? (git으로 이전 내용을 복구할 수 있습니다)`)) throw e;
+            r = await api("/api/settings", { config: cfg, overwrite: true });
+          }
+          S.edits = {}; S.provEdits = null; return r; }
+        catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); throw e; } });
+    });
+    const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { dropEdits(); render(); });
+    document.querySelectorAll("[data-secret]").forEach((el) => el.addEventListener("input", () => { S.secretEdits[el.dataset.secret] = el.value; }));
+    document.querySelectorAll("[data-secret-save]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
+      act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }));
+    const secReset = $("#secrets-reset"); if (secReset) secReset.addEventListener("click", () => { if (confirm("읽을 수 없는 비밀값 파일을 옮기고 빈 저장소로 계속합니까?")) act("깨진 파일 치우기", () => api("/api/secrets", { reset: true })); });
+    document.querySelectorAll("[data-secret-del]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretDel;
+      if (!confirm(`${name}의 저장된 값을 삭제합니까?`)) return; act(`${name} 삭제`, () => api("/api/secrets", { name, delete: true })); }));
   }
 
   // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the

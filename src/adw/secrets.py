@@ -1,0 +1,201 @@
+"""Secrets (API keys, bot tokens) entered in the dashboard.
+
+Every part of ADW keeps reading secrets from environment variables (``ProviderConfig.api_key_env``,
+``DiscordConfig.token_env``, ``GITHUB_TOKEN``, ``GITLAB_TOKEN``); this module is another way to fill
+those variables. Values saved in the dashboard go to one file outside every repository,
+``$ADW_HOME/secrets.yaml`` (default ``~/.adw/secrets.yaml``), created readable by its owner only, and
+are exported into ``os.environ`` at startup and on every change. They are never written into
+``.adw/config.yaml`` (which is committed) and never returned by the API: the dashboard sees only
+whether a variable is set, where it comes from and its last characters.
+
+Limits: the file is plain text protected by file permissions alone (no OS keychain); on Windows the
+permission bits are not enforced, so the file relies on the profile directory's ACL. The secret words also
+keep a stored value out of Worker commands and docker (``tools/shell.py::scrubbed_env``); git runs with the
+full environment, since credential helpers may read a token from it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import time
+from collections.abc import MutableMapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from adw.config import AdwConfig, SetupError
+
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
+# of Worker commands and docker (it imports this constant), so a value stored here never reaches them. It also
+# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
+SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+MAX_VALUE_CHARS = 4096
+HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
+
+
+# What the process environment held before the store first replaced a variable (process-wide: every
+# SecretStore instance shares it). delete() restores it, so
+# removing a saved value falls back to the shell's value instead of leaving the variable unset.
+_inherited: dict[str, str | None] = {}
+
+
+def _remember(env: MutableMapping[str, str], name: str) -> None:
+    _inherited.setdefault(name, env.get(name))
+
+
+def adw_home() -> Path:
+    return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser()
+
+
+def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
+    """Environment variable name -> the configuration items that read it. Only these names can be set
+    through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
+    uses: dict[str, list[str]] = {}
+    for name, provider in cfg.models.providers.items():
+        if provider.api_key_env and provider.kind != "claude_code":
+            uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
+    if cfg.messenger.type == "discord":
+        uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+    # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
+    uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
+    if cfg.git.create_pr:
+        if cfg.git.hosting in ("auto", "github"):
+            uses.setdefault("GITHUB_TOKEN", []).append("git.create_pr (GitHub)")
+        if cfg.git.hosting in ("auto", "gitlab"):
+            uses.setdefault("GITLAB_TOKEN", []).append("git.create_pr (GitLab)")
+    return uses
+
+
+def hint_of(value: str) -> str | None:
+    return f"…{value[-4:]}" if len(value) >= HINT_MIN_CHARS else None
+
+
+class SecretStore:
+    def __init__(self, path: Path | None = None):
+        self.path = path or adw_home() / "secrets.yaml"
+
+    # ------------------------------------------------------------------ file
+    def load(self) -> dict[str, str]:
+        """The saved values; a file that cannot be read is a ``SetupError`` (one line from the CLI, 400 from
+        the dashboard) with the path to repair, not a traceback."""
+        if not self.path.exists():
+            return {}
+        try:
+            data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
+            raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
+        if not isinstance(data, dict):
+            raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
+        return {str(k): str(v) for k, v in data.items() if v is not None and str(v) != ""}
+
+    def _write(self, values: dict[str, str]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True)
+        # Written owner-only from the first byte (a chmod after writing would leave a window), then
+        # moved into place so a crash cannot leave a half-written file.
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
+        try:
+            if hasattr(os, "fchmod"):  # Unix only: on Windows the file relies on the profile directory's ACL
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:  # closes fd, also when the write fails
+                fd = -1
+                fh.write(text)
+            os.replace(tmp, self.path)
+        except BaseException:
+            if fd != -1:
+                os.close(fd)  # otherwise the descriptor leaks and Windows cannot unlink the open file
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        try:
+            os.chmod(self.path, 0o600)  # a pre-existing file keeps its mode through os.replace otherwise
+        except OSError:
+            pass
+
+    def discard_broken(self) -> str | None:
+        """Move a file that cannot be read aside (``secrets.yaml.broken-<time>``) so the store is empty and
+        usable again; the page offers this when the file is unreadable. Returns the new name, or None when
+        the file was readable (nothing is moved then) or absent."""
+        try:
+            self.load()
+            return None
+        except SetupError:
+            pass
+        aside = self.path.with_name(f"{self.path.name}.broken-{int(time.time())}")
+        os.replace(self.path, aside)
+        return str(aside)
+
+    # ------------------------------------------------------------------ changes
+    @staticmethod
+    def check_name(name: str) -> str:
+        if not SECRET_NAME.fullmatch(name or ""):
+            raise ValueError(f"invalid variable name {name!r} (upper-case letters, digits and _ only)")
+        if not any(h in name for h in SECRET_HINTS):
+            raise ValueError(f"{name!r} is not a secret variable name: it must contain one of {'/'.join(SECRET_HINTS)} "
+                             "(the words removed from the environment of every command ADW runs)")
+        return name
+
+    def set(self, name: str, value: str, environ: dict[str, str] | None = None) -> None:
+        """Store ``name`` and export it into ``environ`` (``os.environ`` by default)."""
+        self.check_name(name)
+        value = value.strip()
+        if not value:
+            raise ValueError("the value is empty")
+        if len(value) > MAX_VALUE_CHARS or any(ch < " " for ch in value):
+            raise ValueError("the value contains control characters or is too long")
+        values = self.load()
+        values[name] = value
+        self._write(values)
+        env = os.environ if environ is None else environ
+        _remember(env, name)
+        env[name] = value
+
+    def delete(self, name: str, environ: dict[str, str] | None = None) -> bool:
+        """Forget ``name``. When the store was its source in ``environ``, the variable goes back to the value
+        the process inherited (the shell's), or is unset when there was none. Returns whether the store held it."""
+        self.check_name(name)
+        values = self.load()
+        stored = values.pop(name, None)
+        if stored is None:
+            return False
+        self._write(values)
+        env = os.environ if environ is None else environ
+        if env.get(name) == stored:
+            original = _inherited.pop(name, None)
+            if original is not None:
+                env[name] = original
+            else:
+                del env[name]
+        return True
+
+    def export(self, environ: dict[str, str] | None = None) -> list[str]:
+        """Put every stored value into ``environ`` (over a variable of the same name: what the operator
+        saved in the dashboard is what the dashboard shows as in effect). Returns the exported names."""
+        env = os.environ if environ is None else environ
+        values = self.load()
+        for name, value in values.items():
+            _remember(env, name)
+            env[name] = value
+        return sorted(values)
+
+    # ------------------------------------------------------------------ status
+    def status(self, cfg: AdwConfig, environ: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """One row per variable the configuration refers to, without values: ``set``, ``source``
+        (``store`` | ``environment`` | ``None``) and a four-character ``hint`` for long values."""
+        env = os.environ if environ is None else environ
+        stored = self.load()
+        rows = []
+        for name, used_by in sorted(secret_names(cfg).items()):
+            value = env.get(name)
+            source = None
+            if value:
+                source = "store" if stored.get(name) == value else "environment"
+            rows.append({"name": name, "used_by": used_by, "set": bool(value), "source": source,
+                         "hint": hint_of(value) if value else None})
+        return rows

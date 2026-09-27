@@ -1,19 +1,20 @@
-"""Command line interface: ``adw init | serve | dashboard | run | status | resume | cancel | org show | models``."""
+"""Command line interface: ``adw init | serve | dashboard | desktop | run | status | resume | cancel | org show | models``."""
 
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
-from importlib import resources
 from pathlib import Path
 
 import typer
 import yaml
 
-from adw.config import CONFIG_PATH, AdwConfig, SetupError
+from adw.config import AdwConfig, SetupError
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.project import init_project
+from adw.secrets import SecretStore
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
 org_app = typer.Typer(help="Organization registry")
@@ -22,6 +23,13 @@ app.add_typer(org_app, name="org")
 app.add_typer(models_app, name="models")
 
 ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
+
+
+def _config(root: Path) -> AdwConfig:
+    """The project configuration, with the secrets saved in the dashboard exported to the environment first
+    (they are read from the environment like any other key or token)."""
+    SecretStore().export()
+    return AdwConfig.load(root)
 
 
 def _root(project: Path) -> Path:
@@ -35,7 +43,7 @@ def _discord(root: Path):
     from adw.agents.factory import build_runtime
     from adw.messaging.discord_transport import DiscordMessenger
 
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     messenger = DiscordMessenger(cfg.messenger.discord)
     runtime = build_runtime(root, messenger, cfg)
     messenger.commands = runtime
@@ -47,7 +55,7 @@ def _messenger(root: Path):
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
     from adw.messaging.discord_transport import DiscordMessenger
 
-    return DiscordMessenger(AdwConfig.load(root).messenger.discord, register_commands=False)
+    return DiscordMessenger(_config(root).messenger.discord, register_commands=False)
 
 
 def _reports_setup_errors(command):
@@ -96,16 +104,8 @@ def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 def init(project: Path = ProjectOpt) -> None:
     """Create .adw/config.yaml and the default organization registry in the project."""
     root = _root(project)
-    cfg_path = root / CONFIG_PATH
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    if not cfg_path.exists():
-        cfg_path.write_text(resources.files("adw.resources").joinpath("adw.example.yaml").read_text("utf-8"))
-        typer.echo(f"created {cfg_path.relative_to(root)}")
-    reg_path = root / REGISTRY_PATH
-    if not reg_path.exists():
-        reg_path.parent.mkdir(parents=True, exist_ok=True)
-        reg_path.write_text(default_registry().to_yaml())
-        typer.echo(f"created {reg_path.relative_to(root)}")
+    for created in init_project(root):
+        typer.echo(f"created {created}")
     typer.echo("Edit the config (Discord guild id, providers), commit .adw/, then run `adw serve`.")
 
 
@@ -142,7 +142,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
     async def go() -> None:
         from adw.agents.factory import build_runtime
 
-        cfg = AdwConfig.load(root)
+        cfg = _config(root)
         messenger = _messenger(root)
         runtime = build_runtime(root, messenger, cfg, require_providers=False)
         await messenger.start(lambda _m: asyncio.sleep(0))  # observe only (no /adw commands): agents run in `adw serve`
@@ -155,6 +155,19 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
             await messenger.close()
 
     _run(go())
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def desktop(ctx: typer.Context,
+            project: Path | None = typer.Option(None, "--project", "-C", help="Git repository to open (default: the last one)"),
+            port: int = typer.Option(8765, help="Loopback port (0 = any free port)"),
+            browser: bool = typer.Option(False, "--browser", help="Use the system browser instead of a window")) -> None:
+    """Run the dashboard as a desktop application: project choice, settings, API keys and the runtime
+    are all managed from the page (a window with the `desktop` extra, otherwise the system browser)."""
+    from adw.desktop.app import main as desktop_main
+
+    argv = ["--port", str(port)] + (["--project", str(project)] if project else []) + (["--browser"] if browser else [])
+    raise typer.Exit(desktop_main(argv + list(ctx.args)))
 
 
 @app.command()
@@ -177,7 +190,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
                     typer.echo(self.posts[-1].split("\n```adw")[0] + "\n")
                     return mid
 
-            runtime = build_runtime(root, ConsoleMessenger())
+            runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
         else:
             runtime, _ = _discord(root)
         await runtime.start()
@@ -289,7 +302,7 @@ def models_list(project: Path = ProjectOpt) -> None:
     from adw.agents.factory import load_catalog
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
     for m in sorted(catalog.all(), key=lambda m: -(m.performance_score or 0)):
@@ -305,7 +318,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
     from adw.agents.factory import build_providers, load_catalog
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     providers = build_providers(cfg, catalog)
     path = root / (cfg.models.catalog_path or ".adw/models.yaml")
@@ -343,7 +356,7 @@ def models_check(project: Path = ProjectOpt) -> None:
     from adw.llm.router import ModelRouter, NoEligibleModel
 
     root = _root(project)
-    cfg = AdwConfig.load(root)
+    cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = {n for n, p in cfg.models.providers.items() if p.available()}
     router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)

@@ -18,10 +18,13 @@ dependencies = [
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
 claude-code = ["claude-agent-sdk>=0.2.159"]
+desktop = ["pywebview>=5.0"]        # native window for `adw desktop` (without it the system browser is used)
+build = ["pyinstaller>=6.10"]       # `python scripts/build_desktop.py`: one-file executable
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "claude-agent-sdk>=0.2.159"]
 
 [project.scripts]
 adw = "adw.cli:app"
+adw-desktop = "adw.desktop.app:main"
 
 [build-system]
 requires = ["hatchling"]
