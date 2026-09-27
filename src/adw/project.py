@@ -1,0 +1,32 @@
+"""Target project set-up shared by ``adw init`` and the desktop app."""
+
+from __future__ import annotations
+
+from importlib import resources
+from pathlib import Path
+
+from adw.config import CONFIG_PATH
+from adw.domain.org import REGISTRY_PATH
+from adw.domain.seed import default_registry
+
+
+def is_git_root(path: Path) -> bool:
+    return (path / ".git").exists()
+
+
+def init_project(root: Path) -> list[str]:
+    """Create ``.adw/config.yaml`` (from the packaged example) and the default organization registry
+    when they are missing. Returns the created paths relative to ``root``."""
+    created: list[str] = []
+    cfg_path = root / CONFIG_PATH
+    if not cfg_path.exists():
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        example = resources.files("adw.resources").joinpath("adw.example.yaml").read_text("utf-8")
+        cfg_path.write_text(example.replace("project: my-project", f"project: {root.name}", 1), encoding="utf-8")
+        created.append(CONFIG_PATH)
+    reg_path = root / REGISTRY_PATH
+    if not reg_path.exists():
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+        reg_path.write_text(default_registry().to_yaml(), encoding="utf-8")
+        created.append(REGISTRY_PATH)
+    return created

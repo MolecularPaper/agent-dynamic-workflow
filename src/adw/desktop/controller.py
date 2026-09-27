@@ -1,0 +1,242 @@
+"""State of the desktop application: the selected project, the runtime running inside the process,
+and the operations the dashboard's app panel offers (choose a project, start or stop the runtime).
+
+The controller owns nothing the CLI does not: it calls the same ``init``, ``build_runtime`` and
+``DashboardServer`` code paths, so a project set up in the app is a normal ADW project and the other
+way round. Its only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
+runtime at launch).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from adw.config import AdwConfig, SetupError
+from adw.project import init_project, is_git_root
+from adw.secrets import SecretStore, adw_home
+
+log = logging.getLogger(__name__)
+MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
+
+
+class AppController:
+    def __init__(self, *, state_path: Path | None = None, secrets: SecretStore | None = None,
+                 messenger_factory: Callable[[AdwConfig, str], Any] | None = None):
+        self.state_path = state_path or adw_home() / "desktop.json"
+        self.secrets = secrets or SecretStore()
+        self._messenger_factory = messenger_factory or self._discord_messenger
+        self.project: Path | None = None
+        self.auto_start = True
+        self.mode = "serve"
+        self.server: Any = None  # DashboardServer, attached by the app
+        self.window: Any = None  # pywebview window, for the native folder dialog
+        self.runtime: Any = None
+        self.messenger: Any = None
+        self.state = "stopped"  # stopped | starting | running | stopping | error
+        self.error: str | None = None
+        self.created: list[str] = []  # files init_project created for the current project
+        self._task: asyncio.Task | None = None
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ persistence
+    def load_state(self) -> None:
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(data, dict):
+            project = data.get("project")
+            if isinstance(project, str) and is_git_root(Path(project)):
+                self.project = Path(project)
+            self.auto_start = bool(data.get("auto_start", True))
+            if data.get("mode") in MODES:
+                self.mode = data["mode"]
+
+    def save_state(self) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps({"project": str(self.project) if self.project else None,
+                                               "auto_start": self.auto_start, "mode": self.mode}, indent=1),
+                                   encoding="utf-8")
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> dict[str, Any]:
+        cfg_ok, cfg_error, config_exists = True, None, False
+        if self.project is not None:
+            config_exists = (self.project / ".adw/config.yaml").exists()
+            try:
+                AdwConfig.load(self.project)
+            except SetupError as exc:
+                cfg_ok, cfg_error = False, str(exc)
+        return {
+            "desktop": True,
+            "project": str(self.project) if self.project else None,
+            "config_exists": config_exists, "config_ok": cfg_ok, "config_error": cfg_error,
+            "created": self.created,
+            "runtime": {"state": self.state, "mode": self.mode, "running": self.runtime is not None,
+                        "error": self.error},
+            "auto_start": self.auto_start,
+            "native_dialog": self.window is not None,
+            "secrets_path": str(self.secrets.path),
+            "state_path": str(self.state_path),
+            "home": str(Path.home()),
+            "frozen": bool(getattr(sys, "frozen", False)),
+        }
+
+    # ------------------------------------------------------------------ project
+    async def open_project(self, path: str) -> dict[str, Any]:
+        root = Path(path).expanduser()
+        if not root.is_dir():
+            raise ValueError(f"{root} is not a directory")
+        root = root.resolve()
+        if not is_git_root(root):
+            raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
+        if self.runtime is not None or self.state == "starting":
+            await self.stop_runtime()
+        self.project = root
+        self.created = init_project(root)
+        self.error = None
+        if self.server is not None:
+            self.server.project_root = root
+        self.save_state()
+        return self.status()
+
+    # ------------------------------------------------------------------ runtime
+    def _discord_messenger(self, cfg: AdwConfig, mode: str):
+        from adw.messaging.discord_transport import DiscordMessenger
+
+        return DiscordMessenger(cfg.messenger.discord, register_commands=mode == "serve")
+
+    async def start_runtime(self, mode: str | None = None) -> dict[str, Any]:
+        """Start the runtime in the background; the page polls ``status()`` until it is running or
+        failed (the Discord login alone can take many seconds)."""
+        if mode is not None:
+            if mode not in MODES:
+                raise ValueError(f"mode must be one of {MODES}")
+            self.mode = mode
+        if self.project is None:
+            raise ValueError("choose a project first")
+        async with self._lock:
+            if self.runtime is not None or self.state == "starting":
+                return self.status()
+            self.state, self.error = "starting", None
+            self._task = asyncio.create_task(self._start())
+        return self.status()
+
+    async def _start(self) -> None:
+        from adw.agents.factory import build_runtime
+
+        assert self.project is not None
+        messenger = None
+        try:
+            cfg = AdwConfig.load(self.project)
+            self.secrets.export()
+            messenger = self._messenger_factory(cfg, self.mode)
+            runtime = build_runtime(self.project, messenger, cfg, require_providers=self.mode == "serve")
+            if self.mode == "serve":
+                messenger.commands = runtime
+                await runtime.start()
+            else:
+                await messenger.start(lambda _m: asyncio.sleep(0))
+        except asyncio.CancelledError:  # stop_runtime() during a slow Discord login: no client task left behind
+            await self._close_quietly(messenger)
+            raise
+        except Exception as exc:  # noqa: BLE001 - shown in the app panel; the app itself stays up
+            self.state, self.error = "error", str(exc) if isinstance(exc, SetupError) else f"{type(exc).__name__}: {exc}"
+            log.warning("runtime start failed: %s", self.error)
+            await self._close_quietly(messenger)
+            return
+        self.runtime, self.messenger = runtime, messenger
+        self.state, self.error = "running", None
+        self.auto_start = True
+        self.save_state()
+        if self.server is not None:
+            self.server.attach(runtime, live=self.mode == "serve")
+
+    @staticmethod
+    async def _close_quietly(messenger) -> None:
+        if messenger is not None:
+            try:
+                await messenger.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("messenger close after a failed start: %s", exc)
+
+    async def stop_runtime(self) -> dict[str, Any]:
+        async with self._lock:
+            if self._task is not None and not self._task.done():
+                self._task.cancel()
+                try:
+                    await self._task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+            self._task = None
+            if self.runtime is not None:
+                self.state = "stopping"
+                if self.server is not None:
+                    self.server.detach()
+                runtime, messenger = self.runtime, self.messenger
+                self.runtime = self.messenger = None
+                try:
+                    if self.mode == "serve":
+                        await runtime.stop()
+                    await messenger.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("runtime stop: %s", exc)
+            self.state, self.error = "stopped", None
+        return self.status()
+
+    async def restart_runtime(self) -> dict[str, Any]:
+        await self.stop_runtime()
+        return await self.start_runtime()
+
+    async def shutdown(self) -> None:
+        self.auto_start = self.runtime is not None or self.state == "starting"
+        await self.stop_runtime()
+        self.save_state()
+
+    # ------------------------------------------------------------------ folders
+    @staticmethod
+    def browse(path: str | None) -> dict[str, Any]:
+        """Directories under ``path`` (the home directory when empty) for the page's folder picker; on
+        Windows an empty path lists the drives."""
+        if not path:
+            base = Path.home()
+        else:
+            base = Path(path).expanduser()
+        if os.name == "nt" and path == "/":
+            drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").exists()]
+            return {"path": "/", "parent": None, "entries": [{"name": d, "path": d, "git": False} for d in drives]}
+        if not base.is_dir():
+            raise ValueError(f"{base} is not a directory")
+        base = base.resolve()
+        entries = []
+        try:
+            children = sorted(base.iterdir(), key=lambda p: p.name.lower())
+        except OSError as exc:
+            raise ValueError(f"cannot list {base}: {exc}") from exc
+        for child in children:
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            entries.append({"name": child.name, "path": str(child), "git": is_git_root(child)})
+        parent = str(base.parent) if base.parent != base else ("/" if os.name == "nt" else None)
+        return {"path": str(base), "parent": parent, "git": is_git_root(base), "entries": entries}
+
+    async def pick_folder(self) -> str | None:
+        """The native folder dialog of the pywebview window (None when the app runs in a browser)."""
+        if self.window is None:
+            return None
+        import webview  # the window exists, so the module is importable
+
+        loop = asyncio.get_running_loop()
+        start = str(self.project or Path.home())
+        result = await loop.run_in_executor(
+            None, lambda: self.window.create_file_dialog(webview.FOLDER_DIALOG, directory=start))
+        if not result:
+            return None
+        return result[0] if isinstance(result, (list, tuple)) else str(result)

@@ -1,0 +1,200 @@
+"""Editable configuration for the dashboard: the form is derived from ``AdwConfig``'s JSON schema (every
+field, its type, choices and current value), and a submitted configuration is validated by the same
+model before it is written to ``.adw/config.yaml``.
+
+Secrets are not configuration: the file only names the environment variables (``api_key_env``,
+``token_env``); their values live in ``adw.secrets``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from adw.config import CONFIG_PATH, AdwConfig
+
+# Korean labels and help texts by dotted path (the schema carries the English field names only).
+LABELS: dict[str, tuple[str, str]] = {
+    "project": ("프로젝트 이름", "브랜치·worktree 이름과 화면에 표시되는 이름"),
+    "messenger": ("메신저", ""),
+    "messenger.type": ("메신저 종류", "운영에서는 discord. memory는 테스트 전용"),
+    "messenger.discord": ("Discord", ""),
+    "messenger.discord.guild_id": ("서버(길드) id", "Discord 서버 설정 > 위젯, 또는 개발자 모드에서 서버 우클릭 > ID 복사"),
+    "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "값은 아래 'API 키·토큰'에서 저장한다"),
+    "messenger.discord.control_channel": ("명령 채널", "slash command를 받는 텍스트 채널 이름"),
+    "messenger.discord.org_channel": ("조직 채널", "HR과 Director의 조직 변경 스레드"),
+    "messenger.discord.runs_forum": ("run 포럼", "run마다 게시글 1개"),
+    "messenger.discord.dept_channel_prefix": ("부서 채널 접두어", "부서마다 채널 하나, 작업지시마다 스레드 하나"),
+    "messenger.discord.avatar_base_url": ("아바타 기본 URL", "<url>/<role>.png 형태의 에이전트 아바타(선택)"),
+    "dashboard": ("대시보드", ""),
+    "dashboard.enabled": ("adw serve에서도 제공", "true이면 adw serve가 대시보드를 함께 띄운다"),
+    "dashboard.host": ("바인드 주소", "인증이 없으므로 127.0.0.1을 유지한다"),
+    "dashboard.port": ("포트", ""),
+    "dashboard.allowed_hosts": ("허용 Host 헤더", "네트워크 바인드(0.0.0.0)에서 브라우저가 쓰는 주소. 한 줄에 하나"),
+    "models": ("모델", ""),
+    "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
+    "models.management_effort": ("Management effort", ""),
+    "models.strategy": ("하위 계층 선택 전략", "cost_efficient | balanced | quality_first"),
+    "models.catalog_path": ("추가 카탈로그 경로", "adw models sync 결과와 운영자 점수(프로젝트 상대 경로)"),
+    "models.providers": ("프로바이더", "kind가 claude_code이면 API 키 대신 claude CLI 로그인을 쓴다. 기본 프로바이더(anthropic, openai, gemini)는 항상 존재하며 키가 없으면 쓰이지 않는다"),
+    "models.providers.*.kind": ("종류", "anthropic | claude_code | openai_compat | gemini"),
+    "models.providers.*.api_key_env": ("API 키 환경 변수", "값은 'API 키·토큰'에서 저장한다. 인증 없는 로컬 서버는 비운다"),
+    "models.providers.*.base_url": ("기본 URL", "openai_compat 서버 주소(예: https://api.deepseek.com)"),
+    "models.providers.*.cli_path": ("claude CLI 경로", "claude_code에서 PATH에 없을 때만"),
+    "models.providers.*.max_tokens_param": ("max tokens 파라미터", "OpenAI 추론 모델은 max_completion_tokens, 대부분의 호환 서버는 max_tokens"),
+    "workflow": ("워크플로우", ""),
+    "workflow.max_feedback_rounds": ("최대 FEEDBACK 라운드", ""),
+    "workflow.max_rejects": ("최대 REJECT 횟수", ""),
+    "workflow.max_agent_turns": ("에이전트 턴당 도구 루프 상한", ""),
+    "workflow.budget_usd": ("run 예산(USD)", "초과 시 Director가 사용자 승인을 요청한다"),
+    "workflow.max_parallel_llm": ("동시 LLM 호출 수", ""),
+    "git": ("Git", ""),
+    "git.remote": ("원격 이름", ""),
+    "git.push": ("완료 시 push", ""),
+    "git.create_pr": ("완료 시 PR/MR 생성", "GITHUB_TOKEN 또는 GITLAB_TOKEN이 필요하다"),
+    "git.hosting": ("호스팅", "auto | github | gitlab"),
+    "git.gitlab_url": ("GitLab 주소", "자체 호스팅 GitLab(선택)"),
+    "git.keep_branches": ("run 브랜치 유지", ""),
+    "git.worktree_root": ("worktree 루트", "비우면 ~/.adw/worktrees/<project>"),
+    "tools": ("도구", ""),
+    "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어. 한 줄에 하나"),
+    "tools.command_timeout": ("명령 제한 시간(초)", ""),
+    "tools.sandbox": ("샌드박스", ""),
+    "tools.sandbox.kind": ("실행 위치", "none: 호스트 worktree, docker: 명령마다 새 컨테이너"),
+    "tools.sandbox.image": ("컨테이너 이미지", "allowed_commands와 checks.commands의 도구를 포함해야 한다"),
+    "tools.sandbox.network": ("컨테이너 네트워크", "docker --network 값"),
+    "tools.sandbox.memory": ("메모리 제한", ""),
+    "tools.sandbox.cpus": ("CPU 제한", ""),
+    "tools.sandbox.pids_limit": ("프로세스 수 제한", ""),
+    "tools.sandbox.docker_path": ("docker 실행 파일", ""),
+    "tools.sandbox.extra_args": ("docker run 추가 인자", "한 줄에 하나"),
+    "checks": ("최종 검증", ""),
+    "checks.commands": ("검증 명령", "최종 보고 전에 run 브랜치에서 실행. 한 줄에 하나"),
+    "rules": ("규칙", ""),
+    "rules.paths": ("규칙 파일 경로", "모든 에이전트 프롬프트에 주입. 한 줄에 하나"),
+}
+
+
+def _resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in node:
+        node = schema["$defs"][node["$ref"].rsplit("/", 1)[-1]]
+    return node
+
+
+def _field(schema: dict[str, Any], path: str, node: dict[str, Any], value: Any) -> dict[str, Any]:
+    node = _resolve(schema, node)
+    nullable = False
+    if "anyOf" in node:
+        options = [_resolve(schema, o) for o in node["anyOf"]]
+        typed = [o for o in options if o.get("type") != "null"]
+        nullable = len(typed) < len(options)
+        node = typed[0] if len(typed) == 1 else {"type": "string"}
+    label, help_text = LABELS.get(path, (path.rsplit(".", 1)[-1], ""))
+    field: dict[str, Any] = {"path": path, "label": label, "help": help_text, "nullable": nullable,
+                             "default": node.get("default"), "value": value}
+    if "enum" in node:
+        field.update(type="enum", choices=list(node["enum"]))
+    elif node.get("type") == "array":
+        field["type"] = "string_list"
+    elif node.get("type") in ("boolean", "integer", "number", "string"):
+        field["type"] = node["type"]
+    else:
+        field["type"] = "string"
+    return field
+
+
+def _provider_field(schema: dict[str, Any], sub: str, key: str, prop: dict[str, Any]) -> dict[str, Any]:
+    field = _field(schema, f"{sub}.*.{key}", prop, None) | {"path": key}
+    if "choices" in field:
+        field["choices"] = [c for c in field["choices"] if c != "fake"]  # the test double is not a provider
+    return field
+
+
+MAX_SAFE_INTEGER = 2**53 - 1  # JavaScript's Number.MAX_SAFE_INTEGER
+
+
+def json_safe(value: Any) -> Any:
+    """The configuration for a JavaScript client: integers beyond 2^53 (Discord snowflake ids) become
+    strings, since JSON.parse would round them. Pydantic reads a numeric string back into an int field."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and abs(value) > MAX_SAFE_INTEGER:
+        return str(value)
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [json_safe(v) for v in value]
+    return value
+
+
+def config_json(cfg: AdwConfig) -> dict[str, Any]:
+    return json_safe(cfg.model_dump(mode="json"))
+
+
+def form_sections(cfg: AdwConfig) -> list[dict[str, Any]]:
+    """Flat list of sections (one per model, nested models as their own section) with typed fields. The
+    providers mapping is one field of type ``providers`` whose ``fields`` describe a ProviderConfig."""
+    schema = AdwConfig.model_json_schema()
+    data = config_json(cfg)
+    sections: list[dict[str, Any]] = []
+
+    def walk(path: str, node: dict[str, Any], value: dict[str, Any]) -> None:
+        node = _resolve(schema, node)
+        label, help_text = LABELS.get(path, (path or "일반", ""))
+        section = {"path": path, "label": label if path else "일반", "help": help_text, "fields": []}
+        sections.append(section)
+        nested: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        for key, prop in node["properties"].items():
+            sub = f"{path}.{key}" if path else key
+            resolved = _resolve(schema, prop)
+            if resolved.get("type") == "object" and "additionalProperties" in resolved:
+                item = _resolve(schema, resolved["additionalProperties"])
+                plabel, phelp = LABELS.get(sub, (key, ""))
+                section["fields"].append({
+                    "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": value.get(key) or {},
+                    "fields": [_provider_field(schema, sub, k, p) for k, p in item["properties"].items()],
+                    "fixed": sorted(n for n in (value.get(key) or {}) if n in ("anthropic", "openai", "gemini")),
+                })
+            elif resolved.get("type") == "object" and "properties" in resolved:
+                nested.append((sub, resolved, value.get(key) or {}))
+            else:
+                section["fields"].append(_field(schema, sub, prop, value.get(key)))
+        for sub, resolved, sub_value in nested:
+            walk(sub, resolved, sub_value)
+
+    walk("", schema, data)
+    return [s for s in sections if s["fields"]]
+
+
+def config_to_yaml(cfg: AdwConfig) -> str:
+    return yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
+
+
+class ConfigInvalid(ValueError):
+    def __init__(self, exc: ValidationError):
+        self.errors = [{"loc": ".".join(str(p) for p in e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+        super().__init__("; ".join(f"{e['loc']}: {e['msg']}" for e in self.errors) or str(exc))
+
+
+def validate_config(data: dict[str, Any]) -> AdwConfig:
+    if not isinstance(data, dict):
+        raise ValueError("config must be a mapping")
+    try:
+        return AdwConfig.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigInvalid(exc) from exc
+
+
+def save_config(root: Path, data: dict[str, Any]) -> AdwConfig:
+    """Validate and write ``.adw/config.yaml`` (comments of a hand-written file are not kept)."""
+    cfg = validate_config(data)
+    path = root / CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".yaml.tmp")
+    tmp.write_text("# ADW project configuration (edited from the dashboard). Secrets are environment variables only.\n"
+                   + config_to_yaml(cfg), encoding="utf-8")
+    tmp.replace(path)
+    return cfg

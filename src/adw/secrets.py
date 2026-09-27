@@ -1,0 +1,149 @@
+"""Secrets (API keys, bot tokens) entered in the dashboard.
+
+Every part of ADW keeps reading secrets from environment variables (``ProviderConfig.api_key_env``,
+``DiscordConfig.token_env``, ``GITHUB_TOKEN``, ``GITLAB_TOKEN``); this module is another way to fill
+those variables. Values saved in the dashboard go to one file outside every repository,
+``$ADW_HOME/secrets.yaml`` (default ``~/.adw/secrets.yaml``), created readable by its owner only, and
+are exported into ``os.environ`` at startup and on every change. They are never written into
+``.adw/config.yaml`` (which is committed) and never returned by the API: the dashboard sees only
+whether a variable is set, where it comes from and its last characters.
+
+Limits: the file is plain text protected by file permissions alone (no OS keychain); on Windows the
+permission bits are not enforced, so the file relies on the profile directory's ACL.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from adw.config import AdwConfig
+
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+MAX_VALUE_CHARS = 4096
+HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
+
+
+def adw_home() -> Path:
+    return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser()
+
+
+def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
+    """Environment variable name -> the configuration items that read it. Only these names can be set
+    through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
+    uses: dict[str, list[str]] = {}
+    for name, provider in cfg.models.providers.items():
+        if provider.api_key_env and provider.kind != "claude_code":
+            uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
+    if cfg.messenger.type == "discord":
+        uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+    if cfg.git.create_pr:
+        if cfg.git.hosting in ("auto", "github"):
+            uses.setdefault("GITHUB_TOKEN", []).append("git.create_pr (GitHub)")
+        if cfg.git.hosting in ("auto", "gitlab"):
+            uses.setdefault("GITLAB_TOKEN", []).append("git.create_pr (GitLab)")
+    return uses
+
+
+def hint_of(value: str) -> str | None:
+    return f"…{value[-4:]}" if len(value) >= HINT_MIN_CHARS else None
+
+
+class SecretStore:
+    def __init__(self, path: Path | None = None):
+        self.path = path or adw_home() / "secrets.yaml"
+
+    # ------------------------------------------------------------------ file
+    def load(self) -> dict[str, str]:
+        if not self.path.exists():
+            return {}
+        data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{self.path}: the top level must be a mapping of variable names to values")
+        return {str(k): str(v) for k, v in data.items() if v is not None and str(v) != ""}
+
+    def _write(self, values: dict[str, str]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True)
+        # Written owner-only from the first byte (a chmod after writing would leave a window), then
+        # moved into place so a crash cannot leave a half-written file.
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        try:
+            os.chmod(self.path, 0o600)  # a pre-existing file keeps its mode through os.replace otherwise
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ changes
+    @staticmethod
+    def check_name(name: str) -> str:
+        if not SECRET_NAME.fullmatch(name or ""):
+            raise ValueError(f"invalid variable name {name!r} (upper-case letters, digits and _ only)")
+        return name
+
+    def set(self, name: str, value: str, environ: dict[str, str] | None = None) -> None:
+        """Store ``name`` and export it into ``environ`` (``os.environ`` by default)."""
+        self.check_name(name)
+        value = value.strip()
+        if not value:
+            raise ValueError("the value is empty")
+        if len(value) > MAX_VALUE_CHARS or any(ch < " " for ch in value):
+            raise ValueError("the value contains control characters or is too long")
+        values = self.load()
+        values[name] = value
+        self._write(values)
+        (os.environ if environ is None else environ)[name] = value
+
+    def delete(self, name: str, environ: dict[str, str] | None = None) -> bool:
+        """Forget ``name``; also unsets it in ``environ`` when the store was its source. Returns whether
+        the store held it."""
+        self.check_name(name)
+        values = self.load()
+        stored = values.pop(name, None)
+        if stored is None:
+            return False
+        self._write(values)
+        env = os.environ if environ is None else environ
+        if env.get(name) == stored:
+            del env[name]
+        return True
+
+    def export(self, environ: dict[str, str] | None = None) -> list[str]:
+        """Put every stored value into ``environ`` (over a variable of the same name: what the operator
+        saved in the dashboard is what the dashboard shows as in effect). Returns the exported names."""
+        env = os.environ if environ is None else environ
+        values = self.load()
+        for name, value in values.items():
+            env[name] = value
+        return sorted(values)
+
+    # ------------------------------------------------------------------ status
+    def status(self, cfg: AdwConfig, environ: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """One row per variable the configuration refers to, without values: ``set``, ``source``
+        (``store`` | ``environment`` | ``None``) and a four-character ``hint`` for long values."""
+        env = os.environ if environ is None else environ
+        stored = self.load()
+        rows = []
+        for name, used_by in sorted(secret_names(cfg).items()):
+            value = env.get(name)
+            source = None
+            if value:
+                source = "store" if stored.get(name) == value else "environment"
+            rows.append({"name": name, "used_by": used_by, "set": bool(value), "source": source,
+                         "hint": hint_of(value) if value else None})
+        return rows

@@ -1,19 +1,19 @@
-"""Command line interface: ``adw init | serve | dashboard | run | status | resume | cancel | org show | models``."""
+"""Command line interface: ``adw init | serve | dashboard | desktop | run | status | resume | cancel | org show | models``."""
 
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
-from importlib import resources
 from pathlib import Path
 
 import typer
 import yaml
 
-from adw.config import CONFIG_PATH, AdwConfig, SetupError
+from adw.config import AdwConfig, SetupError
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.project import init_project
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
 org_app = typer.Typer(help="Organization registry")
@@ -96,16 +96,8 @@ def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 def init(project: Path = ProjectOpt) -> None:
     """Create .adw/config.yaml and the default organization registry in the project."""
     root = _root(project)
-    cfg_path = root / CONFIG_PATH
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    if not cfg_path.exists():
-        cfg_path.write_text(resources.files("adw.resources").joinpath("adw.example.yaml").read_text("utf-8"))
-        typer.echo(f"created {cfg_path.relative_to(root)}")
-    reg_path = root / REGISTRY_PATH
-    if not reg_path.exists():
-        reg_path.parent.mkdir(parents=True, exist_ok=True)
-        reg_path.write_text(default_registry().to_yaml())
-        typer.echo(f"created {reg_path.relative_to(root)}")
+    for created in init_project(root):
+        typer.echo(f"created {created}")
     typer.echo("Edit the config (Discord guild id, providers), commit .adw/, then run `adw serve`.")
 
 
@@ -155,6 +147,19 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
             await messenger.close()
 
     _run(go())
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def desktop(ctx: typer.Context,
+            project: Path | None = typer.Option(None, "--project", "-C", help="Git repository to open (default: the last one)"),
+            port: int = typer.Option(8765, help="Loopback port (0 = any free port)"),
+            browser: bool = typer.Option(False, "--browser", help="Use the system browser instead of a window")) -> None:
+    """Run the dashboard as a desktop application: project choice, settings, API keys and the runtime
+    are all managed from the page (a window with the `desktop` extra, otherwise the system browser)."""
+    from adw.desktop.app import main as desktop_main
+
+    argv = ["--port", str(port)] + (["--project", str(project)] if project else []) + (["--browser"] if browser else [])
+    raise typer.Exit(desktop_main(argv + list(ctx.args)))
 
 
 @app.command()
