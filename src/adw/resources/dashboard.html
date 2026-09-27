@@ -148,10 +148,17 @@
       if (running && S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
       if (running && S.route === "org") S.org = await api("/api/org");
       if (running && S.route === "models") S.models = await api("/api/models");
-      if (S.route === "settings") { S.settings = await api("/api/settings"); S.secrets = await api("/api/secrets"); }
+      if (S.route === "settings") {
+        const st = await api("/api/settings");
+        // Unsaved edits belong to the file they were made for: after a project switch (or any other change
+        // of the file path) the new project's form shows the new file's values, not the previous project's edits.
+        if (S.settings && S.settings.path !== st.path) dropEdits();
+        S.settings = st; S.secrets = await api("/api/secrets");
+      }
     } catch (e) { S.error = e.message; }
     render();
   }
+  const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
 
   function editing() {
     const el = document.activeElement;
@@ -443,7 +450,8 @@
   }
 
   function bindApp() {
-    const open = (path) => act("프로젝트 열기", async () => { const r = await api("/api/app/project", { path }); S.browse = null; delete S.drafts["app-project-path"]; return r; });
+    const open = (path) => act("프로젝트 열기", async () => { const r = await api("/api/app/project", { path }); S.browse = null; delete S.drafts["app-project-path"];
+      dropEdits(); return r; });  // pending settings edits were for the previous project's file
     const openBtn = $("#app-open"); if (openBtn) openBtn.addEventListener("click", () => open($("#app-project-path").value.trim()));
     const pick = $("#app-pick");
     if (pick) pick.addEventListener("click", async () => {
@@ -502,7 +510,7 @@
           S.edits = {}; S.provEdits = null; return r; }
         catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); throw e; } });
     });
-    const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; render(); });
+    const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { dropEdits(); render(); });
     document.querySelectorAll("[data-secret]").forEach((el) => el.addEventListener("input", () => { S.secretEdits[el.dataset.secret] = el.value; }));
     document.querySelectorAll("[data-secret-save]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
       act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }));
