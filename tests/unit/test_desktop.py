@@ -151,6 +151,13 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         assert res.status_code == 200, res.text
         saved = AdwConfig.load(repo)
         assert saved.workflow.budget_usd == 7 and saved.models.strategy == "quality_first"
+        # A file that is not UTF-8 (saved as cp949) is a readable error, and the panel and the form still open.
+        (repo / CONFIG_PATH).write_bytes("project: demo\nmessenger:\n  discord:\n    control_channel: 명령\n".encode("cp949"))
+        status = await d.client.get("/api/app/status")
+        assert status.status_code == 200 and "config.yaml" in status.json()["config_error"]
+        res = await d.client.get("/api/settings")
+        assert res.status_code == 200 and "codec" in res.json()["error"] and res.json()["config"]["project"] == repo.name
+        assert (await d.client.get("/api/secrets")).status_code == 200
         # A YAML date in a file that fails validation is shown as text, not a 500.
         (repo / CONFIG_PATH).write_text("project: 2026-09-27\nworkflow:\n  budget_usd: abc\n")
         res = await d.client.get("/api/settings")

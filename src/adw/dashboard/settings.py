@@ -149,7 +149,7 @@ def unvalidated_config(root: Path, fallback: AdwConfig) -> dict[str, Any]:
     defaults = config_json(fallback)
     try:
         raw = yaml.safe_load((root / CONFIG_PATH).read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return defaults
     return deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
 

@@ -343,6 +343,15 @@ class DashboardServer:
     def _config(self) -> AdwConfig:
         return AdwConfig.load(self._root())
 
+    def _config_or_defaults(self) -> AdwConfig:
+        """For the secrets page: a configuration file that cannot be read must not lock the keys away too
+        (the default variable names are offered until the file is repaired in the settings form)."""
+        root = self._root()
+        try:
+            return AdwConfig.load(root)
+        except SetupError:
+            return AdwConfig(project=root.name)
+
     def _restart_required(self) -> bool:
         return self.rt is not None
 
@@ -382,7 +391,7 @@ class DashboardServer:
     async def secrets_status(self, request: web.Request) -> web.Response:
         """Which of the variables the configuration names are set, and from where; never the values. A file
         that cannot be read is reported (``error``) with no rows, so the page can offer to move it aside."""
-        cfg = self._config()
+        cfg = self._config_or_defaults()
         try:
             rows, error = self.secrets.status(cfg), None
         except SetupError as exc:
@@ -398,10 +407,10 @@ class DashboardServer:
                 self.controller.export_secrets()
             return web.json_response({"result": f"moved the unreadable file to {aside}" if aside else
                                       "the file is readable; nothing was moved",
-                                      "secrets": self.secrets.status(self._config()),
+                                      "secrets": self.secrets.status(self._config_or_defaults()),
                                       "restart_required": self._restart_required()})
         name = str(body.get("name", ""))
-        allowed = secret_names(self._config())
+        allowed = secret_names(self._config_or_defaults())
         if name not in allowed:
             return web.json_response({"error": f"{name!r} is not a variable the configuration refers to "
                                                f"(allowed: {sorted(allowed)})"}, status=400)
@@ -413,7 +422,7 @@ class DashboardServer:
         else:
             self.secrets.set(name, str(body.get("value", "")))
             result = f"{name} saved"
-        return web.json_response({"result": result, "secrets": self.secrets.status(self._config()),
+        return web.json_response({"result": result, "secrets": self.secrets.status(self._config_or_defaults()),
                                  "restart_required": self._restart_required()})
 
     # ------------------------------------------------------------------ desktop app panel
