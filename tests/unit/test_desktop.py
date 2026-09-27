@@ -304,9 +304,19 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
             status = (await client.get("/api/app/status")).json()
             assert "secrets.yaml" in status["secrets_error"]
             assert (await client.get("/api/settings")).status_code == 200  # repairable from the page
-            assert (await client.get("/api/secrets")).status_code == 400
-            store_path.write_text("")
-            assert (await client.get("/api/secrets")).status_code == 200
+            res = await client.get("/api/secrets")
+            assert res.status_code == 200 and "secrets.yaml" in res.json()["error"] and res.json()["secrets"] == []
+            res = await client.post("/api/secrets", json={"reset": True})  # the page's "move the broken file aside"
+            assert res.status_code == 200 and "broken-" in res.json()["result"], res.text
+            assert not store_path.exists() and list(store_path.parent.glob("secrets.yaml.broken-*"))
+            assert (await client.get("/api/app/status")).json()["secrets_error"] is None
+            res = await client.get("/api/secrets")
+            assert res.json()["error"] is None and res.json()["secrets"]
+            res = await client.post("/api/secrets", json={"reset": True})
+            assert "nothing was moved" in res.json()["result"]
+            # repaired outside the app: the panel message goes on the next status poll
+            ctl.secrets_error = "stale"
+            assert (await client.get("/api/app/status")).json()["secrets_error"] is None
     finally:
         await ctl.shutdown()
         await ctl.server.stop()

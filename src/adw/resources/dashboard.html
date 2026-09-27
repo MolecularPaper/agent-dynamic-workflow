@@ -320,7 +320,7 @@
     const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다. <a href="#/settings">설정</a>에서 Discord 서버 id와 프로바이더를 입력하세요.</div>` : "";
     const cfgErr = a.config_error ? `<div class="msg err">설정 파일 오류: ${esc(a.config_error)}</div>` : "";
     const rtErr = r.error ? `<div class="msg err">런타임 시작 실패: ${esc(r.error)}</div>` : "";
-    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다(파일을 고치거나 삭제한 뒤 다시 실행): ${esc(a.secrets_error)}</div>` : "";
+    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} — <a href="#/settings">설정</a>의 'API 키·토큰'에서 파일을 치우거나, 밖에서 고치면 자동으로 반영됩니다.</div>` : "";
     const picker = desktop ? `<div class="row2" style="margin-top:6px"><input id="app-project-path" placeholder="git 저장소 폴더 경로" size="48" value="${esc(a.project || "")}">
         <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
     const controls = desktop ? `<div class="row2" style="margin-top:6px"><label>실행 방식 <select id="rt-mode" ${busy ? "disabled" : ""}>
@@ -393,7 +393,8 @@
     const rows = sc.secrets.map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
-    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>
+    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)}<br>아래 버튼은 파일을 <code>secrets.yaml.broken-&lt;시각&gt;</code>으로 옮기고 빈 저장소로 계속합니다(값은 다시 입력). <button id="secrets-reset" class="danger">깨진 파일 치우기</button></div>` : "";
+    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}
       <p class="muted">설정이 참조하는 환경 변수만 나열됩니다(프로바이더의 API 키 변수, Discord 봇 토큰, PR 생성 토큰). 저장한 값은 위 파일에 소유자 전용 권한(0600)으로 평문 보관되고 이 프로세스의 환경 변수로 내보내집니다. 값은 화면에 다시 표시되지 않습니다(마지막 4자만).${sc.restart_required ? " 실행 중인 런타임의 LLM 프로바이더 목록은 재시작 후에 바뀝니다." : ""}</p>
       <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
   }
@@ -505,6 +506,7 @@
     document.querySelectorAll("[data-secret]").forEach((el) => el.addEventListener("input", () => { S.secretEdits[el.dataset.secret] = el.value; }));
     document.querySelectorAll("[data-secret-save]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
       act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }));
+    const secReset = $("#secrets-reset"); if (secReset) secReset.addEventListener("click", () => { if (confirm("읽을 수 없는 비밀값 파일을 옮기고 빈 저장소로 계속합니까?")) act("깨진 파일 치우기", () => api("/api/secrets", { reset: true })); });
     document.querySelectorAll("[data-secret-del]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretDel;
       if (!confirm(`${name}의 저장된 값을 삭제합니까?`)) return; act(`${name} 삭제`, () => api("/api/secrets", { name, delete: true })); }));
   }

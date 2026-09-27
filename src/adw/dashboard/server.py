@@ -380,12 +380,26 @@ class DashboardServer:
                                  "form": form_sections(cfg), "restart_required": self._restart_required()})
 
     async def secrets_status(self, request: web.Request) -> web.Response:
-        """Which of the variables the configuration names are set, and from where; never the values."""
-        return web.json_response({"path": str(self.secrets.path), "secrets": self.secrets.status(self._config()),
+        """Which of the variables the configuration names are set, and from where; never the values. A file
+        that cannot be read is reported (``error``) with no rows, so the page can offer to move it aside."""
+        cfg = self._config()
+        try:
+            rows, error = self.secrets.status(cfg), None
+        except SetupError as exc:
+            rows, error = [], str(exc)
+        return web.json_response({"path": str(self.secrets.path), "secrets": rows, "error": error,
                                  "restart_required": self._restart_required()})
 
     async def save_secret(self, request: web.Request) -> web.Response:
         body = await request.json()
+        if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
+            aside = self.secrets.discard_broken()
+            if self.controller is not None:
+                self.controller.export_secrets()
+            return web.json_response({"result": f"moved the unreadable file to {aside}" if aside else
+                                      "the file is readable; nothing was moved",
+                                      "secrets": self.secrets.status(self._config()),
+                                      "restart_required": self._restart_required()})
         name = str(body.get("name", ""))
         allowed = secret_names(self._config())
         if name not in allowed:

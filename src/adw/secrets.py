@@ -9,7 +9,9 @@ are exported into ``os.environ`` at startup and on every change. They are never 
 whether a variable is set, where it comes from and its last characters.
 
 Limits: the file is plain text protected by file permissions alone (no OS keychain); on Windows the
-permission bits are not enforced, so the file relies on the profile directory's ACL.
+permission bits are not enforced, so the file relies on the profile directory's ACL. The secret words also
+keep a stored value out of Worker commands and docker (``tools/shell.py::scrubbed_env``); git runs with the
+full environment, since credential helpers may read a token from it.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
@@ -27,9 +30,8 @@ from adw.config import AdwConfig, SetupError
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
-# of every child process (it imports this constant), so a value stored here can never reach a Worker command,
-# git or docker. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD,
-# PYTHONPATH, HOME, ...
+# of Worker commands and docker (it imports this constant), so a value stored here never reaches them. It also
+# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
 SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 MAX_VALUE_CHARS = 4096
 HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
@@ -111,6 +113,19 @@ class SecretStore:
             os.chmod(self.path, 0o600)  # a pre-existing file keeps its mode through os.replace otherwise
         except OSError:
             pass
+
+    def discard_broken(self) -> str | None:
+        """Move a file that cannot be read aside (``secrets.yaml.broken-<time>``) so the store is empty and
+        usable again; the page offers this when the file is unreadable. Returns the new name, or None when
+        the file was readable (nothing is moved then) or absent."""
+        try:
+            self.load()
+            return None
+        except SetupError:
+            pass
+        aside = self.path.with_name(f"{self.path.name}.broken-{int(time.time())}")
+        os.replace(self.path, aside)
+        return str(aside)
 
     # ------------------------------------------------------------------ changes
     @staticmethod

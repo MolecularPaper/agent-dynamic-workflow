@@ -68,6 +68,8 @@ class AppController:
 
     # ------------------------------------------------------------------ status
     def status(self) -> dict[str, Any]:
+        if self.secrets_error:  # re-read: the panel message must go once the file is repaired or moved aside
+            self.export_secrets()
         cfg_ok, cfg_error, config_exists = True, None, False
         if self.project is not None:
             config_exists = (self.project / ".adw/config.yaml").exists()
