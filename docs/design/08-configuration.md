@@ -48,6 +48,7 @@
 | `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
+- 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 앱과 루프백 주소의 대시보드에서만 가능하다. `dashboard.host: 0.0.0.0`으로 네트워크에 노출한 대시보드에는 인증이 없으므로 설정·비밀값은 읽기 전용(403)이다. 그 경우 호스트에서 파일과 환경 변수를 직접 편집한다.
 - 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/adw/dashboard/settings.py::form_sections`). 모든 항목(메신저, 대시보드, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 고칠 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
   - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.

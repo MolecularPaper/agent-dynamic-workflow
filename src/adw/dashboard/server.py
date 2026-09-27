@@ -355,6 +355,16 @@ class DashboardServer:
     def _restart_required(self) -> bool:
         return self.rt is not None
 
+    def _writable(self) -> None:
+        """Writing the configuration and the secrets is for the desktop application and a dashboard on the
+        loopback address only. A dashboard exposed to the network (0.0.0.0 + allowed_hosts) has no
+        authentication, and the configuration is what bounds Worker commands, the sandbox and the final
+        checks: rewriting it from the network would turn every run into command execution on the host."""
+        if self.controller is None and self.host not in LOOPBACK:
+            raise web.HTTPForbidden(text='{"error": "settings and secrets are read-only on a dashboard that is '
+                                         'reachable from the network: edit .adw/config.yaml and the environment on '
+                                         'the host, or use the desktop application"}', content_type="application/json")
+
     async def settings(self, request: web.Request) -> web.Response:
         """The configuration file as a typed form (values of the file, not of the running runtime)."""
         root = self._root()
@@ -373,6 +383,7 @@ class DashboardServer:
         })
 
     async def save_settings(self, request: web.Request) -> web.Response:
+        self._writable()
         body = await request.json()
         root = self._root()
         if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
@@ -400,6 +411,7 @@ class DashboardServer:
                                  "restart_required": self._restart_required()})
 
     async def save_secret(self, request: web.Request) -> web.Response:
+        self._writable()
         body = await request.json()
         if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
             aside = self.secrets.discard_broken()
