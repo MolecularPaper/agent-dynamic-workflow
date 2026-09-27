@@ -241,3 +241,15 @@ def test_an_unreadable_secrets_file_ends_a_command_with_one_line(tmp_path, monke
         out = result.output + (result.stderr or "")
         assert result.exit_code == 1, out
         assert "error:" in out and "secrets.yaml" in out and "Traceback" not in out
+
+
+def test_init_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
+    from adw.config import AdwConfig
+    from adw.project import init_project
+
+    for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
+        root = tmp_path / name
+        root.mkdir()
+        sh("git", "init", "-q", "-b", "main", cwd=root)
+        assert init_project(root) == [".adw/config.yaml", ".adw/org/registry.yaml"]
+        assert AdwConfig.load(root).project == name  # not an int, float or bool

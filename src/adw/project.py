@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from importlib import resources
 from pathlib import Path
 
@@ -22,7 +23,9 @@ def init_project(root: Path) -> list[str]:
     if not cfg_path.exists():
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         example = resources.files("adw.resources").joinpath("adw.example.yaml").read_text("utf-8")
-        cfg_path.write_text(example.replace("project: my-project", f"project: {root.name}", 1), encoding="utf-8")
+        # json.dumps yields a valid YAML double-quoted scalar: a folder named 2026, 1.0 or no stays a string
+        name = json.dumps(root.name, ensure_ascii=False)
+        cfg_path.write_text(example.replace("project: my-project", f"project: {name}", 1), encoding="utf-8")
         created.append(CONFIG_PATH)
     reg_path = root / REGISTRY_PATH
     if not reg_path.exists():
