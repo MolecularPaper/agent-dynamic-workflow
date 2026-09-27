@@ -228,6 +228,12 @@ def test_cli_commands_export_the_saved_secrets_before_reading_the_config(tmp_pat
     result = runner.invoke(app, ["models", "check", "--project", str(root)])
     assert result.exit_code == 0 and "hierarchy OK" in result.output  # the key came from $ADW_HOME/secrets.yaml
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    # `run --local` builds its runtime itself: it must export the saved secrets like every other command
+    # (reaching the base-branch check proves the provider set-up passed with the stored key)
+    result = runner.invoke(app, ["run", "hello", "--local", "--base", "no-such-branch", "--project", str(root)])
+    out = result.output + (result.stderr or "")
+    assert "Management agents require Claude" not in out, out
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
 
 

@@ -190,7 +190,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
                     typer.echo(self.posts[-1].split("\n```adw")[0] + "\n")
                     return mid
 
-            runtime = build_runtime(root, ConsoleMessenger())
+            runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
         else:
             runtime, _ = _discord(root)
         await runtime.start()
