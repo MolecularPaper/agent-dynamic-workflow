@@ -53,3 +53,11 @@ uv sync --extra dev
 uv run ruff check src tests
 uv run pytest
 ```
+
+대시보드 페이지의 JavaScript는 `tests/browser`가 실제 Chromium으로 검사한다(`playwright` 미설치 시 skip).
+```bash
+uv sync --extra dev --extra browser
+uv run playwright install chromium
+uv run pytest tests/browser
+```
+이미 설치된 Chromium을 쓰려면 `ADW_TEST_CHROMIUM=/path/to/chrome`을 지정한다.

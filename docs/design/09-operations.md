@@ -48,6 +48,7 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 타입 검사 | `uv run pyright src` | 오류 2건, 모두 선택 extra `google-genai` 미설치(`gemini_provider.py`)에 의한 것 |
 | 단위·통합 테스트 | `uv run pytest` | 122개 통과, 1개 skip(Claude Agent SDK 미설치 환경의 실호출 테스트) |
 | E2E 시나리오 | `tests/integration/test_e2e_run.py` | 통과 |
+| 페이지(브라우저) 테스트 | `uv sync --extra browser && uv run playwright install chromium && uv run pytest tests/browser` | 6개 통과(2026-09-28). `playwright`가 없거나 브라우저를 열 수 없으면 skip. `ADW_TEST_CHROMIUM`으로 기존 Chromium 지정 가능 |
 
 - CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
 
@@ -103,7 +104,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
 - `uv run python scripts/build_desktop.py`로 `dist/adw-desktop`(약 37 MB) 생성.
 - 실행 파일을 `--browser --no-open --project <새 git 저장소>`로 실행: `GET /api/app/status`가 `frozen: true`를 보고하고, 페이지가 제공되며, 번들 안의 `adw.example.yaml`로 `.adw/config.yaml`과 레지스트리가 만들어졌다. `POST /api/secrets`가 `~/.adw/secrets.yaml`을 0600으로 만들었고, `POST /api/app/runtime/start`(관찰 전용)는 Discord 로그인 단계까지 진행해 토큰 오류를 앱 패널의 상태로 보고했다(프로세스는 계속 동작).
-- 헤드리스 Chromium(playwright)으로 페이지 흐름 검증: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지.
+- 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
 
 ### 검증하지 못한 항목과 제약

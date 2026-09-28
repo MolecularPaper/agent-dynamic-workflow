@@ -21,6 +21,7 @@ claude-code = ["claude-agent-sdk>=0.2.159"]
 desktop = ["pywebview>=5.0"]        # native window for `adw desktop` (without it the system browser is used)
 build = ["pyinstaller>=6.10"]       # `python scripts/build_desktop.py`: one-file executable
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "claude-agent-sdk>=0.2.159"]
+browser = ["playwright>=1.56"]   # tests/browser: headless Chromium checks of the dashboard page (`playwright install chromium`)
 
 [project.scripts]
 adw = "adw.cli:app"
