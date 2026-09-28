@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from adw.llm.base import AgentLoopProvider, LLMProvider
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
+
+log = logging.getLogger(__name__)
 
 
 def load_catalog(cfg: AdwConfig, project_root: Path) -> ModelCatalog:
@@ -62,6 +65,10 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
                          "models.providers.anthropic.kind to claude_code to use the Claude Code login "
                          "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
     sandbox = cfg.tools.sandbox
+    if sandbox.kind == "none":
+        log.warning("tools.sandbox.kind is none: Worker commands and the final checks run on this host as this user, "
+                    "outside the file sandbox, and code they run can read this process's environment (secrets "
+                    "included). Set tools.sandbox.kind to docker for repositories you do not fully trust")
     if require_providers and sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
         raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
                          "or set tools.sandbox.kind to none")

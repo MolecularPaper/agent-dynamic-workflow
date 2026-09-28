@@ -16,6 +16,7 @@ full environment, since credential helpers may read a token from it.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tempfile
@@ -27,6 +28,8 @@ from typing import Any
 import yaml
 
 from adw.config import AdwConfig, SetupError
+
+log = logging.getLogger(__name__)
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
@@ -60,6 +63,8 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
     if cfg.messenger.type == "discord":
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+    if not cfg.dashboard.on_loopback():
+        uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
@@ -81,7 +86,9 @@ class SecretStore:
     # ------------------------------------------------------------------ file
     def load(self) -> dict[str, str]:
         """The saved values; a file that cannot be read is a ``SetupError`` (one line from the CLI, 400 from
-        the dashboard) with the path to repair, not a traceback."""
+        the dashboard) with the path to repair, not a traceback. Entries whose name the store would refuse
+        (see ``check_name``) are skipped with a warning: ``export`` puts every loaded value into the
+        environment, and only names this module accepts are removed from Worker commands again."""
         if not self.path.exists():
             return {}
         try:
@@ -90,7 +97,17 @@ class SecretStore:
             raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
         if not isinstance(data, dict):
             raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
-        return {str(k): str(v) for k, v in data.items() if v is not None and str(v) != ""}
+        values: dict[str, str] = {}
+        for key, value in data.items():
+            if value is None or str(value) == "":
+                continue
+            try:
+                self.check_name(str(key))  # a hand-edited PATH or LD_PRELOAD entry must never reach os.environ
+            except ValueError as exc:
+                log.warning("%s: ignoring %r (%s); the entry is dropped when the file is next written", self.path, key, exc)
+                continue
+            values[str(key)] = str(value)
+        return values
 
     def _write(self, values: dict[str, str]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

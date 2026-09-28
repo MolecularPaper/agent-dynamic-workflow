@@ -80,6 +80,7 @@ async def _start_dashboard(runtime, host: str | None, port: int | None, live: bo
 
     cfg = runtime.cfg.dashboard
     server = DashboardServer(runtime, host=host or cfg.host, port=cfg.port if port is None else port, live=live,
+                             token_env=cfg.token_env,
                              allowed_hosts=cfg.allowed_hosts)
     typer.echo(f"dashboard at {await server.start()}")
     return server

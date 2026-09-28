@@ -395,3 +395,49 @@ async def test_settings_and_secrets_are_read_only_on_a_network_dashboard(repo, t
         assert res.status_code == 403 and "read-only" in res.json()["error"]
         res = await s.client.post("/api/secrets", json={"name": "ANTHROPIC_API_KEY", "value": "sk-0123456789abcdef"})
         assert res.status_code == 403 and not (tmp_path / "s.yaml").exists()
+
+
+async def test_actions_on_a_network_dashboard_need_the_operator_token(repo, monkeypatch):
+    """Bound to the network the dashboard has no authentication, yet starting a run spends the budget,
+    `answer` can raise it and `cancel` stops work: every action needs the token of dashboard.token_env in
+    X-ADW-Token there. Without the variable the network dashboard is read-only; loopback needs nothing."""
+    monkeypatch.delenv("ADW_DASHBOARD_TOKEN", raising=False)
+    async with _Server(repo) as s:
+        s.server.host = "0.0.0.0"  # as if bound to the network with allowed_hosts (requests still use a loopback Host)
+        assert (await s.client.get("/api/overview")).status_code == 200  # reads stay available
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
+        assert res.status_code == 403 and res.json()["token_required"] is True and "ADW_DASHBOARD_TOKEN" in res.json()["error"]
+        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 403
+        assert (await s.client.post("/api/runs/r1/cancel", json={})).status_code == 403
+
+        monkeypatch.setenv("ADW_DASHBOARD_TOKEN", "s3cret-token-0123456789")
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
+        assert res.status_code == 403 and res.json()["token_required"] is True  # no header
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"},
+                                  headers={"X-ADW-Token": "wrong"})
+        assert res.status_code == 403
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"},
+                                  headers={"X-ADW-Token": "s3cret-token-0123456789"})
+        assert res.status_code == 200 and res.json()["run"]
+        # the configuration stays read-only from the network even with the token: it bounds what Workers run
+        res = await s.client.post("/api/settings", json={"config": {}}, headers={"X-ADW-Token": "s3cret-token-0123456789"})
+        assert res.status_code == 403 and "read-only" in res.json()["error"]
+
+        s.server.host = "127.0.0.1"
+        monkeypatch.delenv("ADW_DASHBOARD_TOKEN")
+        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "y"})
+        assert res.status_code == 200  # the operator's own machine
+
+
+def test_a_network_dashboard_lists_its_token_among_the_secrets_and_validates_the_name():
+    from adw.config import AdwConfig
+    from adw.dashboard.settings import ConfigInvalid, validate_config
+    from adw.secrets import secret_names
+
+    cfg = AdwConfig(project="p")
+    assert "ADW_DASHBOARD_TOKEN" not in secret_names(cfg)  # loopback: no token is used
+    cfg.dashboard.host = "0.0.0.0"
+    assert secret_names(cfg)["ADW_DASHBOARD_TOKEN"] == ["dashboard (network actions)"]
+    with pytest.raises(ConfigInvalid) as exc:
+        validate_config({"project": "p", "dashboard": {"token_env": "PATH"}})
+    assert [e["loc"] for e in exc.value.errors] == ["dashboard.token_env"]

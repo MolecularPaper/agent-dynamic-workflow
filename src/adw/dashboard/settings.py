@@ -35,6 +35,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "dashboard.host": ("바인드 주소", "인증이 없으므로 127.0.0.1을 유지한다"),
     "dashboard.port": ("포트", ""),
     "dashboard.allowed_hosts": ("허용 Host 헤더", "네트워크 바인드(0.0.0.0)에서 브라우저가 쓰는 주소. 한 줄에 하나"),
+    "dashboard.token_env": ("조치 토큰 변수", "네트워크 바인드에서 run 시작·답변·취소가 요구하는 X-ADW-Token 값을 담는 환경 변수. 변수가 없으면 네트워크에서는 조회만 가능"),
     "models": ("모델", ""),
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
@@ -64,7 +65,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어. 한 줄에 하나"),
     "tools.command_timeout": ("명령 제한 시간(초)", ""),
     "tools.sandbox": ("샌드박스", ""),
-    "tools.sandbox.kind": ("실행 위치", "none: 호스트 worktree, docker: 명령마다 새 컨테이너"),
+    "tools.sandbox.kind": ("실행 위치", "none: 이 사용자 권한으로 호스트에서 실행(파일 샌드박스 밖과 프로세스 환경에 접근 가능), docker: 명령마다 새 컨테이너"),
     "tools.sandbox.image": ("컨테이너 이미지", "allowed_commands와 checks.commands의 도구를 포함해야 한다"),
     "tools.sandbox.network": ("컨테이너 네트워크", "docker --network 값"),
     "tools.sandbox.memory": ("메모리 제한", ""),
@@ -210,7 +211,8 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     key could never be entered from the dashboard (the row would have to be hidden and the runtime would
     fail for a missing token). Reported per field so the form marks the right input."""
     errors = []
-    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
+    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env),
+              ("dashboard.token_env", cfg.dashboard.token_env)]
     fields += [(f"models.providers.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
                if p.api_key_env and p.kind != "claude_code"]
     for loc, name in fields:

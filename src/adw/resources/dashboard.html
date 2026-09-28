@@ -109,14 +109,26 @@
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
   const chip = (state) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}</span>`; };
 
-  async function api(path, body) {
+  // A dashboard bound to the network needs the operator's token (dashboard.token_env) for every action; the
+  // page asks for it once per tab when the server answers 403 token_required and keeps it in sessionStorage.
+  const token = { get: () => { try { return sessionStorage.getItem("adw-token") || ""; } catch (e) { return ""; } },
+                  set: (v) => { try { sessionStorage.setItem("adw-token", v); } catch (e) { /* private window */ } } };
+  async function api(path, body, retried) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    if (body && token.get()) opts.headers["X-ADW-Token"] = token.get();
     const res = await fetch(path, opts);
     let json = {};
     try { json = await res.json(); } catch (e) { json = { error: res.statusText }; }
-    if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
+    if (!res.ok) {
+      if (res.status === 403 && json.token_required && !retried) {
+        const t = prompt("이 대시보드는 네트워크에서 열려 있어 조치에 토큰이 필요합니다. 서버의 ADW_DASHBOARD_TOKEN 값을 입력하세요.");
+        if (t) { token.set(t.trim()); return api(path, body, true); }
+      }
+      const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err;
+    }
     return json;
   }
+  const safeUrl = (u) => /^https?:\/\//i.test(String(u || "")) ? esc(u) : "";  // href sinks take web URLs only
 
   // Unsent input survives re-renders. The answer form's drafts are kept per question (data-draft =
   // run|question id): an answer written for one question is never restored into another run's or a
@@ -201,7 +213,7 @@
         <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
         <td class="num">${r.work_items ? `${r.work_items.approved}/${r.work_items.total}` : ""}</td>
         <td class="num">${r.loaded ? usd(r.cost_usd) : ""}</td>
-        <td>${r.pr_url ? `<a href="${esc(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
+        <td>${safeUrl(r.pr_url) ? `<a href="${safeUrl(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
       "</tbody></table>";
   }
 
@@ -242,7 +254,7 @@
     const actions = `<div class="toolbar">
       <button data-action="resume" data-run="${esc(d.run)}">미처리 메시지 재전달</button>
       <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
-      ${d.pr_url ? `<a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
+      ${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
     const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
       <pre>${esc(q.summary)}</pre>
       <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>

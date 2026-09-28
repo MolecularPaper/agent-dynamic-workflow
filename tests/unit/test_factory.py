@@ -45,3 +45,19 @@ def test_the_claude_code_login_can_stand_in_for_the_anthropic_key(tmp_path):
     assert isinstance(providers["anthropic"], ClaudeCodeProvider)
     assert providers["anthropic"].cli_path == "/opt/claude/bin/claude"
     assert build_runtime(tmp_path, InMemoryMessenger(), cfg) is not None
+
+
+def test_running_commands_on_the_host_is_warned_about_at_start_up(tmp_path, caplog, monkeypatch):
+    """kind: none is the default; the log must say what it means (host execution as this user, environment
+    readable by the code that runs) so an operator of an untrusted repository switches to docker."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    cfg = _config(tmp_path)
+    with caplog.at_level("WARNING", logger="adw.agents.factory"):
+        build_runtime(tmp_path, InMemoryMessenger(), cfg)
+    assert "tools.sandbox.kind is none" in caplog.text and "docker" in caplog.text
+    caplog.clear()
+    cfg.tools.sandbox.kind = "docker"
+    monkeypatch.setattr("adw.agents.factory.shutil.which", lambda _p: "/usr/bin/docker")
+    with caplog.at_level("WARNING", logger="adw.agents.factory"):
+        build_runtime(tmp_path, InMemoryMessenger(), cfg)
+    assert "tools.sandbox.kind is none" not in caplog.text

@@ -133,9 +133,14 @@ class MessengerConfig(BaseModel):
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
 
 
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
 class DashboardConfig(BaseModel):
     """Local admin web page (``adw dashboard``, or inside ``adw serve`` when enabled). It has no
-    authentication: keep it on the loopback address unless the network is trusted."""
+    authentication on the loopback address. Bound to the network it is read-only: actions (start,
+    answer, cancel, resume) need the token named by ``token_env`` in the ``X-ADW-Token`` header, and the
+    settings and secrets pages cannot write at all."""
 
     enabled: bool = False  # also serve it from `adw serve`
     host: str = "127.0.0.1"
@@ -143,6 +148,12 @@ class DashboardConfig(BaseModel):
     # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
     # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Environment variable holding the token network clients must send in X-ADW-Token for actions. Unset
+    # variable = no actions from the network (the messenger remains the control plane).
+    token_env: str = "ADW_DASHBOARD_TOKEN"
+
+    def on_loopback(self) -> bool:
+        return self.host.strip().lower() in LOOPBACK_HOSTS
 
 
 class AdwConfig(BaseModel):

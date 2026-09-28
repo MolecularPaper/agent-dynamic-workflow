@@ -22,7 +22,13 @@ from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
-_SECRET_HINTS = SECRET_HINTS  # the same words the dashboard's secret store requires in a variable name
+# Variables removed from the environment of Worker commands, the final checks and the docker CLI. The first words
+# are the ones a dashboard-stored secret must contain (adw.secrets.SECRET_HINTS, so every stored value is removed);
+# the others catch credentials commonly found in a developer's shell (GOOGLE_APPLICATION_CREDENTIALS, *_PASSWD,
+# *_PRIVATE_*, SSH_AUTH_SOCK, *_AUTH*). With tools.sandbox.kind: none this is a courtesy filter only: a command
+# runs as the same user and can read this process's environment from /proc (docs/design/07-security-cost.md).
+SCRUB_WORDS = SECRET_HINTS + ("CREDENTIAL", "PASSWD", "PRIVATE", "AUTH")
+SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
 CONTAINER_WORKDIR = "/work"
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
@@ -36,8 +42,13 @@ def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
     return False
 
 
+def is_scrubbed(name: str) -> bool:
+    upper = name.upper()
+    return upper in SCRUB_NAMES or any(word in upper for word in SCRUB_WORDS)
+
+
 def scrubbed_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in _SECRET_HINTS)}
+    return {k: v for k, v in os.environ.items() if not is_scrubbed(k)}
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:

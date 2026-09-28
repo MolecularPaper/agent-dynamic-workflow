@@ -22,7 +22,9 @@ non-browser clients send no such header.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -34,7 +36,7 @@ from typing import Any
 from aiohttp import web
 from yarl import URL
 
-from adw.config import CONFIG_PATH, AdwConfig, SetupError
+from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, SetupError
 from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
@@ -43,7 +45,7 @@ from adw.gitops.service import GitError
 from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
-LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+LOOPBACK = LOOPBACK_HOSTS
 WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
 SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
@@ -74,13 +76,15 @@ NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
 class DashboardServer:
     def __init__(self, runtime=None, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
                  allowed_hosts: list[str] | None = None, project_root: Path | None = None,
-                 secrets: SecretStore | None = None, controller=None):
+                 secrets: SecretStore | None = None, controller=None, token_env: str = "ADW_DASHBOARD_TOKEN"):
         """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
         only observes the messenger and git, and ``resume`` is not available. ``runtime`` may be None
         (desktop app before start-up): settings, secrets and the app panel work, the rest answers 409.
-        ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop)."""
+        ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop). ``token_env``
+        names the variable whose value network clients must send in ``X-ADW-Token`` for actions."""
         self.rt: Any = runtime  # Runtime, or None until attach()
         self.controller = controller
+        self.token_env = token_env
         self.project_root: Path | None = project_root or (Path(runtime.git.repo) if runtime is not None else None)
         self.secrets = secrets or (controller.secrets if controller is not None else SecretStore())
         self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
@@ -174,6 +178,8 @@ class DashboardServer:
         if request.method == "POST" and request.content_type != "application/json":
             return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
                                      status=415)
+        if request.method == "POST" and (denied := self._network_action_denied(request)) is not None:
+            return denied
         if self.rt is None and request.path.startswith(NEEDS_RUNTIME):
             return web.json_response({"error": "the runtime is not running: choose a project and start it in the "
                                                "app panel", "runtime_stopped": True}, status=409)
@@ -188,6 +194,24 @@ class DashboardServer:
         except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
             log.exception("dashboard request %s failed", request.path)
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+    def _network_action_denied(self, request: web.Request) -> web.Response | None:
+        """On a dashboard bound to the network (no authentication otherwise) every action needs the token of
+        ``dashboard.token_env`` in ``X-ADW-Token``; without the variable the dashboard is read-only there. Runs
+        cost money (each may spend ``budget_usd``), ``answer`` can raise a budget and ``cancel`` stops work, so
+        an unauthenticated network client must not reach them. The loopback address and the desktop app are
+        the operator's own machine and need nothing."""
+        if self.host in LOOPBACK:
+            return None
+        expected = os.environ.get(self.token_env, "")
+        if not expected:
+            return web.json_response({"error": f"actions are read-only on a dashboard reachable from the network: set "
+                                               f"{self.token_env} on the host and send its value in X-ADW-Token, or "
+                                               "use the messenger", "token_required": True}, status=403)
+        given = request.headers.get("X-ADW-Token", "")
+        if not hmac.compare_digest(given.encode(), expected.encode()):
+            return web.json_response({"error": "X-ADW-Token is missing or wrong", "token_required": True}, status=403)
+        return None
 
     # ------------------------------------------------------------------ run list
     async def run_ids(self, force: bool = False) -> list[str]:
@@ -359,8 +383,9 @@ class DashboardServer:
         """Writing the configuration and the secrets is for the desktop application and a dashboard on the
         loopback address only. A dashboard exposed to the network (0.0.0.0 + allowed_hosts) has no
         authentication, and the configuration is what bounds Worker commands, the sandbox and the final
-        checks: rewriting it from the network would turn every run into command execution on the host."""
-        if self.controller is None and self.host not in LOOPBACK:
+        checks: rewriting it from the network would turn every run into command execution on the host, so not
+        even the action token (``_network_action_denied``) opens it."""
+        if self.host not in LOOPBACK:  # the desktop app always binds the loopback address
             raise web.HTTPForbidden(text='{"error": "settings and secrets are read-only on a dashboard that is '
                                          'reachable from the network: edit .adw/config.yaml and the environment on '
                                          'the host, or use the desktop application"}', content_type="application/json")
