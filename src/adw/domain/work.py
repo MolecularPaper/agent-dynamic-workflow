@@ -27,6 +27,12 @@ def scope_of(env: Envelope) -> str:
     return str(env.payload.get("scope", WORK_SCOPE))
 
 
+def proposal_subject(env: Envelope) -> str | None:
+    """The team or worker id a TEAM_PROPOSAL / WORKER_PROPOSAL is about."""
+    value = env.payload.get("worker") or env.payload.get("team")
+    return str(value) if value else None
+
+
 def is_state_event(env: Envelope) -> bool:
     return env.type in STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
 
@@ -110,18 +116,24 @@ class RunView:
         )
 
     def review_rounds(self, work_item: str | None, reviewer: str, scope: str = WORK_SCOPE,
-                      verdict: Verdict | None = None) -> int:
-        """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``."""
+                      verdict: Verdict | None = None, subject: str | None = None) -> int:
+        """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``.
+
+        Merge-conflict notices (``payload.conflict``) are synchronization requests, not review rounds. With
+        ``subject`` (a proposed team or worker id) only the reviews of that proposal count: a team proposes
+        several workers under one work item, and one worker's rounds must not exhaust another's."""
         wanted = (verdict,) if verdict else (Verdict.FEEDBACK, Verdict.REJECT)
-        return sum(
-            1
-            for e in self.envelopes
-            if e.work_item == work_item
-            and e.type == MsgType.REVIEW
-            and e.sender == reviewer
-            and scope_of(e) == scope
-            and e.verdict in wanted
-        )
+        rounds = 0
+        for e in self.envelopes:
+            if (e.work_item != work_item or e.type != MsgType.REVIEW or e.sender != reviewer
+                    or scope_of(e) != scope or e.verdict not in wanted or "conflict" in e.payload):
+                continue
+            if subject is not None:
+                proposal = self.get(e.reply_to) if e.reply_to else None
+                if proposal is None or proposal_subject(proposal) != subject:
+                    continue
+            rounds += 1
+        return rounds
 
     def approved_reply(self, env_id: str) -> Envelope | None:
         """The APPROVE review answering ``env_id`` (plan/proposal approvals)."""

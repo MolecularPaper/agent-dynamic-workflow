@@ -64,6 +64,8 @@ class ToolBox:
         tool = self._tools.get(name)
         if tool is None:
             raise ToolDenied(f"tool {name!r} is not available to {self.agent}")
+        if not isinstance(args, dict):  # a provider returned a JSON array or string as the arguments
+            raise ValueError(f"tool {name!r} arguments must be a JSON object, not {type(args).__name__}")
         if tool.writes and self.audit is not None:
             self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))))
         return truncate(await tool.func(**args))

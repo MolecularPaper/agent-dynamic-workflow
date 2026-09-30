@@ -6,6 +6,7 @@ messenger. The messenger history is the only ledger of the workflow.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -96,3 +97,12 @@ class StoredMessage(BaseModel):
     envelope: Envelope
     message_id: str
     acked: bool = False
+
+
+# Run ids: rYYYYMMDD-HHMMSS, since 2026-09-30 with a 4-hex suffix (runtime.new_run_id). Forum thread names,
+# git ref components and the dashboard all carry them; anything else in the runs forum is not a run.
+RUN_ID_PATTERN = re.compile(r"r\d{8}-\d{6}(-[0-9a-f]{4})?")
+
+
+def is_run_id(name: str) -> bool:
+    return RUN_ID_PATTERN.fullmatch(name) is not None

@@ -46,7 +46,8 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
                 from adw.llm.gemini_provider import GeminiProvider
 
                 providers[name] = GeminiProvider(pc.api_key())
-            except Exception:  # noqa: BLE001 - optional extra missing
+            except Exception as exc:  # noqa: BLE001 - optional extra missing
+                log.warning("provider %s is skipped: %s (install the 'gemini' extra)", name, exc)
                 continue
     return providers
 

@@ -8,6 +8,7 @@ Secrets are not configuration: the file only names the environment variables (``
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,8 @@ def json_safe(value: Any) -> Any:
         return {k: json_safe(v) for k, v in value.items()}
     if isinstance(value, list):
         return [json_safe(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # .inf/.nan in the file: JSON has no such numbers and the page must still open the form
     if value is None or isinstance(value, (str, int, float)):
         return value
     return str(value)  # e.g. a YAML date in a file that failed validation: shown as text, never a 500

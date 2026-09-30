@@ -103,10 +103,12 @@ class SecretStore:
                 continue
             try:
                 self.check_name(str(key))  # a hand-edited PATH or LD_PRELOAD entry must never reach os.environ
+                if not isinstance(value, str):  # YAML read 0123 as 83 and yes as True: the key would be wrong
+                    raise ValueError(f"the value must be quoted (YAML read it as {type(value).__name__})")
             except ValueError as exc:
                 log.warning("%s: ignoring %r (%s); the entry is dropped when the file is next written", self.path, key, exc)
                 continue
-            values[str(key)] = str(value)
+            values[str(key)] = value
         return values
 
     def _write(self, values: dict[str, str]) -> None:

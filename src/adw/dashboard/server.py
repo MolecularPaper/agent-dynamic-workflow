@@ -33,10 +33,11 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+import yaml
 from aiohttp import web
 from yarl import URL
 
-from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, SetupError
+from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, SetupError, unknown_keys
 from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
@@ -393,9 +394,13 @@ class DashboardServer:
     async def settings(self, request: web.Request) -> web.Response:
         """The configuration file as a typed form (values of the file, not of the running runtime)."""
         root = self._root()
+        warnings: list[str] = []
         try:
             cfg = AdwConfig.load(root)
             error, data = None, config_json(cfg)
+            raw = yaml.safe_load((root / CONFIG_PATH).read_text(encoding="utf-8")) if (root / CONFIG_PATH).exists() else {}
+            if isinstance(raw, dict):  # a typo in the file is not an error, but saving the form would drop it
+                warnings = [f"알 수 없는 항목 {k}: 파일에서 무시되며 저장하면 사라집니다" for k in unknown_keys(AdwConfig, raw)]
         except SetupError as exc:
             # The form carries the file's own values (over defaults) plus the error, so one bad item is
             # repaired in place; saving then needs the explicit overwrite below.
@@ -403,7 +408,7 @@ class DashboardServer:
             data = unvalidated_config(root, cfg)
         return web.json_response({
             "path": str(root / CONFIG_PATH), "exists": (root / CONFIG_PATH).exists(), "error": error,
-            "config": data, "form": form_sections(cfg, data),
+            "warnings": warnings, "config": data, "form": form_sections(cfg, data),
             "restart_required": self._restart_required(),
         })
 

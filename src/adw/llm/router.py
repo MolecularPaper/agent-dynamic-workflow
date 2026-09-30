@@ -42,6 +42,9 @@ class ModelRouter:
         if info.provider != "anthropic" and "fake" not in available_providers:
             raise SetupError(f"models.management_model: {management_model} is not a Claude (anthropic) model; "
                              "the Management agents run on Claude only")
+        if info.performance_score is None:
+            raise SetupError(f"models.management_model: {management_model} has no performance_score in the catalog "
+                             "(set it in .adw/models.yaml); the score bounds the models of the lower tiers")
 
     # ------------------------------------------------------------------ selection
     def eligible(self, req: ModelRequirement, ceiling: float) -> list[ModelInfo]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from adw.domain.envelope import Envelope, MsgType, Verdict
-from adw.domain.work import RunView
+from adw.domain.work import RunView, proposal_subject
 
 if TYPE_CHECKING:
     from adw.orchestration.runtime import RunContext, Runtime
@@ -32,8 +32,9 @@ class AgentHandler:
         wf = self.rt.cfg.workflow
         if verdict == Verdict.APPROVE:
             return verdict, comments
-        feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK)
-        rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT)
+        subject = proposal_subject(env) if scope == "proposal" else None
+        feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK, subject=subject)
+        rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT, subject=subject)
         exceeded = (verdict == Verdict.FEEDBACK and feedbacks >= wf.max_feedback_rounds) or (
             verdict == Verdict.REJECT and rejects >= wf.max_rejects
         )

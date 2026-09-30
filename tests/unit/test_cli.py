@@ -37,12 +37,22 @@ def test_status_and_cancel_do_not_need_llm_keys(tmp_path, monkeypatch):
     messenger = InMemoryMessenger()
     monkeypatch.setattr("adw.cli._messenger", lambda _root: messenger)
 
+    from adw.domain.envelope import Envelope
+
+    asyncio.run(messenger.post(Envelope(run="r1", type=MsgType.DIRECTIVE, sender="user", to="director", summary="d",
+                                        payload={"instruction": "x", "base_branch": "main", "requested_by": "u"})))
     result = runner.invoke(app, ["cancel", "r1", "--project", str(root)])
     assert result.exit_code == 0, result.output
-    assert [m.envelope.type for m in asyncio.run(messenger.history("r1"))] == [MsgType.CANCEL]
+    assert [m.envelope.type for m in asyncio.run(messenger.history("r1"))] == [MsgType.DIRECTIVE, MsgType.CANCEL]
 
     result = runner.invoke(app, ["status", "r1", "--project", str(root)])
     assert result.exit_code == 0, result.output
+
+    # a run the messenger does not know: exit 1, and no CANCEL posted into a new thread (it would look like a run)
+    for command in ("cancel", "status"):
+        result = runner.invoke(app, [command, "r2", "--project", str(root)])
+        assert result.exit_code == 1 and "run r2 not found" in result.output, result.output
+    assert asyncio.run(messenger.history("r2")) == []
 
 
 def test_models_sync_explains_a_provider_that_cannot_list_models(tmp_path, monkeypatch):

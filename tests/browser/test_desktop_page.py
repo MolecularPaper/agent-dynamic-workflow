@@ -113,3 +113,17 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     assert "bravo_llm" in bravo["models"]["providers"] and "alphallm" not in bravo["models"]["providers"]
     alpha = (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8")
     assert "alphallm" not in alpha and not re.search(r"max_rejects:\s*9\b", alpha)
+
+
+async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, desktop):
+    """`#/runs/100%` used to stop the first render with 'URI malformed'; a provider called `constructor`
+    used to be reported as existing (an inherited Object property)."""
+    await page.goto(desktop.url + "#/runs/100%")
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    await page.click("a[href='#/settings']")
+    await page.wait_for_selector("#settings-save")
+    await page.fill("#prov-new-name", "constructor")
+    await page.click("#prov-add")
+    await page.wait_for_selector("#prov-constructor-base_url")
+    assert "이미 있습니다" not in await page.inner_text("body")

@@ -221,6 +221,13 @@ class DirectorAgent(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         orders = await self.plan_orders(ctx)
+        # The verdict may already be on the ledger: the handler is re-run when a budget or usage-limit pause
+        # (or a crash) hit finalize below. The review turn is the most expensive one and a second decision could
+        # contradict the first, so only the scheduling is repeated.
+        done = [r for r in view.replies_to(env.id) if r.type == MsgType.REVIEW and r.sender == ME]
+        if done:
+            await self.schedule(ctx)
+            return
         wo = orders.get(env.work_item or "", {})
         prompt = render(f"Division result for work order {env.work_item}. Review it.", [
             ("Work order", wo),

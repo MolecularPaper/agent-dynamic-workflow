@@ -6,6 +6,7 @@ never written to config files or messenger posts.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
+
+log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 
@@ -61,11 +64,11 @@ class ModelsConfig(BaseModel):
 
 
 class WorkflowConfig(BaseModel):
-    max_feedback_rounds: int = 3
-    max_rejects: int = 2
-    max_agent_turns: int = 40
-    budget_usd: float = 20.0
-    max_parallel_llm: int = 8
+    max_feedback_rounds: int = Field(default=3, ge=0)
+    max_rejects: int = Field(default=2, ge=0)
+    max_agent_turns: int = Field(default=40, ge=1)
+    budget_usd: float = Field(default=20.0, gt=0, allow_inf_nan=False)
+    max_parallel_llm: int = Field(default=8, ge=1)  # 0 would block every LLM call for good (a semaphore of 0)
 
 
 class GitConfig(BaseModel):
@@ -93,8 +96,8 @@ class SandboxConfig(BaseModel):
     image: str = "python:3.12-slim"  # must contain the project's tools (pytest, ruff, ...)
     network: str = "none"  # docker --network; "bridge" when tests need to download packages
     memory: str | None = "4g"
-    cpus: float | None = 2.0
-    pids_limit: int | None = 512
+    cpus: float | None = Field(default=2.0, gt=0, allow_inf_nan=False)
+    pids_limit: int | None = Field(default=512, ge=1)
     docker_path: str = "docker"
     extra_args: list[str] = Field(default_factory=list)  # e.g. ["--tmpfs", "/tmp"]
 
@@ -103,7 +106,7 @@ class ToolsConfig(BaseModel):
     allowed_commands: list[str] = Field(
         default_factory=lambda: ["pytest", "python -m pytest", "ruff", "npm test", "npm run lint", "go test"]
     )
-    command_timeout: int = 600
+    command_timeout: int = Field(default=600, ge=1)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
 
 
@@ -144,7 +147,7 @@ class DashboardConfig(BaseModel):
 
     enabled: bool = False  # also serve it from `adw serve`
     host: str = "127.0.0.1"
-    port: int = 8765
+    port: int = Field(default=8765, ge=0, le=65535)  # 0 = any free port
     # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
     # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
     allowed_hosts: list[str] = Field(default_factory=list)
@@ -154,6 +157,23 @@ class DashboardConfig(BaseModel):
 
     def on_loopback(self) -> bool:
         return self.host.strip().lower() in LOOPBACK_HOSTS
+
+
+def unknown_keys(model: type[BaseModel], data: dict, prefix: str = "") -> list[str]:
+    """Dotted paths in ``data`` that no field of ``model`` (recursively) accepts. Typos are not refused (the
+    dashboard's repair flow and older files keep working), they are reported."""
+    found: list[str] = []
+    for key, value in data.items():
+        field = model.model_fields.get(str(key))
+        if field is None:
+            found.append(f"{prefix}{key}")
+            continue
+        sub = field.annotation
+        if isinstance(sub, type) and issubclass(sub, BaseModel) and isinstance(value, dict):
+            if sub is ProviderConfig:
+                continue
+            found += unknown_keys(sub, value, f"{prefix}{key}.")
+    return found
 
 
 class AdwConfig(BaseModel):
@@ -182,6 +202,8 @@ class AdwConfig(BaseModel):
             for name, cfg in ((data.get("models") or {}).get("providers") or {}).items():
                 providers[name] = ProviderConfig.model_validate(cfg)
             cfg = cls.model_validate(data)
+            for key in unknown_keys(cls, data):
+                log.warning("%s: unknown setting %s is ignored (a typo? the dashboard drops it on save)", CONFIG_PATH, key)
         except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError, AttributeError) as exc:
             # unreadable, not UTF-8 (a hand-edited file saved as cp949), malformed or invalid: one SetupError
             raise SetupError(f"{CONFIG_PATH}: {exc}") from exc
@@ -189,6 +211,14 @@ class AdwConfig(BaseModel):
         return cfg
 
     def worktree_root(self, project_root: Path) -> Path:
+        """Where Worker worktrees are created. A relative ``git.worktree_root`` is relative to the project (git
+        resolved it against the repository while Python used the process's working directory: the worktree
+        landed in one place and the runtime looked in another)."""
         if self.git.worktree_root:
-            return Path(self.git.worktree_root).expanduser()
+            root = Path(self.git.worktree_root).expanduser()
+            root = root.resolve() if root.is_absolute() else (project_root / root).resolve()
+            if root.is_relative_to(project_root.resolve()):
+                log.warning("git.worktree_root %s is inside the repository: worktrees become untracked files there",
+                            root)
+            return root
         return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser() / "worktrees" / project_root.name

@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
+import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -31,6 +33,7 @@ from adw.domain.work import RunView
 from adw.gitops import naming
 from adw.gitops.pr import PullRequestCreator
 from adw.gitops.service import GitError, GitService
+from adw.llm.base import TransientLLMError
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
 from adw.tools.base import ToolAudit, ToolBox
@@ -78,7 +81,9 @@ def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
 
 
 def new_run_id(now: datetime | None = None) -> str:
-    return "r" + (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S")
+    """rYYYYMMDD-HHMMSS-xxxx: the timestamp keeps runs sortable and readable, the random hex suffix keeps two
+    runs started in the same second (two users, a double click, another process) apart."""
+    return "r" + (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
 
 
 def prompt_text(name: str) -> str:
@@ -243,12 +248,25 @@ class Runtime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the user through the messenger
+            if env.type != MsgType.CANCEL and (await self.view(env.run)).cancelled:
+                # The run was cancelled while this handler ran (its worktree is already gone): the failure is a
+                # consequence of the cancellation, not an error the user has to look at.
+                log.info("handler %s failed on %s after the run was cancelled: %s", env.to, env.type, exc)
+                await self._release_cancelled(env.run)
+                await self.messenger.ack(env.run, env.id)
+                return
             log.exception("handler %s failed on %s", env.to, env.type)
             self.errors.append(f"{env.to} {env.type}: {exc}")
+            transient = isinstance(exc, AgentError) and isinstance(exc.__cause__, TransientLLMError)
             await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
-                            summary=f"{env.to} failed while handling {env.type}: {exc}",
-                            payload={"error": str(exc)},
+                            summary=f"{env.to} failed while handling {env.type}: {exc}"
+                                    + (" (the message stays pending: /adw resume retries it)" if transient else ""),
+                            payload={"error": str(exc), "retryable": transient},
                             usage=exc.usage if isinstance(exc, AgentError) else None)
+            if transient:
+                # The provider kept failing (429/5xx): the message is left unacked so that `resume` retries the
+                # turn once the provider recovers, instead of the run stopping for good with nothing to retry.
+                return
         if env.type != MsgType.CANCEL and (await self.view(env.run)).cancelled:
             await self._release_cancelled(env.run)  # the run was cancelled while this handler ran
         await self.messenger.ack(env.run, env.id)
@@ -509,6 +527,7 @@ class Runtime:
     async def start_run(self, base_branch: str, instruction: str, requested_by: str = "user") -> str:
         run = new_run_id()
         await self.git.rev(base_branch)  # fail fast on unknown branches
+        base_branch = await self._pr_base(base_branch)
         # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
         # final push (with the host's git credentials) must not follow it to another server (deliver).
         remote_url = await self.git.remote_url(self.cfg.git.remote)
@@ -516,6 +535,21 @@ class Runtime:
                         payload={"instruction": instruction, "base_branch": base_branch, "requested_by": requested_by,
                                  "remote_url": remote_url})
         return run
+
+    async def _pr_base(self, base: str) -> str:
+        """The branch name the run's PR targets. A local branch is used as given; a remote-tracking branch
+        (``origin/feature``, no local branch) is recorded by its branch name, which is what the PR API wants;
+        any other revision (HEAD, a SHA, a tag) is fine for a local run but cannot be a PR base."""
+        full = await self.git.out("rev-parse", "--symbolic-full-name", base)
+        if full.startswith("refs/heads/"):
+            return full[len("refs/heads/"):]  # `HEAD` on a checked-out branch means that branch
+        prefix = f"refs/remotes/{self.cfg.git.remote}/"
+        if full.startswith(prefix):
+            return full[len(prefix):]
+        if self.cfg.git.push and self.cfg.git.create_pr:
+            raise GitError(f"base {base!r} is not a branch: the PR base must be a branch (set git.create_pr to "
+                           "false to run on a commit or tag without a PR)")
+        return base
 
     async def _ensure_loaded(self, run: str) -> None:
         """Fetch a run's history from the messenger once per process when this process does not hold
@@ -537,7 +571,9 @@ class Runtime:
         return await self.view(run)
 
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
-        runs = [run] if run else await self.messenger.list_runs()
+        if budget_usd is not None and not (math.isfinite(budget_usd) and budget_usd > 0):
+            raise ValueError(f"budget_usd must be a positive amount, not {budget_usd!r}")
+        runs = [run] if run else await self.messenger.list_runs()  # the Discord messenger lists run threads only
         for i, candidate in enumerate(reversed(runs)):
             # Only the named or newest run is fetched from the server; older runs are checked in the
             # cache, since loading a run's history scans the whole guild.
@@ -551,7 +587,8 @@ class Runtime:
                 await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=q.id,
                                 summary=text[:1500], payload=payload)
                 return f"answer recorded for run `{candidate}`"
-        return "no open question" if run else "no open question in the latest run (pass run:<id> for an older run)"
+        return "no open question" if run else ("no open question in the latest run "
+                                              f"({runs[-1] if runs else 'none'}); pass run:<id> for another run")
 
     async def cancel(self, run: str) -> str:
         await self.loaded_view(run)

@@ -86,6 +86,16 @@ async def _start_dashboard(runtime, host: str | None, port: int | None, live: bo
     return server
 
 
+async def _known_run(messenger, run_id: str) -> None:
+    """Load a run's history and fail with exit 1 when it has no DIRECTIVE: `status` would print "no directive",
+    `cancel` would post into a new thread (a fake run) and `resume` would advise cancelling it."""
+    from adw.domain.work import RunView
+
+    await messenger.load_run(run_id)
+    if RunView(await messenger.history(run_id)).directive is None:
+        raise SetupError(f"run {run_id} not found in the messenger")
+
+
 def _run(coro) -> None:
     """Run a command's coroutine; configuration and startup problems end it with one line and exit 1."""
     try:
@@ -222,6 +232,11 @@ def resume(run_id: str,
     async def go() -> None:
         runtime, _ = _discord(root)
         await runtime.start()
+        try:
+            await _known_run(runtime.messenger, run_id)
+        except SetupError:
+            await runtime.messenger.close()
+            raise
         count = await runtime.resume(run_id)
         typer.echo(f"re-dispatched {count} pending messages")
         reason = resume_wait_reason(await runtime.view(run_id), count)
@@ -250,7 +265,11 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
 
         messenger = _messenger(root)
         await messenger.start(lambda _m: asyncio.sleep(0))
-        await messenger.load_run(run_id)
+        try:
+            await _known_run(messenger, run_id)
+        except SetupError:
+            await messenger.close()
+            raise
         text = render_status(RunView(await messenger.history(run_id)))
         if export:
             export.write_text(text, encoding="utf-8")
@@ -272,7 +291,11 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
 
         messenger = _messenger(root)
         await messenger.start(lambda _m: asyncio.sleep(0))
-        await messenger.load_run(run_id)  # post into the run's existing thread
+        try:
+            await _known_run(messenger, run_id)  # post into the run's existing thread, never into a new one
+        except SetupError:
+            await messenger.close()
+            raise
         await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
                                       summary="cancelled by user"))
         typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
@@ -353,13 +376,13 @@ def models_sync(project: Path = ProjectOpt) -> None:
 @_reports_setup_errors
 def models_check(project: Path = ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
-    from adw.agents.factory import load_catalog
+    from adw.agents.factory import build_providers, load_catalog
     from adw.llm.router import ModelRouter, NoEligibleModel
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
-    available = {n for n, p in cfg.models.providers.items() if p.available()}
+    available = set(build_providers(cfg, catalog))  # what the runtime gets: a provider whose extra is missing is out
     router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()

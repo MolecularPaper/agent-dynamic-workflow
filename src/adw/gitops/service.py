@@ -211,7 +211,10 @@ class GitService:
         """``git merge ref`` inside a worker worktree. Returns conflicted paths (empty → merged & committed)."""
         async with self.lock:
             code, stdout, stderr = await self.run(
-                "merge", "--no-ff", "--no-edit", ref, cwd=worktree, env=self.author_env(author), check=False
+                # --no-verify: like commit_all, the runtime's own commits do not run the project's hooks
+                # (a husky pre-merge-commit hook needs node_modules the worktree does not have)
+                "merge", "--no-ff", "--no-edit", "--no-verify", ref, cwd=worktree, env=self.author_env(author),
+                check=False
             )
             if code == 0:
                 return []
