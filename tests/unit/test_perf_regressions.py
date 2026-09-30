@@ -68,7 +68,7 @@ async def test_rule_files_are_read_once_per_change_and_quoted_before_the_header(
         return [("submit", {"title": "t", "summary": "s", "details": "d", "risks": []})]
 
     rt, messenger, _, _ = build_runtime(repo, responder)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "x")
     ctx = await rt.context(run)
     shows = {"n": 0}

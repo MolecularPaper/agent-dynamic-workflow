@@ -8,7 +8,7 @@ from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import slugify
 from adw.domain.work import depth
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, routing_check
 from adw.orchestration.context import RunContext
 from adw.orchestration.division import DivisionLogic
 
@@ -223,8 +223,7 @@ class ManagerAgent(AgentHandler):
         if not probe.merged:
             await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id,
                                summary=f"Merge conflict with the department branch in {probe.conflicts}",
-                               payload={"verdict": Verdict.FEEDBACK.value, "comments": "merge conflict",
-                                        "conflict": {"sync_ref": dept_branch, "files": probe.conflicts}})
+                               payload=conflict_review_payload(dept_branch, probe.conflicts))
             return
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         prompt = render(f"Team result for {twi}. Review it before it is merged into the department branch.", [
@@ -237,16 +236,14 @@ class ManagerAgent(AgentHandler):
                                             work_item=twi)
         verdict, comments = await self.enforce_limits(env, view, twi, env.to, decision.verdict, decision.comments)
         merge_commit = None
-        conflict = None
+        payload = {"verdict": verdict.value, "comments": comments, "required_changes": decision.required_changes}
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(dept_branch, team_branch, f"Merge {twi} into department")
             if not result.merged:  # raced with another team's merge: send the leader down the sync path
                 verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
-                conflict = {"sync_ref": dept_branch, "files": result.conflicts}
+                payload = {**conflict_review_payload(dept_branch, result.conflicts, comments),
+                           "required_changes": decision.required_changes}
             merge_commit = result.commit
-        payload = {"verdict": verdict.value, "comments": comments, "required_changes": decision.required_changes}
-        if conflict:
-            payload["conflict"] = conflict
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id, usage=usage,
                            summary=comments[:1500], payload=payload)
         if verdict == Verdict.APPROVE:
@@ -295,15 +292,11 @@ class ManagerAgent(AgentHandler):
             targets = [{"child": teams[0], "instructions": env.payload.get("comments", "")}]
             usage = None
         else:
-            async def check(r: FeedbackRouting) -> str | None:
-                bad = [t.child for t in r.targets if t.child not in teams]
-                return f"unknown teams {bad}; valid: {teams}" if bad or not r.targets else None
-
             prompt = render(f"Your superior gave feedback on {wi}. Route it to the teams that must act.", [
                 ("Feedback", env.payload), ("Teams", {t: dept.team(t).specialty for t in teams}),
             ])
             routing, usage = await self.rt.llm(ctx, env.to, "manager_route_feedback", prompt, FeedbackRouting,
-                                               work_item=wi, check=check)
+                                               work_item=wi, check=routing_check(teams, "teams"))
             targets = [t.model_dump() for t in routing.targets]
         for t in targets:
             payload = {"verdict": Verdict.FEEDBACK.value, "comments": t["instructions"]}

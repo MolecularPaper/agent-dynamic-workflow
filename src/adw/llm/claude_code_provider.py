@@ -117,21 +117,16 @@ class ClaudeCodeProvider(AgentLoopProvider):
                 # just went over its limit), so it only means a pause when the turn itself failed; a
                 # submission accepted before the limit hit is kept, the next turn meets the limit instead.
                 if failed and not done() and (limited or (result is not None and result.api_error_status == 429)):
-                    raise self._with_spend(UsageLimitError("Claude usage limit reached", limit_reset), usage, usd)
+                    raise UsageLimitError("Claude usage limit reached", limit_reset, usage=usage, usd=usd)
                 if result is not None and result.stop_reason == "refusal":
-                    raise self._with_spend(RefusalError("request declined"), usage, usd)
+                    raise RefusalError("request declined", usage=usage, usd=usd)
                 if result is not None and result.is_error and not done():
                     status = result.api_error_status or 0
                     error = f"claude code {result.subtype}: {result.errors or result.result}"
                     exc_type = TransientLLMError if status in (408, 409, 529) or status >= 500 else LLMError
-                    raise self._with_spend(exc_type(error), usage, usd)
+                    raise exc_type(error, usage=usage, usd=usd)
                 if done():
                     break
                 message = NUDGE
         return AgentLoopOutcome(usage=usage, usd=usd)
 
-    @staticmethod
-    def _with_spend(exc: LLMError, usage: TokenUsage, usd: float | None) -> LLMError:
-        exc.usage = usage  # type: ignore[attr-defined]
-        exc.usd = usd  # type: ignore[attr-defined]
-        return exc

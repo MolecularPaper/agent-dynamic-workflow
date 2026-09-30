@@ -157,7 +157,7 @@ class AppController:
                 messenger.commands = runtime
                 await runtime.start()
             else:
-                await messenger.start(lambda _m: asyncio.sleep(0))
+                await messenger.observe()
         except asyncio.CancelledError:  # stop_runtime() during a slow Discord login: no client task left behind
             await self._close_quietly(messenger)
             raise
@@ -184,11 +184,10 @@ class AppController:
     async def stop_runtime(self) -> dict[str, Any]:
         async with self._lock:
             if self._task is not None and not self._task.done():
+                # wait() neither re-raises the start task's own failure (already recorded in self.error by
+                # _start) nor swallows a cancellation of *this* task, unlike `await self._task`.
                 self._task.cancel()
-                try:
-                    await self._task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+                await asyncio.wait([self._task])
             self._task = None
             if self.runtime is not None:
                 self.state = "stopping"

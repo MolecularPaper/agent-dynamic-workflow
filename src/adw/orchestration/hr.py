@@ -5,7 +5,6 @@ from __future__ import annotations
 from adw.agents.prompting import render
 from adw.agents.schemas import NewTeamSpec, NewWorkerSpec, OrgAssessment, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
-from adw.domain.org import HR_DIVISION
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.division import DivisionLogic
 
@@ -127,5 +126,3 @@ class HRAgent(AgentHandler):
                            payload={"verdict": verdict.value, "comments": comments, "scope": "proposal",
                                     "worker": worker_id, "origin": env.payload.get("origin")})
 
-
-__all__ = ["HRAgent", "HR_DIVISION"]

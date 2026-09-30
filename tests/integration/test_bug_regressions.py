@@ -21,7 +21,7 @@ from tests.integration.scenario import Scenario
 
 async def test_runs_started_in_the_same_second_get_distinct_ids(repo):
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     ids = [await rt.start_run("main", "x") for _ in range(3)]
     assert len(set(ids)) == 3 and all(is_run_id(i) for i in ids)
     for run in ids:
@@ -40,7 +40,7 @@ async def test_a_submission_already_reviewed_is_not_decided_again(repo):
         return [("submit", {"title": "t", "summary": "s", "details": "d", "risks": []})]
 
     rt, messenger, provider, _ = build_runtime(repo, responder)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "x")
     ctx = await rt.context(run)
     submission = Envelope(run=run, type=MsgType.SUBMISSION, sender="div:engineering", to="director", work_item="W1",
@@ -182,7 +182,7 @@ async def test_the_discord_run_list_contains_run_threads_only():
 
 async def test_budget_answers_must_be_positive_finite_amounts(repo):
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "x")
     await messenger.post(Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="?",
                                   payload={"kind": "budget"}))
@@ -195,7 +195,7 @@ async def test_budget_answers_must_be_positive_finite_amounts(repo):
 
 async def test_the_pr_base_must_be_a_branch_when_a_pr_is_opened(repo):
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     sh("git", "branch", "feature", cwd=repo)
     sh("git", "push", "-q", "origin", "feature", cwd=repo)
     sh("git", "branch", "-D", "feature", cwd=repo)  # remote-tracking only

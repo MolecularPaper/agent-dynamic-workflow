@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -398,5 +397,3 @@ async def find_thread(channel: Any, name: str, archived: dict[int, ArchiveSnapsh
         await found.edit(archived=False)
     return found
 
-
-AsyncFactory = Callable[[], Awaitable[Messenger]]

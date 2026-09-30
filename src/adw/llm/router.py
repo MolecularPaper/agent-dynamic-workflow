@@ -128,21 +128,36 @@ class ModelRouter:
         return info.provider in self.available and (info.performance_score or 0) < ceiling
 
     def validate_hierarchy(self, org: OrgRegistry) -> list[str]:
-        """Human readable violations (empty list == valid)."""
+        """Human readable violations (empty list == valid). An agent without a model, or with a model no longer
+        in the catalog (an edited ``.adw/models.yaml``), is a violation too, never an exception."""
         problems: list[str] = []
         mgmt = self.catalog.score(self.management_model)
+
+        def score(addr: str, model: str | None) -> float | None:
+            """The agent's score, or None (no "below" check possible) after recording why."""
+            if not model:
+                problems.append(f"{addr} has no model assigned")
+            elif not self.catalog.has(model):
+                problems.append(f"{addr} model {model} is not in the catalog")
+            else:
+                return self.catalog.score(model)
+            return None
+
+        def not_below(value: float | None, ceiling: float | None) -> bool:
+            return value is not None and ceiling is not None and value >= ceiling
+
         for dept in org.departments:
             acting = org.is_single_department_division(dept.division)
-            mgr_score = self.catalog.score(dept.manager.model or "")
+            mgr_score = score(f"{dept.id} manager", dept.manager.model)
             if acting and dept.manager.model != self.management_model:
                 problems.append(f"{dept.id} manager acts as division but is not the management model")
-            if not acting and mgr_score >= mgmt:
+            if not acting and not_below(mgr_score, mgmt):
                 problems.append(f"{dept.id} manager {dept.manager.model} is not below management")
-            if self.catalog.score(dept.planner.model or "") >= mgmt:
+            if not_below(score(f"{dept.id} planner", dept.planner.model), mgmt):
                 problems.append(f"{dept.id} planner is not below management")
             ceiling = mgmt if acting else mgr_score
             for team in dept.teams:
                 for spec in [team.leader, *team.workers]:
-                    if self.catalog.score(spec.model or "") >= ceiling:
+                    if not_below(score(f"{dept.id}/{team.id}/{spec.id}", spec.model), ceiling):
                         problems.append(f"{dept.id}/{team.id}/{spec.id} {spec.model} is not below its department")
         return problems

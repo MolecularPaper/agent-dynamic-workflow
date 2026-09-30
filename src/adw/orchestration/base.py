@@ -2,14 +2,31 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from adw.agents.executor import Check
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.work import RunView, proposal_subject
 
 if TYPE_CHECKING:
     from adw.orchestration.context import RunContext
     from adw.orchestration.runtime import Runtime
+
+
+def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "merge conflict") -> dict[str, Any]:
+    """The FEEDBACK review that sends a submitter down the conflict-resolution path. The ``conflict`` key is a
+    contract: ``RunView.review_rounds`` does not count such reviews as feedback rounds, and the Leader turns
+    it into a ConflictResolution task with ``sync_ref`` merged into the worker's tree."""
+    return {"verdict": Verdict.FEEDBACK.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
+
+
+def routing_check(children: list[str], label: str) -> Check:
+    """Validate a ``FeedbackRouting`` decision: every target must be one of ``children`` and there must be at
+    least one. ``label`` names the child kind in the error the model gets back ("teams", "departments")."""
+    async def check(r: Any) -> str | None:
+        bad = [t.child for t in r.targets if t.child not in children]
+        return f"unknown {label} {bad}; valid: {children}" if bad or not r.targets else None
+    return check
 
 
 class AgentHandler:

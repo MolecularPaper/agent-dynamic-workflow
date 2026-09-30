@@ -14,15 +14,18 @@ import asyncio
 import copy
 import logging
 import math
+import shlex
+import shutil
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypedDict, TypeVar
 
 from pydantic import BaseModel
 
 from adw.agents.executor import AgentError, AgentExecutor, Check, UsageLimitReached
-from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text, render
+from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
 from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
@@ -52,17 +55,22 @@ from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
+CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
+
+
+class CheckResult(TypedDict):
+    """One final-check command as reported in the FINAL_REPORT payload."""
+
+    command: str
+    exit_code: int
+    output: str
+
+
 # Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
 HANDLERS = {
     "director": DirectorAgent, "hr": HRAgent, "div": DivisionAgent,
     "mgr": ManagerAgent, "pln": PlannerAgent, "ldr": LeaderAgent, "wkr": WorkerAgent,
 }
-# Re-exported for callers that historically imported these from the runtime module.
-__all__ = [
-    "REQUIRED_DEPARTMENTS", "ROLE_PROMPT", "RULES_FILE_CHARS", "RULES_TOTAL_CHARS", "BudgetPaused", "RunContext",
-    "Runtime", "new_run_id", "prompt_text", "render", "resume_wait_reason",
-]
-
 
 class Runtime:
     def __init__(self, *, config: AdwConfig, messenger: Messenger, git: GitService, executor: AgentExecutor,
@@ -106,7 +114,9 @@ class Runtime:
             self._limit_task.cancel()
         for task in self._tasks.values():
             task.cancel()
-        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        pending = [*self._tasks.values()] + ([self._limit_task] if self._limit_task is not None else [])
+        await asyncio.gather(*pending, return_exceptions=True)
+        self._limit_task = None
         self._tasks.clear()
         self._queues.clear()
 
@@ -147,9 +157,10 @@ class Runtime:
     # ------------------------------------------------------------------ routing
     async def on_message(self, stored: StoredMessage) -> None:
         env = stored.envelope
-        if env.type in (MsgType.FINAL_REPORT, MsgType.ERROR) and env.to == "user":
-            if env.type == MsgType.FINAL_REPORT:
-                self.finished_event(env.run).set()
+        # Only a FINAL_REPORT completes a run for wait_finished: an ERROR leaves it resumable (/adw resume
+        # re-dispatches the failed message), so a waiting CLI must not return on it.
+        if env.type == MsgType.FINAL_REPORT and env.to == "user":
+            self.finished_event(env.run).set()
         if stored.acked or env.is_passive or self._stopped:
             return
         self._enqueue(stored)
@@ -249,7 +260,17 @@ class Runtime:
         self._limit_until, self._limit_timer = None, None
         runs, self._limit_runs = self._limit_runs, set()
         for run in sorted(runs):
-            count = await self.resume_pending(run)
+            try:
+                count = await self.resume_pending(run)
+            except asyncio.CancelledError:
+                self._limit_runs |= {r for r in runs if r >= run}  # stop(): keep what was not re-dispatched
+                raise
+            except Exception as exc:  # noqa: BLE001 - one run's failure must not lose the others' resume
+                # The run stays listed as paused (health()) and its messages unacked: /adw resume finishes it.
+                self._limit_runs.add(run)
+                self.errors.append(f"{run}: usage limit reset re-dispatch failed: {exc}")
+                log.exception("usage limit reset: re-dispatch of run %s failed", run)
+                continue
             log.info("usage limit reset: re-dispatched %d messages of run %s", count, run)
 
     async def _release_cancelled(self, run: str) -> None:
@@ -437,23 +458,23 @@ class Runtime:
         raise BudgetPaused()
 
     # ------------------------------------------------------------------ checks / delivery
-    async def run_checks(self, ref: str) -> list[dict[str, Any]]:
+    async def run_checks(self, ref: str) -> list[CheckResult]:
         commands = self.cfg.checks.commands
         if not commands:
             return []
-        import shlex
-        import tempfile
-
         path = Path(tempfile.mkdtemp(prefix="adw-checks-"))
-        await self.git.run("worktree", "add", "--detach", str(path), ref)
-        results = []
+        results: list[CheckResult] = []
         runner = command_runner(self.cfg.tools.sandbox)  # the checks run where the Workers' commands run
         try:
+            await self.git.run("worktree", "add", "--detach", str(path), ref)
             for cmd in commands:
                 code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
-                results.append({"command": cmd, "exit_code": code, "output": output[-4000:]})
+                results.append({"command": cmd, "exit_code": code, "output": output[-CHECK_OUTPUT_CHARS:]})
         finally:
+            # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the
+            # empty mkdtemp directory behind, a failed `remove` the checkout).
             await self.git.run("worktree", "remove", "--force", str(path), check=False)
+            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
         return results
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:

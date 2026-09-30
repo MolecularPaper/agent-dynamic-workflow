@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from adw import secrets
-from adw.config import AdwConfig, ProviderConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, ProviderConfig, SetupError
 from adw.secrets import SecretStore, secret_names
 
 
@@ -95,7 +95,7 @@ def test_store_rejects_bad_names_and_values(tmp_path):
 def test_every_storable_secret_name_is_scrubbed_from_child_processes(monkeypatch):
     from adw.tools import shell
 
-    assert set(secrets.SECRET_HINTS) <= set(shell.SCRUB_WORDS)  # the store's words are a subset of the scrub list
+    assert set(SECRET_HINTS) <= set(shell.SCRUB_WORDS)  # the store's words are a subset of the scrub list
     for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN", "ADW_DASHBOARD_TOKEN", "DB_PASSWORD", "MY_SECRET"):
         assert SecretStore.check_name(name) == name and shell.is_scrubbed(name)
     # other credentials commonly found in a shell go too; the variables tools need stay

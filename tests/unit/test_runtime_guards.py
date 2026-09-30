@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-
 from adw.gitops.service import GitError
 from tests.conftest import build_runtime, sh
 
@@ -12,7 +10,7 @@ async def test_deliver_refuses_a_remote_rewritten_during_the_run(repo):
     """A command run in a worktree can edit the shared .git/config; the final push (with the host's git
     credentials) must go to the remote the run started with, never to the rewritten one."""
     rt, messenger, _, pr = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "do it")
     directive = (await rt.view(run)).directive
     assert directive is not None and directive.payload["remote_url"] == sh("git", "remote", "get-url", "origin", cwd=repo)
@@ -29,7 +27,7 @@ async def test_deliver_refuses_a_remote_rewritten_during_the_run(repo):
 
 async def test_deliver_pushes_to_the_unchanged_remote(repo):
     rt, messenger, _, pr = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "do it")
     ctx = await rt.context(run)
     assert await rt.deliver(ctx, "t", "b") == "https://github.com/example/demo/pull/1"
@@ -51,7 +49,7 @@ async def test_project_rules_are_quoted_in_the_prompt_as_data_not_in_the_system_
         return [("submit", {"title": "t", "summary": "s", "details": "d", "risks": []})]
 
     rt, messenger, provider, _ = build_runtime(repo, responder)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "do it")
     ctx = await rt.context(run)
     await rt.llm(ctx, "director", "test", "write the report", FinalReport)

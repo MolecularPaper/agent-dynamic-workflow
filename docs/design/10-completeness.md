@@ -72,5 +72,22 @@
 | P3 | Discord 전송률 버킷과 ack | 웹훅 버킷 키가 채널 단위이고 ack(리액션)도 메일박스 안에서 0.5건/초를 기다린다. 최악 경우(연속 게시 52건) 94초 지연이나 실제 run에서는 게시가 LLM 턴 간격으로 분산된다. | 스레드별 버킷과 ack 배치(별도 태스크)로 바꾼다. |
 | P3 | run 상세 폴링 전송량 | `/api/runs/<run>`이 5초마다 전체 응답(5,000건 run에서 약 392 KB)을 보낸다. git 호출은 3회로 사소하다. | `since=<message_id>` 증분 응답 또는 ETag를 둔다. |
 
+### 4.1 5단계(코드 품질) 검증에서 미룬 항목
+감사자 I(가독성·유지보수성)와 J(견고성·일관성)의 교차 검토 결과 중 이번 커밋에 넣지 않은 항목이다. 수정한 항목은 커밋 메시지와 `tests/integration/test_quality_regressions.py`에 근거를 두었다.
+
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 도구 오류 표현의 이원화 | `tools/fs.py`·`tools/gitread.py`는 일부 실패를 `"error: ..."` 문자열(모델에는 `is_error=False`)로, 나머지는 `ToolDenied` 예외(`is_error=True`)로 돌려준다. | `ToolError` 예외로 통일한다. `tests/unit/test_tools_and_git.py`의 문자열 단언 2곳과 모델이 보는 `is_error` 값이 바뀌므로 별도 커밋에서 테스트와 함께 바꾼다. |
+| P3 | 원장 payload의 dict 직접 색인 | `director.py`·`division.py`·`team.py`가 REVIEW·PLAN payload를 `dict`로 직접 읽고, 다른 경로는 pydantic으로 재검증한다. 같은 코드가 쓰고 읽으므로 현재 결함은 없다. | payload 스키마(`agents/schemas.py`)의 `model_validate`를 읽기 경로에도 적용한다(5개 모듈 변경). |
+| P3 | 동기 파일 입출력 | `tools/fs.py`의 read/write/edit와 `GitService.files_with_markers`가 이벤트 루프를 막는다. 측정값은 50 MB 파일 기준 0.1초로 3단계에서 고친 `list_files`보다 훨씬 작다. | `asyncio.to_thread`로 감싼다. |
+| P3 | 프로바이더별 일시 오류 판정 불일치 | 4개 프로바이더가 재시도 대상 상태 코드를 각각 정한다(OpenAI 어댑터는 408/409/529 `APIStatusError`를 재시도하지 않음). | `llm/base.py`에 `is_transient_status(code)` 하나를 두고 공유한다. |
+| P3 | 대시보드 페이지의 전체 재렌더 | 5초마다 `innerHTML` 전체 교체와 리스너 재바인딩. 이번에 `load()` 중복 실행 방지와 `S.refresh` 선언만 반영했다. | 4절 "대시보드 단일 페이지 구조" 항목과 함께 처리한다. verdict 칩·option 목록·dirty 표시 템플릿 헬퍼 추출 포함. |
+| P3 | 잘림 길이 리터럴 | `[:1500]`이 30곳, 그 외 4000·800·2000 등 잘림 상수가 모듈별로 흩어져 있다. `Runtime.send`에서 일괄 잘라내면 ESCALATION·ERROR·STATUS 요약(현재 첨부로 전송)의 동작이 바뀐다. | `domain/envelope.py`에 `SUMMARY_CHARS` 상수를 두고 호출부가 그것을 쓴다(동작 불변). |
+| P3 | 내부 API의 타입 주석 | pyright strict 기준 매개변수 타입 누락 21건, 제네릭 인자 누락 16건(핸들러 `__init__(rt)`, `apply_org(mutate)`, `server.py`의 `runtime`/`controller`, `asyncio.Task` 등). | 경계 시그니처부터 주석을 채우고 `pyproject.toml`의 pyright 설정을 `standard`에서 단계적으로 올린다. |
+| P3 | 시간 기반 테스트 | `tests/unit/test_dashboard.py`의 `sleep` 기반 순서 의존 2곳(그 외 `sleep` 사용은 상한이 있는 폴링으로 확인됨). | `asyncio.Event` 기반 동기화로 바꾼다. |
+| P3 | 테스트 품질 | `pytest.raises`에 `match`가 없는 단언, 공개 함수 중 테스트가 없는 경로(`health()`의 live 경로, `org_of`), 비공개 멤버 조작(4절 항목과 동일). | 부정 경로 테스트를 보강하고 `match`를 채운다. |
+| P3 | Discord 상수 | `discord_transport.py`의 1990(본문 상한), 60·10080(자동 보관 분) 리터럴. | 이름 있는 상수로 둔다. |
+| P3 | 팀에 Worker가 없는 경우 | `team.py`의 충돌 해결 과제 생성이 `team.workers[0]`을 읽는다. 조직 모델이 Worker 없는 팀을 허용하는지에 따라 `IndexError` 가능성이 있다(두 감사자 모두 범위 밖으로 표시). | `OrgRegistry.add_team`이 최소 1명을 보장하는지 확인하고, 아니면 `WORKER_PROPOSAL` 경로로 돌린다. |
+
 이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
 

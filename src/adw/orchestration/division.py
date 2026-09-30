@@ -13,7 +13,7 @@ from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import Role
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, routing_check
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
 
@@ -105,8 +105,7 @@ class DivisionLogic(AgentHandler):
         if not probe.merged:
             await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
                                summary=f"Merge conflict with the run branch in {probe.conflicts}",
-                               payload={"verdict": Verdict.FEEDBACK.value, "comments": "merge conflict",
-                                        "conflict": {"sync_ref": ctx.work_branch, "files": probe.conflicts}})
+                               payload=conflict_review_payload(ctx.work_branch, probe.conflicts))
             return
         if head.startswith("mgr:") and env.sender == head:
             verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
@@ -125,11 +124,10 @@ class DivisionLogic(AgentHandler):
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(ctx.work_branch, dept_branch, f"Merge {wi} into run branch")
             if not result.merged:  # raced with another merge
-                verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
+                comments = f"merge conflict in {result.conflicts}"
                 await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
-                                   summary=comments, payload={"verdict": verdict.value, "comments": comments,
-                                                              "conflict": {"sync_ref": ctx.work_branch,
-                                                                           "files": result.conflicts}})
+                                   summary=comments,
+                                   payload=conflict_review_payload(ctx.work_branch, result.conflicts, comments))
                 return
             commit = result.commit
         await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,
@@ -156,15 +154,12 @@ class DivisionLogic(AgentHandler):
                         + "\n" + "\n".join(env.payload.get("required_changes", []))}]
             usage = None
         else:
-            async def check(r: FeedbackRouting) -> str | None:
-                bad = [t.child for t in r.targets if t.child not in depts]
-                return f"unknown departments {bad}; valid: {depts}" if bad or not r.targets else None
-
             prompt = render(f"The Director gave feedback on {wi}. Route it to the departments that must act.", [
                 ("Feedback", env.payload), ("Department orders", orders),
             ])
             routing, usage = await self.rt.llm(ctx, head, "division_route_feedback", prompt, FeedbackRouting,
-                                               work_item=wi, check=check, extra_role=self.extra_role(head))
+                                               work_item=wi, check=routing_check(depts, "departments"),
+                                               extra_role=self.extra_role(head))
             targets = [t.model_dump() for t in routing.targets]
         for t in targets:
             await self.rt.send(env.run, MsgType.REVIEW, head, f"mgr:{t['child']}", work_item=f"{wi}/{t['child']}",

@@ -25,6 +25,10 @@ class CommandSink(Protocol):
     async def resume_command(self, run: str) -> str: ...
 
 
+async def ignore_message(_: StoredMessage) -> None:
+    """Handler for a process that only reads and posts (``adw status``, the dashboard in observe mode)."""
+
+
 class Messenger(ABC):
     #: The runtime serving user commands, when this transport exposes any (Discord slash commands). Set by the
     #: process that owns the runtime once it exists; transports without user commands simply ignore it.
@@ -33,6 +37,10 @@ class Messenger(ABC):
     @abstractmethod
     async def start(self, on_message: MessageHandler) -> None:
         """Begin delivering every observed protocol message (including our own posts)."""
+
+    async def observe(self) -> None:
+        """``start`` without processing anything: the transport connects, loads and posts, no agent runs."""
+        await self.start(ignore_message)
 
     @abstractmethod
     async def post(self, env: Envelope) -> str:

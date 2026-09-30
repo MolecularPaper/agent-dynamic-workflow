@@ -82,7 +82,7 @@ class _Server:
         self.server = DashboardServer(self.rt, port=0, live=live)
 
     async def __aenter__(self):
-        await self.messenger.start(lambda _m: asyncio.sleep(0))
+        await self.messenger.observe()
         self.client = httpx.AsyncClient(base_url=await self.server.start())
         return self
 

@@ -4,7 +4,6 @@ contract of the turn loop."""
 
 from __future__ import annotations
 
-import asyncio
 import subprocess
 import sys
 
@@ -56,7 +55,7 @@ async def test_a_failed_registry_commit_leaves_the_organization_unchanged(repo):
     """The registry is committed *before* the in-memory organization is swapped: when the commit fails the
     message stays unacked and its retry starts from the committed organization, not from a phantom one."""
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    await messenger.start(lambda _m: asyncio.sleep(0))
+    await messenger.observe()
     run = await rt.start_run("main", "x")
     ctx = await rt.context(run)
     before = ctx.org.to_yaml()

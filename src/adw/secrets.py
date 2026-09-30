@@ -16,6 +16,7 @@ full environment, since credential helpers may read a token from it.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -27,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from adw.config import SECRET_HINTS, AdwConfig, SetupError  # noqa: F401 - SECRET_HINTS re-exported
+from adw.config import SECRET_HINTS, AdwConfig, SetupError
 
 log = logging.getLogger(__name__)
 
@@ -126,15 +127,13 @@ class SecretStore:
         except BaseException:
             if fd != -1:
                 os.close(fd)  # otherwise the descriptor leaks and Windows cannot unlink the open file
-            try:
+            with contextlib.suppress(OSError):  # the temp file may not exist yet (mkstemp itself failed)
                 os.unlink(tmp)
-            except OSError:
-                pass
             raise
-        try:
-            os.chmod(self.path, 0o600)  # a pre-existing file keeps its mode through os.replace otherwise
-        except OSError:
-            pass
+        # A pre-existing file keeps its mode through os.replace; chmod can fail on filesystems without POSIX
+        # modes (some network or Windows mounts) and the store is still usable then.
+        with contextlib.suppress(OSError):
+            os.chmod(self.path, 0o600)
 
     def discard_broken(self) -> str | None:
         """Move a file that cannot be read aside (``secrets.yaml.broken-<time>``) so the store is empty and

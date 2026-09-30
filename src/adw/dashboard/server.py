@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import os
 import re
@@ -73,6 +74,19 @@ def host_of(entry: str) -> str | None:
 
 
 NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
+
+
+async def _json_object(request: web.Request) -> dict[str, Any]:
+    """The request body as a JSON object; anything else (an array, a string, invalid JSON) is a 400, not a 500
+    with a Python exception name shown on the page."""
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=json.dumps({"error": f"invalid JSON body: {exc}"}),
+                                 content_type="application/json") from exc
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text='{"error": "the JSON body must be an object"}', content_type="application/json")
+    return body
 
 
 class DashboardServer:
@@ -297,9 +311,7 @@ class DashboardServer:
         run = await self._existing(request)
         view = await self.rt.loaded_view(run)
         git = self.rt.git
-        worktrees = await git.out("worktree", "list", "--porcelain")
-        with_worktree = {line[len("branch refs/heads/"):] for line in worktrees.splitlines()
-                         if line.startswith("branch refs/heads/")}
+        with_worktree = set(await git.worktrees())
         branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
         org = self.rt.org_of(run)
         if org is None and view.directive is not None:
@@ -332,7 +344,7 @@ class DashboardServer:
         return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
 
     async def start_run(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _json_object(request)
         instruction = str(body.get("instruction", "")).strip()
         base = str(body.get("base_branch", "main")).strip() or "main"
         if not instruction:
@@ -342,7 +354,7 @@ class DashboardServer:
         return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
 
     async def answer(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _json_object(request)
         text = str(body.get("text", "")).strip()
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
@@ -425,7 +437,7 @@ class DashboardServer:
 
     async def save_settings(self, request: web.Request) -> web.Response:
         self._writable()
-        body = await request.json()
+        body = await _json_object(request)
         root = self._root()
         if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
             try:
@@ -436,7 +448,10 @@ class DashboardServer:
                 return web.json_response({"error": f"the current {CONFIG_PATH} cannot be read ({exc}); saving would "
                                                    "replace it with the form's values", "needs_overwrite": True},
                                          status=409)
-        cfg = save_config(root, body.get("config"))
+        data = body.get("config")
+        if not isinstance(data, dict):
+            return web.json_response({"error": "config must be an object"}, status=400)
+        cfg = save_config(root, data)
         return web.json_response({"result": f"{CONFIG_PATH} saved", "config": config_json(cfg),
                                  "form": form_sections(cfg), "restart_required": self._restart_required()})
 
@@ -453,7 +468,7 @@ class DashboardServer:
 
     async def save_secret(self, request: web.Request) -> web.Response:
         self._writable()
-        body = await request.json()
+        body = await _json_object(request)
         if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
             aside = self.secrets.discard_broken()
             if self.controller is not None:
@@ -503,14 +518,14 @@ class DashboardServer:
         return self.controller
 
     async def app_project(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _json_object(request)
         status = await self._controller().open_project(str(body.get("path", "")))
         return web.json_response({"result": f"project {status['project']} opened"
                                             + (f" (created {', '.join(status['created'])})" if status["created"] else ""),
                                  **status})
 
     async def app_start(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        body = await _json_object(request)
         status = await self._controller().start_runtime(body.get("mode"))
         return web.json_response({"result": "runtime starting", **status})
 

@@ -17,17 +17,20 @@ from pydantic import BaseModel, ValidationError
 
 from adw.domain.envelope import Usage
 from adw.llm.base import (
+    INVALID_JSON,
+    AgentLoopOutcome,
     AgentLoopProvider,
     ChatMessage,
+    Completion,
     CompletionRequest,
+    LLMError,
     LLMProvider,
-    TokenUsage,
     ToolHandler,
     ToolSpec,
     TransientLLMError,
     UsageLimitError,
 )
-from adw.llm.catalog import ModelCatalog
+from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.tools.base import ToolBox, ToolDenied
 
 log = logging.getLogger(__name__)
@@ -120,29 +123,14 @@ class AgentExecutor:
                 final: T | None = None
                 for call in completion.tool_calls:
                     if call.name == SUBMIT:
-                        try:
-                            candidate = output.model_validate(call.arguments)
-                            problem = await check(candidate) if check else None
-                        except ValidationError as exc:
-                            candidate, problem = None, f"invalid submission: {exc.errors(include_url=False)}"
-                        if problem:
-                            results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                                       content=f"error: {problem}", is_error=True))
-                        else:
+                        candidate, problem = await validate_submission(output, check, call.arguments)
+                        if candidate is not None:
                             final = candidate
-                            results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                                       content="accepted"))
-                        continue
-                    try:
-                        if toolbox is None:
-                            raise ToolDenied(f"tool {call.name!r} is not available")
-                        if "__invalid_json__" in call.arguments:
-                            raise ValueError("tool arguments were not valid JSON")
-                        text = await toolbox.call(call.name, call.arguments)
-                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text))
-                    except (ToolDenied, TypeError, ValueError, OSError) as exc:
-                        results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name,
-                                                   content=f"error: {exc}", is_error=True))
+                        text, is_error = (f"error: {problem}", True) if candidate is None else ("accepted", False)
+                    else:
+                        text, is_error = await call_tool(toolbox, call.name, call.arguments)
+                    results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
+                                               is_error=is_error))
                 if final is not None:
                     return final, usage
                 messages.extend(results)
@@ -152,42 +140,34 @@ class AgentExecutor:
             raise
         except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses until resets_at
             raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 
-    async def _run_loop(self, agent: str, model: str, info, provider: AgentLoopProvider, system: str, prompt: str,
-                        output: type[T], toolbox: ToolBox | None, effort: str | None, check: Check | None,
-                        submit_spec: ToolSpec) -> tuple[T, Usage]:
+    async def _run_loop(self, agent: str, model: str, info: ModelInfo, provider: AgentLoopProvider, system: str,
+                        prompt: str, output: type[T], toolbox: ToolBox | None, effort: str | None,
+                        check: Check | None, submit_spec: ToolSpec) -> tuple[T, Usage]:
         """Same contract as the turn loop for a provider that runs the tool loop itself: the tools and
         the validated ``submit`` are handed over as callbacks, spend is accounted even on failure."""
         final: list[T] = []
 
         async def submit(args: dict[str, Any]) -> tuple[str, bool]:
-            candidate: T | None = None
-            try:
-                candidate = output.model_validate(args)
-                problem = await check(candidate) if check else None
-            except ValidationError as exc:
-                problem = f"invalid submission: {exc.errors(include_url=False)}"
-            if problem or candidate is None:
+            candidate, problem = await validate_submission(output, check, args)
+            if candidate is None:
                 return f"error: {problem}", True
             final[:] = [candidate]
             return "accepted; this turn is complete, stop now", False
 
         def handler(spec: ToolSpec) -> ToolHandler:
             async def call(args: dict[str, Any]) -> tuple[str, bool]:
-                try:
-                    assert toolbox is not None
-                    return await toolbox.call(spec.name, args), False
-                except (ToolDenied, TypeError, ValueError, OSError) as exc:
-                    return f"error: {exc}", True
+                return await call_tool(toolbox, spec.name, args)
             return ToolHandler(spec, call)
 
         handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])] + [ToolHandler(submit_spec, submit)]
         usage = Usage(model=model)
 
-        def spend(tokens: TokenUsage | None, usd: float | None) -> None:
+        def spend(exc_or_outcome: LLMError | AgentLoopOutcome) -> None:
             nonlocal usage
+            tokens, usd = exc_or_outcome.usage, exc_or_outcome.usd
             if tokens is None:
                 return
             cost = usd if usd is not None else info.cost(tokens.input_tokens, tokens.output_tokens,
@@ -201,46 +181,80 @@ class AgentExecutor:
                 async with self._sem(info.provider):
                     outcome = await provider.run_agent(model=model, system=system, prompt=prompt, handlers=handlers,
                                                        effort=effort, max_turns=self.max_turns, done=lambda: bool(final))
-                spend(outcome.usage, outcome.usd)
+                spend(outcome)
                 break
             except UsageLimitError as exc:
-                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                spend(exc)
                 if final:  # the result was accepted before the limit hit: keep it
                     break
                 raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
             except TransientLLMError as exc:
-                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+                spend(exc)  # before the retry decision: a failed attempt's tokens count even when we give up
                 if final:
                     break
-                if attempt >= len(self.retry_delays):
-                    raise AgentError(f"provider {info.provider} kept failing: {exc}", usage=usage) from exc
-                delay = self.retry_delays[attempt]
+                try:
+                    delay = self._retry_delay(attempt, info.provider, exc)
+                except AgentError as failure:
+                    failure.usage = usage
+                    raise
                 attempt += 1
-                log.warning("transient LLM error (%s); retrying in %ss", exc, delay)
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                spend(getattr(exc, "usage", None), getattr(exc, "usd", None))
+            except LLMError as exc:
+                spend(exc)
+                raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
+            except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
         if not final:
             raise AgentError(f"{agent} did not submit a valid result", usage=usage)
         return final[0], usage
 
-    async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest):
+    async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest) -> Completion:
         attempt = 0
         while True:
             try:
                 async with self._sem(provider_name):
                     return await provider.complete(request)
             except TransientLLMError as exc:
-                if attempt >= len(self.retry_delays):
-                    raise AgentError(f"provider {provider_name} kept failing: {exc}") from exc
-                delay = self.retry_delays[attempt]
+                delay = self._retry_delay(attempt, provider_name, exc)
                 attempt += 1
-                log.warning("transient LLM error (%s); retrying in %ss", exc, delay)
                 await asyncio.sleep(delay)
 
+    def _retry_delay(self, attempt: int, provider_name: str, exc: TransientLLMError) -> float:
+        """Seconds to wait before retry number ``attempt + 1``; ``AgentError`` once ``retry_delays`` is spent."""
+        if attempt >= len(self.retry_delays):
+            raise AgentError(f"provider {provider_name} kept failing: {exc}") from exc
+        delay = self.retry_delays[attempt]
+        log.warning("transient LLM error from %s (%s); retry %d/%d in %ss", provider_name, exc, attempt + 1,
+                    len(self.retry_delays), delay)
+        return delay
+
+
+TOOL_ERRORS = (ToolDenied, TypeError, ValueError, OSError)  # a tool failure the model gets back as an error result
+
+
+async def validate_submission(output: type[T], check: Check | None, args: dict[str, Any]) -> tuple[T | None, str]:
+    """Validate a ``submit`` call against the turn's output model and optional semantic ``check``.
+    Returns ``(candidate, "")`` when accepted, ``(None, problem)`` otherwise (the problem is shown to the model)."""
+    try:
+        candidate = output.model_validate(args)
+        problem = await check(candidate) if check else None
+    except ValidationError as exc:
+        return None, f"invalid submission: {exc.errors(include_url=False)}"
+    return (None, problem) if problem else (candidate, "")
+
+
+async def call_tool(toolbox: ToolBox | None, name: str, args: dict[str, Any]) -> tuple[str, bool]:
+    """Run one tool call for the model; returns ``(text, is_error)`` and never raises for a tool failure."""
+    try:
+        if toolbox is None:
+            raise ToolDenied(f"tool {name!r} is not available")
+        if INVALID_JSON in args:
+            raise ValueError("tool arguments were not valid JSON")
+        return await toolbox.call(name, args), False
+    except TOOL_ERRORS as exc:
+        return f"error: {exc}", True
 
 def dumps(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)

@@ -41,10 +41,6 @@ def depth(work_item: str) -> int:
     return work_item.count("/") + 1
 
 
-def parent(work_item: str) -> str | None:
-    return work_item.rsplit("/", 1)[0] if "/" in work_item else None
-
-
 class RunView:
     """Read-only projection over the messenger transcript of one run."""
 
@@ -133,13 +129,6 @@ class RunView:
             ):
                 seen.append(wi)
         return seen
-
-    def count(self, work_item: str, msg_type: MsgType, verdict: Verdict | None = None) -> int:
-        return sum(
-            1
-            for e in self.envelopes
-            if e.work_item == work_item and e.type == msg_type and (verdict is None or e.verdict == verdict)
-        )
 
     def review_rounds(self, work_item: str | None, reviewer: str, scope: str = WORK_SCOPE,
                       verdict: Verdict | None = None, subject: str | None = None) -> int:

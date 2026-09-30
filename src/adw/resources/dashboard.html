@@ -101,7 +101,8 @@
               notice: null, typeFilter: "", search: "", drafts: {},
               // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
-              browse: null, modeChoice: null };
+              browse: null, modeChoice: null,
+              refresh: false };  // the next load() forces a messenger rescan of the run list first
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
@@ -144,7 +145,16 @@
     S.run = run;
   }
 
-  async function load() {
+  // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
+  // arrive out of order, and a stale overview/org/settings would overwrite a newer one.
+  let inflight = null;
+  function load() {
+    if (inflight) return inflight;
+    inflight = loadOnce().finally(() => { inflight = null; });
+    return inflight;
+  }
+
+  async function loadOnce() {
     S.error = null;
     try {
       // The app status first: without a running runtime (desktop app before start-up) the run, org and
