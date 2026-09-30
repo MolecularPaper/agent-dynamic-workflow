@@ -55,4 +55,10 @@ def history_of(view: RunView, work_item: str, types: tuple[MsgType, ...] | None 
             continue
         out.append({"type": e.type.value, "from": e.sender, "to": e.to, "summary": e.summary[:800],
                     "payload": {k: v for k, v in e.payload.items() if k not in ("plan",)}})
-    return out[-20:]
+    out = out[-20:]
+    # Older rounds are context, not the subject: their long payload strings (comments, summaries) are cut
+    # like the summaries, so the prompt of a task with many rounds does not grow by whole payloads per round.
+    for entry in out[:-2]:
+        entry["payload"] = {k: (v[:800] + "…" if isinstance(v, str) and len(v) > 800 else v)
+                            for k, v in entry["payload"].items()}
+    return out

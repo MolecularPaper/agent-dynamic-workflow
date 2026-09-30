@@ -41,6 +41,7 @@ class GitService:
         self.repo = repo.resolve()
         self.worktree_root = worktree_root
         self.lock = asyncio.Lock()
+        self._branch_locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -120,17 +121,39 @@ class GitService:
         return None
 
     async def ensure_worktree(self, branch: str) -> Path:
-        async with self.lock:
-            existing = await self.worktree_of(branch)
-            if existing is not None and existing.exists():
-                return existing
-            await self.run("worktree", "prune")
-            path = self.worktree_path(branch)
-            if path.exists():
-                shutil.rmtree(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
+        """The worktree of ``branch``, created when missing. The checkout (``worktree add``, seconds on a
+        large tree) runs outside the ref lock under a per-branch lock: git protects a worktree being
+        created from ``prune`` with its ``locked`` marker, and other branches' commits and merges are
+        not held up meanwhile."""
+        async with self._branch_locks.setdefault(branch, asyncio.Lock()):
+            async with self.lock:
+                existing = await self.worktree_of(branch)
+                if existing is not None and existing.exists():
+                    return existing
+                await self.run("worktree", "prune")
+                path = self.worktree_path(branch)
+                if path.exists():
+                    await asyncio.to_thread(shutil.rmtree, path)
+                path.parent.mkdir(parents=True, exist_ok=True)
             await self.run("worktree", "add", str(path), branch)
             return path
+
+    async def remove_worktrees(self, branches: list[str]) -> None:
+        """``remove_worktree`` for many branches with one ``worktree list`` (the run's cleanup)."""
+        async with self.lock:
+            text = await self.out("worktree", "list", "--porcelain")
+            paths: dict[str, Path] = {}
+            current: Path | None = None
+            for line in text.splitlines():
+                if line.startswith("worktree "):
+                    current = Path(line[len("worktree "):])
+                elif line.startswith("branch refs/heads/") and current is not None:
+                    paths[line[len("branch refs/heads/"):]] = current
+            for branch in branches:
+                wt = paths.get(branch)
+                if wt is not None:
+                    await self.run("worktree", "remove", "--force", str(wt), check=False)
+                await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)
 
     async def remove_worktree(self, branch: str) -> None:
         """Remove the branch's worktree, including a directory left at its path after git stopped
@@ -139,7 +162,7 @@ class GitService:
             wt = await self.worktree_of(branch)
             if wt is not None:
                 await self.run("worktree", "remove", "--force", str(wt), check=False)
-            shutil.rmtree(self.worktree_path(branch), ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)
 
     async def commit_all(self, worktree: Path, message: str, author: str,
                          protected: tuple[str, ...] = ()) -> str | None:
@@ -152,8 +175,12 @@ class GitService:
         async with self.lock:
             await self.run("add", "-A", cwd=worktree)
             merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
-            for path in protected:
-                await self._restore(worktree, path, "MERGE_HEAD" if merging else "HEAD")
+            ref = "MERGE_HEAD" if merging else "HEAD"
+            if protected:  # one diff for every protected path instead of one per path
+                changed = await self.out("diff", "--cached", "--name-only", ref, "--", *protected, cwd=worktree)
+                for path in changed.splitlines():
+                    if path.strip():
+                        await self._restore(worktree, path.strip(), ref)
             code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             if code == 0 and not merging:
                 return None
@@ -161,9 +188,6 @@ class GitService:
             return await self.out("rev-parse", "HEAD", cwd=worktree)
 
     async def _restore(self, worktree: Path, path: str, ref: str) -> None:
-        differs = (await self.run("diff", "--cached", "--quiet", ref, "--", path, cwd=worktree, check=False))[0] != 0
-        if not differs:
-            return
         log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
         exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
         if exists:

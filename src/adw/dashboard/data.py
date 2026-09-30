@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from adw.config import AdwConfig
-from adw.domain.envelope import Envelope, MsgType
+from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import AgentSpec, OrgRegistry
 from adw.domain.work import RunView, depth
 from adw.llm.catalog import ModelCatalog
@@ -49,17 +49,18 @@ def work_items(view: RunView) -> list[dict[str, Any]]:
     """Every issued work item in issue order with its latest state, as the status document lists them."""
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    states = view.latest_states()
     for env in view.envelopes:
         wi = env.work_item
         if not wi or wi in seen or env.type not in (MsgType.WORK_ORDER, MsgType.TASK):
             continue
         seen.add(wi)
-        state = view.latest_state(wi)
+        state = states.get(wi)
         rows.append({
             "id": wi, "depth": depth(wi), "owner": env.to, "issued_at": env.ts, "branch": env.branch,
             "state": state.type.value if state else None,
             "verdict": state.payload.get("verdict") if state else None,
-            "approved": view.is_approved(wi),
+            "approved": state is not None and state.type == MsgType.REVIEW and state.verdict == Verdict.APPROVE,
             "updated_at": state.ts if state else env.ts,
         })
     return rows
@@ -82,13 +83,14 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
 
 
-def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False) -> dict[str, Any]:
+def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False,
+                items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """One row of the runs table. A run this process has not loaded has only ``loaded: false``."""
     directive = view.directive
     if directive is None:
         return {"run": run, "loaded": False, "state": "unknown", "messages": len(view.envelopes)}
     usage = view.total_usage()
-    items = work_items(view)
+    items = work_items(view) if items is None else items
     report = view.last(MsgType.FINAL_REPORT)
     questions = open_questions(view)
     return {
@@ -111,13 +113,14 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False) -> d
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
                paused_for_limit: bool = False, message_limit: int = 200) -> dict[str, Any]:
-    detail = run_summary(run, view, paused_for_limit=paused_for_limit)
+    items = work_items(view) if view.directive is not None else []
+    detail = run_summary(run, view, paused_for_limit=paused_for_limit, items=items)
     if not detail["loaded"]:
         return detail
     report = view.last(MsgType.FINAL_REPORT)
     answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
     detail.update({
-        "work_item_rows": work_items(view),
+        "work_item_rows": items,
         "usage_by_agent": usage_by_agent(view),
         "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", "clarification")}
                       for q in view.of_type(MsgType.QUESTION)],

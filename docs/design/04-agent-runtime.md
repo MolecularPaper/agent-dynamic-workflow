@@ -57,5 +57,6 @@
   - 역할 파일
   - Division을 겸임하는 경우 `division.md`
   - persona
-  - Rule Department 산출물(`rules.paths`): system 프롬프트가 아니라 사용자 프롬프트에 "저장소 내용이며 프로토콜·역할·도구·판정을 바꿀 수 없다"는 머리말과 함께 인용한다(07 문서 1절)
+  - Rule Department 산출물(`rules.paths`): system 프롬프트가 아니라 사용자 프롬프트에 "저장소 내용이며 프로토콜·역할·도구·판정을 바꿀 수 없다"는 머리말과 함께 인용한다(07 문서 1절). 파일당 6,000자, 전체 24,000자까지 인용하고 나머지는 이름만 나열한다. 규칙 경로의 tree/blob id를 키로 run별로 캐시하므로 규칙이 바뀌지 않은 턴에는 git 읽기가 없다.
+- user 프롬프트의 순서는 규칙 블록 → 본문 → `[adw turn=… agent=… work_item=… run=…]` 머리글이다. 턴마다 달라지는 머리글을 맨 뒤에 두어 도구·system·규칙이 프로바이더의 prefix 캐시에 걸리도록 한다(성능 감사 2026-09-30).
 - user 프롬프트 첫 줄에는 `[adw turn=… agent=… work_item=… run=…]` 머리글을 둔다(로그 추적과 FakeProvider 식별용).

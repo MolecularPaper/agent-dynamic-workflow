@@ -23,11 +23,14 @@ def render_status(view: RunView) -> str:
         "## Work items",
     ]
     items: list[str] = []
+    seen: set[str] = set()
     for env in view.envelopes:
-        if env.work_item and env.work_item not in items and env.type in (MsgType.WORK_ORDER, MsgType.TASK):
+        if env.work_item and env.work_item not in seen and env.type in (MsgType.WORK_ORDER, MsgType.TASK):
             items.append(env.work_item)
+            seen.add(env.work_item)
+    states = view.latest_states()  # one pass instead of a scan per item
     for wi in items:
-        state = view.latest_state(wi)
+        state = states.get(wi)
         label = "?"
         if state is not None:
             label = state.type.value + (f" {state.payload.get('verdict')}" if state.type == MsgType.REVIEW else "")

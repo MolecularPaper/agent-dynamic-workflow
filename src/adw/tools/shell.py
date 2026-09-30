@@ -30,6 +30,9 @@ _FORBIDDEN_CHARS = set(";|&$`<>\n")
 SCRUB_WORDS = SECRET_HINTS + ("CREDENTIAL", "PASSWD", "PRIVATE", "AUTH")
 SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
 CONTAINER_WORKDIR = "/work"
+# Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
+# head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
+OUTPUT_KEEP = 512 * 1024
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
 
@@ -74,26 +77,71 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
     except BaseException:  # cancelled during the spawn: asyncio kills the CLI, but the container it asked for may exist
         _abort(on_abort)
         raise
+    # A reader task drains stdout until EOF whatever happens to the waiter: with communicate() a timeout
+    # cancelled the only reader, the pipe stayed paused and Process.wait() (which also waits for the pipes)
+    # never returned when the child was still writing, so the Worker's mailbox hung with the message unacked.
+    assert proc.stdout is not None
+    reader = asyncio.ensure_future(_drain(proc.stdout))
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
     except TimeoutError:
         _kill_group(proc)
         try:
             await proc.wait()  # reap it, or its transport outlives the event loop
+            await _finish_reader(proc, reader)
             if on_timeout is not None:
                 await on_timeout()
         except BaseException:  # cancelled while cleaning up: the rest of the cleanup can no longer be awaited
+            reader.cancel()
             _abort(on_abort)
             raise
         return 124, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
+        reader.cancel()
         try:
             _kill_group(proc)
         except OSError:
             log.warning("cleanup of a cancelled command failed", exc_info=True)
         _abort(on_abort)
         raise
-    return proc.returncode or 0, out.decode("utf-8", "replace")
+    await _finish_reader(proc, reader)
+    return proc.returncode or 0, reader.result().decode("utf-8", "replace")
+
+
+async def _drain(stream: asyncio.StreamReader) -> bytes:
+    """Read to EOF, keeping the first and the last OUTPUT_KEEP bytes."""
+    head, tail, dropped = bytearray(), bytearray(), 0
+    while chunk := await stream.read(64 * 1024):
+        room = OUTPUT_KEEP - len(head)
+        if room > 0:
+            head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk:
+            tail += chunk
+            if len(tail) > OUTPUT_KEEP:
+                dropped += len(tail) - OUTPUT_KEEP
+                del tail[: len(tail) - OUTPUT_KEEP]
+    if not tail:
+        return bytes(head)
+    marker = f"\n... [{dropped} bytes of output dropped] ...\n".encode() if dropped else b""
+    return bytes(head) + marker + bytes(tail)
+
+
+async def _finish_reader(proc: asyncio.subprocess.Process, reader: asyncio.Task[bytes]) -> None:
+    """The reader ends at EOF, which a grandchild that kept the pipe (its own session, outside the killed
+    group) can delay: after a grace period the pipe is closed from this side."""
+    try:
+        await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+    except TimeoutError:
+        log.warning("a command left a process holding its output pipe; closing it")
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+        try:
+            await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+        except TimeoutError:
+            reader.cancel()
+            raise RuntimeError("command output pipe could not be closed") from None
 
 
 def _abort(on_abort: Callable[[], None] | None) -> None:

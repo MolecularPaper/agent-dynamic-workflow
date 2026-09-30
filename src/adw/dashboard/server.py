@@ -99,6 +99,7 @@ class DashboardServer:
         self._runs_at: float | None = None
         self._runs_lock = asyncio.Lock()
         self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
+        self._summaries: dict[str, tuple[tuple[int, str, bool], dict[str, Any]]] = {}  # overview rows by ledger size
         self._runner: web.AppRunner | None = None
         self.app = web.Application(middlewares=[self._guard])
         self.app.add_routes([
@@ -265,7 +266,14 @@ class DashboardServer:
         runs = []
         for run in await self.run_ids():
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
-            runs.append(data.run_summary(run, view, paused_for_limit=run in paused))
+            # The ledger is append-only: the same message count and last id give the same summary, so a run
+            # that did not change since the last poll (every finished one) is not rebuilt.
+            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", run in paused)
+            cached = self._summaries.get(run)
+            if cached is None or cached[0] != key:
+                cached = (key, data.run_summary(run, view, paused_for_limit=run in paused))
+                self._summaries[run] = cached
+            runs.append(cached[1])
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
         cfg = self.rt.cfg
         age = 0.0 if self._runs_at is None else time.monotonic() - self._runs_at

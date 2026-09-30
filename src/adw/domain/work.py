@@ -83,6 +83,15 @@ class RunView:
                 return env
         return None
 
+    def latest_states(self) -> dict[str, Envelope]:
+        """``latest_state`` of every work item in one pass: the per-item scan is O(N) and the dashboard
+        and the status document list every item, which made them O(items x N) on long runs."""
+        out: dict[str, Envelope] = {}
+        for env in self.envelopes:
+            if env.work_item and is_state_event(env):
+                out[env.work_item] = env
+        return out
+
     def is_approved(self, work_item: str) -> bool:
         env = self.latest_state(work_item)
         return env is not None and env.type == MsgType.REVIEW and env.verdict == Verdict.APPROVE
