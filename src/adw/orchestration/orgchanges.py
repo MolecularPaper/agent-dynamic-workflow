@@ -7,7 +7,9 @@ from adw.domain.org import OrgRegistry
 
 
 def apply_changes(org: OrgRegistry, changes: list[OrgChange]) -> None:
-    # Divisions first so departments can be created inside them.
+    # Departments first, then divisions, then merges: a department whose division is only planned in the same
+    # proposal is parked in an existing division and listed in the planned division, which then adopts it when
+    # it is created (``add_division`` moves the listed departments).
     ordered = sorted(changes, key=lambda c: {"create_division": 1, "create_department": 0,
                                              "merge_departments": 2}[c.action])
     pending_divisions = [c for c in ordered if c.action == "create_division"]

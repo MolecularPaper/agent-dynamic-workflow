@@ -16,14 +16,13 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from adw.config import SandboxConfig
-from adw.secrets import SECRET_HINTS
+from adw.config import SECRET_HINTS, SandboxConfig
 from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
 # Variables removed from the environment of Worker commands, the final checks and the docker CLI. The first words
-# are the ones a dashboard-stored secret must contain (adw.secrets.SECRET_HINTS, so every stored value is removed);
+# are the ones a dashboard-stored secret must contain (adw.config.SECRET_HINTS, so every stored value is removed);
 # the others catch credentials commonly found in a developer's shell (GOOGLE_APPLICATION_CREDENTIALS, *_PASSWD,
 # *_PRIVATE_*, SSH_AUTH_SOCK, *_AUTH*). With tools.sandbox.kind: none this is a courtesy filter only: a command
 # runs as the same user and can read this process's environment from /proc (docs/design/07-security-cost.md).

@@ -14,17 +14,15 @@ import asyncio
 import copy
 import logging
 import math
-import secrets
 import time
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from importlib import resources
 from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from adw.agents.executor import AgentError, AgentExecutor, Check, UsageLimitReached
+from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text, render
 from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
@@ -36,86 +34,39 @@ from adw.gitops.service import GitError, GitService
 from adw.llm.base import TransientLLMError
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
+from adw.orchestration.context import (
+    REQUIRED_DEPARTMENTS,
+    BudgetPaused,
+    RunContext,
+    new_run_id,
+    resume_wait_reason,
+)
+from adw.orchestration.department import ManagerAgent, PlannerAgent
+from adw.orchestration.director import DirectorAgent
+from adw.orchestration.division import DivisionAgent
+from adw.orchestration.hr import HRAgent
+from adw.orchestration.team import LeaderAgent, WorkerAgent
 from adw.tools.base import ToolAudit, ToolBox
 from adw.tools.permissions import toolbox_for
 from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-REQUIRED_DEPARTMENTS = ("hr", "develop", "qa", "document", "rule")
-ROLE_PROMPT = {
-    Role.DIRECTOR: "director.md", Role.HR: "hr.md", Role.DIVISION: "division.md", Role.MANAGER: "manager.md",
-    Role.PLANNER: "planner.md", Role.LEADER: "leader.md", Role.WORKER: "worker.md",
+# Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
+HANDLERS = {
+    "director": DirectorAgent, "hr": HRAgent, "div": DivisionAgent,
+    "mgr": ManagerAgent, "pln": PlannerAgent, "ldr": LeaderAgent, "wkr": WorkerAgent,
 }
-
-
-class BudgetPaused(Exception):
-    """Raised before an LLM call when the run budget is exhausted; the message stays unacked."""
-
-
-@dataclass
-class RunContext:
-    run: str
-    base_branch: str
-    work_branch: str
-    org: OrgRegistry
-    remote_url: str | None = None  # git.remote at start_run; deliver refuses a remote rewritten since
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-
-def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
-    """Why ``adw resume`` should not wait for the run to finish, or None when waiting makes sense.
-
-    Completion is only signalled by a FINAL_REPORT delivered to this process, so waiting on a run
-    that is finished, cancelled, waiting for the user or has nothing to process would never return.
-    """
-    if view.finished:
-        return "the run has already finished"
-    if view.cancelled:
-        return "the run was cancelled"
-    if any(q.to == "user" and not view.replies_to(q.id) for q in view.of_type(MsgType.QUESTION)):
-        return "the run is waiting for an answer (use /adw answer)"
-    if not dispatched:
-        return "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
-    return None
-
-
-RULES_FILE_CHARS = 6000  # per rule file quoted in the prompt
-RULES_TOTAL_CHARS = 24000  # all rule files together (~6k tokens); the rest is listed by name
-
-
-def new_run_id(now: datetime | None = None) -> str:
-    """rYYYYMMDD-HHMMSS-xxxx: the timestamp keeps runs sortable and readable, the random hex suffix keeps two
-    runs started in the same second (two users, a double click, another process) apart."""
-    return "r" + (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
-
-
-def prompt_text(name: str) -> str:
-    return resources.files("adw.agents.prompts").joinpath(name).read_text(encoding="utf-8")
-
-
-def render(title: str, sections: list[tuple[str, Any]]) -> str:
-    parts = [title]
-    for head, body in sections:
-        if body in (None, "", [], {}):
-            continue
-        if not isinstance(body, str):
-            from adw.agents.executor import dumps
-
-            body = dumps(body)
-        parts.append(f"## {head}\n{body}")
-    return "\n\n".join(parts)
+# Re-exported for callers that historically imported these from the runtime module.
+__all__ = [
+    "REQUIRED_DEPARTMENTS", "ROLE_PROMPT", "RULES_FILE_CHARS", "RULES_TOTAL_CHARS", "BudgetPaused", "RunContext",
+    "Runtime", "new_run_id", "prompt_text", "render", "resume_wait_reason",
+]
 
 
 class Runtime:
     def __init__(self, *, config: AdwConfig, messenger: Messenger, git: GitService, executor: AgentExecutor,
                  router: ModelRouter, pr_creator: PullRequestCreator | None = None, audit: ToolAudit | None = None):
-        from adw.orchestration.department import ManagerAgent, PlannerAgent
-        from adw.orchestration.director import DirectorAgent
-        from adw.orchestration.division import DivisionAgent
-        from adw.orchestration.hr import HRAgent
-        from adw.orchestration.team import LeaderAgent, WorkerAgent
-
         self.cfg = config
         self.messenger = messenger
         self.git = git
@@ -124,10 +75,7 @@ class Runtime:
         self.catalog = router.catalog
         self.pr_creator = pr_creator
         self.audit = audit or ToolAudit()
-        self.handlers = {
-            "director": DirectorAgent(self), "hr": HRAgent(self), "div": DivisionAgent(self),
-            "mgr": ManagerAgent(self), "pln": PlannerAgent(self), "ldr": LeaderAgent(self), "wkr": WorkerAgent(self),
-        }
+        self.handlers = {prefix: cls(self) for prefix, cls in HANDLERS.items()}
         self._contexts: dict[str, RunContext] = {}
         self._rules_cache: dict[str, tuple[tuple[str, ...], str]] = {}  # run -> (rule tree ids, text)
         self._context_locks: dict[str, asyncio.Lock] = {}
@@ -350,12 +298,12 @@ class Runtime:
         ctx = RunContext(run=run, base_branch=base, work_branch=work_branch, org=org,
                          remote_url=directive.payload.get("remote_url"))
         if text is None or changes:
-            await self.commit_registry(ctx, "chore(adw): initialize organization registry" if text is None
+            await self.commit_registry(work_branch, org, "chore(adw): initialize organization registry" if text is None
                                        else "chore(adw): assign agent models")
         return ctx
 
-    async def commit_registry(self, ctx: RunContext, message: str) -> str:
-        return await self.git.commit_file(ctx.work_branch, REGISTRY_PATH, ctx.org.to_yaml(), message)
+    async def commit_registry(self, work_branch: str, org: OrgRegistry, message: str) -> str:
+        return await self.git.commit_file(work_branch, REGISTRY_PATH, org.to_yaml(), message)
 
     async def apply_org(self, ctx: RunContext, mutate, note: str) -> OrgRegistry:
         """Apply an approved organization change atomically (validated on a copy)."""
@@ -371,8 +319,10 @@ class Runtime:
             if problems:
                 raise ValueError("model hierarchy violated: " + "; ".join(problems))
             candidate.history.append(f"{datetime.now(UTC).isoformat(timespec='seconds')} {ctx.run}: {note}")
+            # Commit first: a failed commit leaves the in-memory organization equal to the committed one, so a
+            # retry of the same message (it stays unacked) starts from a consistent state.
+            await self.commit_registry(ctx.work_branch, candidate, f"chore(adw): {note}")
             ctx.org = candidate
-            await self.commit_registry(ctx, f"chore(adw): {note}")
             return candidate
 
     # ------------------------------------------------------------------ agents
@@ -478,8 +428,7 @@ class Runtime:
         spent = view.total_usage().usd
         if spent < limit:
             return
-        pending = [q for q in view.of_type(MsgType.QUESTION)
-                   if q.payload.get("kind") == "budget" and not view.replies_to(q.id)]
+        pending = view.open_questions(kind="budget")
         if not pending:
             await self.send(ctx.run, MsgType.QUESTION, "director", "user",
                             summary=f"Budget reached: ${spent:.2f} of ${limit:.2f}. Answer with "
@@ -526,7 +475,7 @@ class Runtime:
         """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
         intermediate branches that are already merged into the run branch. Unmerged branches (e.g. of
         a cancelled run) and the run branch itself are always kept."""
-        branches = await self.git.list_branches(f"adw/{ctx.run}/")
+        branches = await self.git.list_branches(naming.run_prefix(ctx.run))
         await self.git.remove_worktrees(branches)
         await self.git.run("worktree", "prune", check=False)
         if not self.cfg.git.keep_branches:
@@ -608,7 +557,7 @@ class Runtime:
             # Only the named or newest run is fetched from the server; older runs are checked in the
             # cache, since loading a run's history scans the whole guild.
             view = await (self.loaded_view(candidate) if i == 0 else self.view(candidate))
-            open_q = [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
+            open_q = view.open_questions()
             if open_q:
                 q = open_q[-1]
                 payload: dict[str, Any] = {"text": text}

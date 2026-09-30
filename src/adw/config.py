@@ -15,14 +15,13 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
+from adw.errors import SetupError  # re-exported: most callers import it from here
+
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 
 
-class SetupError(RuntimeError):
-    """ADW cannot start with the current configuration or environment (a missing token or key, a
-    Discord login or permission failure); the CLI reports it in one line instead of a traceback."""
 
 
 class ProviderConfig(BaseModel):
@@ -135,6 +134,10 @@ class MessengerConfig(BaseModel):
     type: Literal["discord", "memory"] = "discord"
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
 
+
+# Words a secret variable name must contain (the dashboard store accepts such names only) and that the shell tool
+# removes from the environment of every command it runs (tools/shell.py extends the list).
+SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 

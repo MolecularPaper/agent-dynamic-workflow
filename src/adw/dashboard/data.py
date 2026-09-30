@@ -19,7 +19,7 @@ SUMMARY_CHARS = 500
 
 
 def open_questions(view: RunView) -> list[Envelope]:
-    return [q for q in view.of_type(MsgType.QUESTION) if not view.replies_to(q.id)]
+    return view.open_questions()
 
 
 def run_state(view: RunView, paused_for_limit: bool = False) -> str:
@@ -48,13 +48,10 @@ def envelope_row(env: Envelope) -> dict[str, Any]:
 def work_items(view: RunView) -> list[dict[str, Any]]:
     """Every issued work item in issue order with its latest state, as the status document lists them."""
     rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
     states = view.latest_states()
-    for env in view.envelopes:
+    for env in view.issued_items():
         wi = env.work_item
-        if not wi or wi in seen or env.type not in (MsgType.WORK_ORDER, MsgType.TASK):
-            continue
-        seen.add(wi)
+        assert wi is not None
         state = states.get(wi)
         rows.append({
             "id": wi, "depth": depth(wi), "owner": env.to, "issued_at": env.ts, "branch": env.branch,

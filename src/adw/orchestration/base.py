@@ -8,7 +8,8 @@ from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.work import RunView, proposal_subject
 
 if TYPE_CHECKING:
-    from adw.orchestration.runtime import RunContext, Runtime
+    from adw.orchestration.context import RunContext
+    from adw.orchestration.runtime import Runtime
 
 
 class AgentHandler:

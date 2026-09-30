@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
-from adw.config import SetupError
+from adw.errors import SetupError
 
 log = logging.getLogger(__name__)
 

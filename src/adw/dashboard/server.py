@@ -42,6 +42,7 @@ from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.gitops import naming
 from adw.gitops.service import GitError
 from adw.secrets import SecretStore, secret_names
 
@@ -131,10 +132,12 @@ class DashboardServer:
         self.rt, self.live = runtime, live
         self.project_root = Path(runtime.git.repo)
         self._runs, self._runs_at, self._started_here = [], None, set()
+        self._summaries.clear()  # rows cached from a previous runtime (another project or messenger)
 
     def detach(self) -> None:
         self.rt = None
         self._runs, self._runs_at, self._started_here = [], None, set()
+        self._summaries.clear()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
@@ -297,10 +300,10 @@ class DashboardServer:
         worktrees = await git.out("worktree", "list", "--porcelain")
         with_worktree = {line[len("branch refs/heads/"):] for line in worktrees.splitlines()
                          if line.startswith("branch refs/heads/")}
-        branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(f"adw/{run}/")]
+        branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
         org = self.rt.org_of(run)
         if org is None and view.directive is not None:
-            text = await git.read_file(f"adw/{run}/_base", REGISTRY_PATH) if branches else None
+            text = await git.read_file(naming.base_branch(run), REGISTRY_PATH) if branches else None
             org = OrgRegistry.from_yaml(text) if text else None
         paused = run in set(self._health().get("paused_runs", []))
         return web.json_response(data.run_detail(run, view, branches=branches,

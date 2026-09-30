@@ -150,6 +150,8 @@ class AgentExecutor:
         except AgentError as exc:
             exc.usage = usage
             raise
+        except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses until resets_at
+            raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
         except Exception as exc:
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 

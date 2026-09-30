@@ -3,7 +3,7 @@
 ## 1. 원칙
 - 메신저(Discord)는 **통신 계층이자 유일한 대화 원장**이다. 별도 DB나 이벤트 로그 파일을 두지 않는다.
 - 에이전트 A의 턴 결과는 메시지로 게시된다. Runtime은 메신저에서 **수신한** 메시지로만 수신자 B의 핸들러를 실행한다. 자신이 게시한 webhook 메시지도 gateway 이벤트로 다시 수신된다.
-- 구현: `src/adw/messaging/base.py`의 `Messenger` 포트, 운영용 `discord_transport.py`, 테스트 더블 `memory_transport.py`
+- 구현: `src/adw/messaging/base.py`의 `Messenger` 포트(전송 계층이 런타임에 요구하는 사용자 명령 인터페이스 `CommandSink` 포함), 운영용 `discord_transport.py`, 테스트 더블 `memory_transport.py`. 생성은 `messaging/factory.py::build_messenger(cfg)`가 설정 `messenger.type`(`discord` | `memory`)에 따라 수행하며, CLI와 데스크톱 컨트롤러는 이 함수만 호출한다
 
 ## 2. 봉투(Envelope)
 각 게시물은 사람이 읽는 머리글과 기계가 읽는 JSON 블록으로 구성된다(`envelope_codec.py`).

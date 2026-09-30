@@ -28,7 +28,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from adw.config import SetupError
+from adw.errors import SetupError
 from adw.llm.base import (
     AgentLoopOutcome,
     AgentLoopProvider,

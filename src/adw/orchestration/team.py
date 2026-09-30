@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from adw.agents.prompting import render
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
 from adw.gitops import naming
 from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, history_of
-from adw.orchestration.runtime import RunContext, render
+from adw.orchestration.context import RunContext
 
 
 def team_path(address: str) -> tuple[str, str]:

@@ -50,10 +50,11 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 ## 5. 구현 위치
 | 영역 | 경로 |
 |---|---|
+| 공통 예외 | `src/adw/errors.py` (`SetupError`; `config.py`가 재수출한다) |
 | 도메인 모델 | `src/adw/domain/` (`envelope.py`, `org.py`, `work.py`, `seed.py`) |
-| 메신저 | `src/adw/messaging/` |
-| 오케스트레이션 | `src/adw/orchestration/` |
-| 에이전트 실행 | `src/adw/agents/` (프롬프트: `agents/prompts/*.md`) |
+| 메신저 | `src/adw/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
+| 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
+| 에이전트 실행 | `src/adw/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, 프롬프트: `agents/prompts/*.md`) |
 | LLM | `src/adw/llm/` (카탈로그: `resources/models.yaml`) |
 | 도구 | `src/adw/tools/` |
 | Git | `src/adw/gitops/` |

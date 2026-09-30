@@ -40,22 +40,23 @@ def _root(project: Path) -> Path:
 
 
 def _discord(root: Path):
+    """Runtime plus the configured messenger serving user commands (``adw serve``, ``adw run``)."""
     from adw.agents.factory import build_runtime
-    from adw.messaging.discord_transport import DiscordMessenger
+    from adw.messaging.factory import build_messenger
 
     cfg = _config(root)
-    messenger = DiscordMessenger(cfg.messenger.discord)
+    messenger = build_messenger(cfg)
     runtime = build_runtime(root, messenger, cfg)
     messenger.commands = runtime
     return runtime, messenger
 
 
 def _messenger(root: Path):
-    """Discord messenger alone, for commands that only read or post messages: they must keep
+    """The configured messenger alone, for commands that only read or post messages: they must keep
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
-    from adw.messaging.discord_transport import DiscordMessenger
+    from adw.messaging.factory import build_messenger
 
-    return DiscordMessenger(_config(root).messenger.discord, register_commands=False)
+    return build_messenger(_config(root), observe_only=True)
 
 
 def _reports_setup_errors(command):
@@ -225,7 +226,7 @@ def resume(run_id: str,
            project: Path = ProjectOpt) -> None:
     """Continue a run from its Discord history while `adw serve` is NOT running
     (with `adw serve` running use `/adw resume` so a single process handles the run)."""
-    from adw.orchestration.runtime import resume_wait_reason
+    from adw.orchestration.context import resume_wait_reason
 
     root = _root(project)
 
@@ -383,7 +384,8 @@ def models_check(project: Path = ProjectOpt) -> None:
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = set(build_providers(cfg, catalog))  # what the runtime gets: a provider whose extra is missing is out
-    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
+    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy,
+                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
     if not available:

@@ -4,13 +4,32 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from adw.domain.envelope import Envelope, StoredMessage
 
 MessageHandler = Callable[[StoredMessage], Awaitable[None]]
 
 
+class CommandSink(Protocol):
+    """What a transport needs from the runtime to serve user commands (slash commands, the dashboard).
+
+    Defined here, next to the port, so a transport never has to import the runtime and the runtime never
+    has to import a transport.
+    """
+
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str) -> str: ...
+    async def answer(self, run: str | None, text: str, budget_usd: float | None) -> str: ...
+    async def cancel(self, run: str) -> str: ...
+    async def status(self, run: str | None) -> str: ...
+    async def resume_command(self, run: str) -> str: ...
+
+
 class Messenger(ABC):
+    #: The runtime serving user commands, when this transport exposes any (Discord slash commands). Set by the
+    #: process that owns the runtime once it exists; transports without user commands simply ignore it.
+    commands: CommandSink | None = None
+
     @abstractmethod
     async def start(self, on_message: MessageHandler) -> None:
         """Begin delivering every observed protocol message (including our own posts)."""

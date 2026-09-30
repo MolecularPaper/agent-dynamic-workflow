@@ -8,13 +8,14 @@ The same logic serves three kinds of division heads:
 
 from __future__ import annotations
 
+from adw.agents.prompting import render
 from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import Role
 from adw.gitops import naming
 from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
-from adw.orchestration.runtime import RunContext, render
 
 
 class DivisionLogic(AgentHandler):

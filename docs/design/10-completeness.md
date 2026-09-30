@@ -48,3 +48,29 @@
 ## 3. 이 환경에서 검증하지 못한 항목
 - 실제 LLM 호출(API 키 없음)과 Discord 게이트웨이 연동(discord.com 차단): 프로바이더와 전송 계층은 모의 객체로만 검증했다. 실연동 절차는 `09-operations.md` 2~3절에 있다.
 - Docker 데몬 실행: `tests/unit/test_sandbox.py`는 가짜 docker 스크립트로 CLI 호출 인자와 정리 경로만 검증한다.
+
+## 4. 적대적 검증(2026-09-30) 후속 과제
+6단계 회귀 검증(보안·버그·성능·아키텍처·코드 품질·문서)에서 확인되었으나 이번 범위에서 수정하지 않은 항목이다. 각 항목의 근거 위치와 미수정 사유를 함께 둔다. 우선순위는 검증 에이전트 두 개의 교차 검토에서 합의된 값이다.
+
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 판정 핸들러의 `reply_to` 멱등성 | 재처리 시 같은 SUBMISSION에 두 번 판정하지 않는 가드는 Director(`director.py::on_submission`)에만 있다. 다른 판정 핸들러는 메시지가 ack 전에 두 번 처리되면 LLM 판정을 다시 실행할 수 있다(비용 낭비, 판정 자체는 일관됨). | 핸들러 공통 기반(`orchestration/base.py`)에 "내 REVIEW가 이미 `reply_to`로 존재하면 건너뜀"을 두고, 같은 SUBMISSION 2회 처리 테스트를 역할별로 추가한다. REJECT 경로는 브랜치 리셋을 동반하므로 복구 의미를 먼저 정한다. |
+| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(`09-operations.md`). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
+| P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 고쳐야 한다. | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
+| P3 | 메신저 경계의 오류 유형·재시도 | `ack` 실패 한 번이 메시지를 unacked로 남겨 재개 시 LLM 턴 전체를 다시 실행한다(`runtime.py::_mailbox`). | 전송 계층 예외를 `MessengerError`로 통일하고 `ack`·`post`에 한정된 재시도를 둔다. |
+| P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
+| P3 | 대시보드가 `Runtime` 전체를 요구 | 관찰 전용 모드도 `build_runtime(require_providers=False)`로 실행기·라우터·핸들러를 만든다(`desktop/controller.py::_start`). | 대시보드가 필요로 하는 읽기 인터페이스(`view`, `list_runs`, 설정)를 프로토콜로 분리하고 관찰 모드는 메신저와 git만으로 채운다. |
+| P3 | `Runtime`의 명령 응답 문장 | `answer`·`cancel`·`status`가 슬래시 명령과 대시보드에 그대로 보이는 문장을 만든다(프레젠테이션이 런타임에 있음). | 결과를 구조화된 값으로 돌려주고 문장은 전송 계층·대시보드가 만든다. |
+| P3 | 조립 코드 중복 | `cli.py`와 `desktop/controller.py`가 설정 로드·비밀값 export·메신저·런타임 조립을 각각 수행한다(순서도 다름: CLI는 export 후 load, 컨트롤러는 load 후 export). 메신저 생성은 이번에 `messaging/factory.py`로 합쳤다. | `agents/factory.py`에 `build_app(root, mode)` 하나를 두고 두 진입점이 그것만 호출한다. |
+| P3 | `runtime.py`·`server.py` 분할 | `runtime.py`는 라우팅·수명주기·조직 변경·LLM 호출·git 병합·전달의 6개 책임을, `server.py`는 보안 가드·run API·설정·데스크톱 패널을 한 클래스에 둔다. 이번에 `context.py`·`prompting.py`로 일부를 분리했다. | 책임별 모듈(`orgops.py`, `delivery.py`, `dashboard/routes_*.py`)로 나눈다. 테스트가 `rt._process`·`rt.handlers`에 의존하므로 공개 이름을 먼저 정한다. |
+| P3 | 에이전트 주소·work item 파싱 | `"mgr:"`, `"ldr:"` 등 접두어 리터럴과 `split(":")`·`split("/")`가 7개 파일 12곳에 있다. | `domain/address.py::Address(kind, dept, team, worker)`와 `parse`/`format`을 두고 `spec_for`, `display_name`, 권한 판정이 그것을 쓴다. |
+| P3 | 설정 항목 추가 비용 | 설정 항목 하나를 추가하면 `config.py`, `dashboard/settings.py`(라벨), `data.py::config_summary`, 페이지, 문서 08을 함께 고쳐야 한다. | pydantic 필드의 `description`을 라벨·요약의 단일 출처로 쓰고 `config_summary`는 모델을 순회한다. |
+| P3 | 패키징이 파일 배치에 묶임 | PyInstaller 엔트리가 `src/adw/desktop/app.py`의 사본이고 `agents/prompts/`에 `__init__.py`가 없어 frozen 환경의 `importlib.resources` 동작이 검증되지 않았다. | 프롬프트 디렉터리를 정규 패키지로 만들고 빌드 스크립트가 `adw.desktop.app:main`을 직접 가리키게 한다(Windows·macOS 빌드 PR에서 확인). |
+| P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`, `DashboardServer._summaries`를 직접 호출하고, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
+| P3 | `RunView` 재생성 | 핸들러 하나가 한 턴에 `RunView`를 3~6회 만들고, 생성마다 전체 이력을 색인한다. 측정값은 작다(5,000건 run에서 밀리초 단위). | 메시지 수·마지막 id를 키로 한 캐시(대시보드 개요와 같은 방식)를 `Runtime.view`에 둔다. |
+| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `runtime.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows CI에서 검증한다. |
+| P3 | Discord 전송률 버킷과 ack | 웹훅 버킷 키가 채널 단위이고 ack(리액션)도 메일박스 안에서 0.5건/초를 기다린다. 최악 경우(연속 게시 52건) 94초 지연이나 실제 run에서는 게시가 LLM 턴 간격으로 분산된다. | 스레드별 버킷과 ack 배치(별도 태스크)로 바꾼다. |
+| P3 | run 상세 폴링 전송량 | `/api/runs/<run>`이 5초마다 전체 응답(5,000건 run에서 약 392 KB)을 보낸다. git 호출은 3회로 사소하다. | `since=<message_id>` 증분 응답 또는 ETag를 둔다. |
+
+이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
+

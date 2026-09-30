@@ -27,15 +27,14 @@ from typing import Any
 
 import yaml
 
-from adw.config import AdwConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, SetupError  # noqa: F401 - SECRET_HINTS re-exported
 
 log = logging.getLogger(__name__)
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
-# of Worker commands and docker (it imports this constant), so a value stored here never reaches them. It also
-# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
-SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+# A name must look like a secret (SECRET_HINTS, defined in adw.config): these are the words tools/shell.py::
+# scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
+# them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
 MAX_VALUE_CHARS = 4096
 HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 

@@ -10,6 +10,7 @@ import functools
 import re
 from typing import Any
 
+from adw.gitops import naming
 from adw.gitops.service import GitError, GitService
 from adw.tools.base import Tool, ToolDenied, schema
 
@@ -17,7 +18,7 @@ _SAFE_REF = re.compile(r"^[A-Za-z0-9._/@^~-]+$")
 
 
 def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
-    allowed_prefix = f"adw/{run}/"
+    allowed_prefix = naming.run_prefix(run)
 
     def check(ref: str) -> str:
         if not ref or ref.startswith("-") or not _SAFE_REF.match(ref) or ".." in ref:

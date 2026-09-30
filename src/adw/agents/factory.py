@@ -73,7 +73,8 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     if require_providers and sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
         raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
                          "or set tools.sandbox.kind to none")
-    router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy)
+    router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy,
+                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
     git = GitService(project_root, cfg.worktree_root(project_root))
     return Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router,

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from adw.agents.prompting import render
 from adw.agents.schemas import DeptPlan, FeedbackRouting, ReviewDecision, RevisedTeamProposal
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import slugify
 from adw.domain.work import depth
 from adw.gitops import naming
 from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.context import RunContext
 from adw.orchestration.division import DivisionLogic
-from adw.orchestration.runtime import RunContext, render
 
 
 class PlannerAgent(AgentHandler):

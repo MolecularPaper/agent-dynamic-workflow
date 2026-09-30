@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import re
 
+from adw.agents.prompting import render
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
 from adw.orchestration.base import AgentHandler
+from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
 from adw.orchestration.orgchanges import apply_changes
-from adw.orchestration.runtime import RunContext, render
 from adw.orchestration.status import render_status
 
 ME = "director"

@@ -9,12 +9,14 @@ Rules:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from adw.config import SetupError
 from adw.domain.org import ModelRequirement, OrgRegistry
+from adw.errors import SetupError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 
+CLAUDE_KINDS = frozenset({"anthropic", "claude_code"})
 QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 
 
@@ -30,7 +32,10 @@ class Selection:
 
 class ModelRouter:
     def __init__(self, catalog: ModelCatalog, available_providers: set[str], management_model: str,
-                 strategy: str = "balanced"):
+                 strategy: str = "balanced", provider_kinds: Mapping[str, str] | None = None):
+        """``provider_kinds`` maps a provider name to its configured ``kind``; the Management model must belong
+        to a Claude provider (kind ``anthropic`` or ``claude_code``). Without the mapping the provider *name*
+        ``anthropic`` is trusted, which is what the packaged catalog and tests use."""
         self.catalog = catalog
         self.available = available_providers
         self.management_model = management_model
@@ -39,9 +44,12 @@ class ModelRouter:
             info = catalog.get(management_model)
         except KeyError as exc:
             raise SetupError(f"models.management_model: {exc.args[0]}") from exc
-        if info.provider != "anthropic" and "fake" not in available_providers:
-            raise SetupError(f"models.management_model: {management_model} is not a Claude (anthropic) model; "
-                             "the Management agents run on Claude only")
+        kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
+            "anthropic" if info.provider == "anthropic" else None)
+        if kind not in CLAUDE_KINDS and "fake" not in available_providers:
+            raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
+                             f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
+                             "(a provider of kind anthropic or claude_code)")
         if info.performance_score is None:
             raise SetupError(f"models.management_model: {management_model} has no performance_score in the catalog "
                              "(set it in .adw/models.yaml); the score bounds the models of the lower tiers")

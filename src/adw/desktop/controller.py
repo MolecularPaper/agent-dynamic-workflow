@@ -122,9 +122,10 @@ class AppController:
 
     # ------------------------------------------------------------------ runtime
     def _discord_messenger(self, cfg: AdwConfig, mode: str):
-        from adw.messaging.discord_transport import DiscordMessenger
+        """Default messenger factory: the transport named by ``messenger.type`` (Discord in production)."""
+        from adw.messaging.factory import build_messenger
 
-        return DiscordMessenger(cfg.messenger.discord, register_commands=mode == "serve")
+        return build_messenger(cfg, observe_only=mode != "serve")
 
     async def start_runtime(self, mode: str | None = None) -> dict[str, Any]:
         """Start the runtime in the background; the page polls ``status()`` until it is running or

@@ -92,6 +92,23 @@ class RunView:
                 out[env.work_item] = env
         return out
 
+    def issued_items(self) -> list[Envelope]:
+        """The first WORK_ORDER or TASK of every work item, in issue order (the status document, the dashboard
+        and the run detail all list the items this way)."""
+        out: list[Envelope] = []
+        seen: set[str] = set()
+        for env in self.envelopes:
+            wi = env.work_item
+            if wi and wi not in seen and env.type in (MsgType.WORK_ORDER, MsgType.TASK):
+                seen.add(wi)
+                out.append(env)
+        return out
+
+    def open_questions(self, *, kind: str | None = None) -> list[Envelope]:
+        """QUESTIONs without a reply (to anyone), optionally only those of ``payload.kind``."""
+        return [q for q in self.of_type(MsgType.QUESTION)
+                if (kind is None or q.payload.get("kind") == kind) and not self.replies_to(q.id)]
+
     def is_approved(self, work_item: str) -> bool:
         env = self.latest_state(work_item)
         return env is not None and env.type == MsgType.REVIEW and env.verdict == Verdict.APPROVE
