@@ -54,7 +54,7 @@
 ## 6. 성능 서열 규칙(`src/adw/llm/router.py`)
 - `performance_score`는 운영자가 카탈로그에 기록하는 순위 값이다. 벤치마크 결과가 아니다.
 - 적용 규칙
-  - Management 모델은 Anthropic 프로바이더의 모델이어야 한다. 다른 모델을 지정하면 `ModelRouter` 생성 단계에서 거부한다.
+  - Management 모델은 kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델이어야 한다. 프로바이더 이름이 아니라 `models.providers.<name>.kind`로 판정하므로, 이름이 `anthropic`이어도 `kind: openai_compat`이면 `ModelRouter` 생성 단계에서 `SetupError`로 거부한다.
   - Department 에이전트의 점수는 Management 모델 점수보다 낮아야 한다.
   - Team 에이전트의 점수는 소속 Department Manager의 점수보다 낮아야 한다. Manager가 Division을 겸임하면 Management 점수보다 낮아야 한다.
 - 예시(Anthropic 키만 있는 경우, `adw models check` 실제 출력)

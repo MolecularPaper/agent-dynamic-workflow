@@ -44,8 +44,18 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | [09-operations](09-operations.md) | 설치, Discord 설정, 운영 절차, 관리자 대시보드, 검증 한계 |
 | [10-completeness](10-completeness.md) | 기획서·설계 항목별 구현 위치와 검증 테스트 대응표 |
 | [references](references.md) | 출처 목록 |
-| [open-questions](open-questions.md) | 사용자 확인이 필요한 항목 |
-| [plan](plan.md) | 승인된 설계 계획(원본) |
+| [open-questions](open-questions.md) | 사용자 확인이 필요한 항목과 결정 기록 |
+| [plan](plan.md) | 승인된 설계 계획(원본, 2026-09-23. 현행과의 차이는 아래 6절) |
+| `docs/ops/` | 개발 세션의 운영 기록(응답 가능 시간대, 예약 점검). ADW 운영 절차가 아니다 |
+
+### 용어 대응
+| 한국어 | 식별자·영어 | 설명 |
+|---|---|---|
+| 작업지시 | `WORK_ORDER`, work order | Division이 Department에 보내는 지시(02 문서) |
+| 작업용 브랜치 | run branch, `adw/<run>/_base` | PR의 head가 되는 run 단위 통합 브랜치(05 문서) |
+| 부서, 부서장 | Department, Manager | 문서는 Department·Manager로 통일한다 |
+| 재개 | resume(`/adw resume`, `adw resume`, `/api/runs/{run}/resume`) | 미처리(ack되지 않은) 메시지의 재전달 |
+| 콘솔 메신저 | `adw run --local`의 `ConsoleMessenger` | `InMemoryMessenger`를 상속해 게시물을 표준 출력에 찍는 개발용 전송 계층. `messenger.type: memory`는 테스트의 `InMemoryMessenger`이다 |
 
 ## 5. 구현 위치
 | 영역 | 경로 |
@@ -55,16 +65,33 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 메신저 | `src/adw/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
 | 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
 | 에이전트 실행 | `src/adw/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, 프롬프트: `agents/prompts/*.md`) |
-| LLM | `src/adw/llm/` (카탈로그: `resources/models.yaml`) |
-| 도구 | `src/adw/tools/` |
-| Git | `src/adw/gitops/` |
+| 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
+| 에이전트 스키마 | `src/adw/agents/schemas.py`(판정·계획·제안의 pydantic 모델. `submit` 도구의 입력 스키마) |
+| LLM | `src/adw/llm/` (`base.py`: 프로바이더 프로토콜과 오류, `catalog.py`·`router.py`, 어댑터 `anthropic_provider.py`·`claude_code_provider.py`·`openai_compat_provider.py`·`gemini_provider.py`·`fake_provider.py`; 카탈로그: `resources/models.yaml`) |
+| 도구 | `src/adw/tools/` (`base.py`: `Tool`·`ToolBox`·감사, `permissions.py`: 역할별 도구 세트, `fs.py`, `gitread.py`, `shell.py`) |
+| Git | `src/adw/gitops/` (`naming.py`, `service.py`, `pr.py`) |
 | CLI | `src/adw/cli.py` |
-| 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: HTTP), 페이지 `src/adw/resources/dashboard.html` |
-| 테스트 | `tests/unit/`, `tests/integration/` |
+| 프로젝트 초기화·비밀값 | `src/adw/project.py`(`adw init`), `src/adw/secrets.py`(`$ADW_HOME/secrets.yaml`) |
+| 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: HTTP, `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/adw/resources/dashboard.html` |
+| 데스크톱 프로그램 | `src/adw/desktop/` (`app.py`: 진입점, `controller.py`: 프로젝트·런타임 제어), `scripts/build_desktop.py` |
+| 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
 ## 6. 계획 대비 변경 사항
 | 계획 | 구현 | 사유 |
 |---|---|---|
 | Division별 텍스트 채널에 Department 스레드를 둔다. | **Department별 채널**(`adw-dept-<dept>`)에 작업지시 스레드를 둔다. | Department가 Division 사이를 이동해도(HR의 재편) 채널 라우팅이 바뀌지 않는다. 조직 조회 없이 work item만으로 경로를 결정할 수 있다. |
-| Team 모델 상한을 Department 에이전트 전체로 둔다. | Team 모델 상한을 **Department의 Manager(부서장) 점수**로 둔다. | Planner가 저가 모델로 선택되면 Team이 선택할 모델이 없어지는 문제가 테스트에서 확인되었다. |
+| Team 모델 상한을 Department 에이전트 전체로 둔다. | Team 모델 상한을 **Department Manager의 점수**로 둔다. | Planner가 저가 모델로 선택되면 Team이 선택할 모델이 없어지는 문제가 테스트에서 확인되었다. |
 | `domain/proposals.py`, `config/*.yaml` | 제안 스키마는 `agents/schemas.py`에, 기본 설정은 `src/adw/resources/`에 둔다. | 패키지 배포 시 리소스를 함께 포함하기 위함이다. |
+| `orchestration/{review_loop,escalation,budget,recovery}.py` 등 세분 모듈 | 검토 루프·에스컬레이션은 `orchestration/base.py`, 예산·재개는 `runtime.py`·`context.py`에 있다. | 모듈 수를 줄였다. 책임별 분할은 10 문서 4절의 후속 과제이다. |
+| Telegram 등 추가 전송 계층 없음 | Discord만 구현. `messenger.type: memory`는 테스트용이다. | 사용자 결정(Discord만). 추가 방법은 아래 7절 |
+| Management 기본 모델 `claude-opus-5` | `claude-opus-5-5` | 사용자 결정(2026-09-25, `open-questions.md` 1번) |
+| 계획에 없던 기능 | GitLab MR, Docker 샌드박스, Claude Code 로그인 프로바이더, 관리자 대시보드, 데스크톱 프로그램, 비밀값 저장소 | 사용자 추가 요청(2026-09-25~27). 각각 05·07·08·09 문서 |
+
+## 7. 확장 지점
+| 과업 | 고칠 파일 | 등록 위치 | 추가할 테스트 |
+|---|---|---|---|
+| LLM 프로바이더 추가 | `llm/<name>_provider.py`(`LLMProvider` 또는 `AgentLoopProvider` 구현, 일시 오류는 `TransientLLMError`, 지출은 `LLMError.usage/usd`) | `config.py::ProviderConfig.kind` Literal, `agents/factory.py::build_providers` 분기, `secrets.py::secret_names`(키 변수), `dashboard/settings.py`·`dashboard.html`(kind 선택지), 카탈로그 `resources/models.yaml`의 `provider` 이름 | `tests/unit/test_executor_and_providers.py`(모의 클라이언트로 요청 형태), 라우터 선택 테스트 |
+| 메신저 전송 계층 추가 | `messaging/<name>_transport.py`(`Messenger` 구현: `start`·`post`·`ack`·`history`·`load_run`·`close`; 사용자 명령을 받으면 `commands: CommandSink` 호출) | `config.py::MessengerConfig.type` Literal과 설정 모델, `messaging/factory.py::build_messenger` 분기 | `tests/unit/test_messaging.py`와 같은 봉투 왕복·라우팅 테스트, `tests/integration/test_architecture_regressions.py`의 팩토리 테스트 |
+| 도구 추가 | `tools/<module>.py`에 `Tool`(이름, 설명, 스키마, 핸들러) | `tools/permissions.py::toolbox_for`의 역할별 목록. 쓰기 도구는 Worker에게만 | `tests/unit/test_tools_and_git.py`(샌드박스·거부 경로), `ToolAudit`로 "쓰기는 Worker만" |
+| 메시지 유형 추가 | `domain/envelope.py::MsgType`; 상태 이벤트이면 `domain/work.py::is_state_event`와 `RunView` | 처리할 역할 핸들러의 `handle` 분기, `discord_transport.py::resolve_destination`(채널 규칙은 work item 기준이라 보통 변경 없음), 02 문서 표 | 핸들러 단위 테스트와 `tests/integration/test_e2e_run.py` 시나리오 |
+| 설정 항목 추가 | `config.py`의 pydantic 필드(제약은 `Field`) | `dashboard/settings.py`의 라벨, `data.py::config_summary`, `resources/adw.example.yaml`, 08 문서 2절 표 | `tests/unit/test_config_edge_cases.py` |

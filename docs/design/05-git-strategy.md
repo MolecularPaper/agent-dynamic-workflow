@@ -11,7 +11,7 @@
 - git은 ref를 파일로 저장하므로 `a/b`와 `a/b/c` 브랜치는 공존할 수 없다(출처 R8).
   - 통합 브랜치의 리프 이름을 `_base`/`_dept`/`_team`으로 두어 어떤 브랜치 이름도 다른 브랜치의 디렉터리 접두어가 되지 않게 했다.
   - 이 성질은 `tests/unit/test_tools_and_git.py::test_branch_names_never_collide`와 `test_branches_can_coexist_in_git`로 검증한다.
-- 구성 요소는 `[a-z0-9][a-z0-9.-]*`만 허용하고, `..`와 `.lock` 접미어는 거부한다.
+- 구성 요소는 `[a-z0-9][a-z0-9.-]*`만 허용하고, `..`, `.lock` 접미어, `.`로 끝나는 이름은 거부한다.
 - 생성 순서는 기획서와 같다: 사용자 브랜치 → 작업용 → Department → Team → Worker
 
 ## 2. 병합(`src/adw/gitops/service.py`)
@@ -21,7 +21,7 @@
   3. Department → 작업용: Division 승인 시
   4. 작업용 → 사용자 브랜치: PR
 - 통합 브랜치는 worktree 없이 병합한다.
-  1. `git merge-tree --write-tree --name-only`로 병합 트리를 계산하고 충돌을 판정한다(출처 R7). 이 옵션은 git 2.38 이상에서 사용할 수 있으며, 개발 환경은 2.43이다.
+  1. `git merge-tree --write-tree --name-only`로 병합 트리를 계산하고 충돌을 판정한다(출처 R7). 이 옵션은 git 2.38에서 추가되었으며(출처 R18), 개발 환경은 2.43이다.
   2. `git commit-tree <tree> -p <target> -p <source>`로 두 부모를 가진 병합 커밋을 만든다.
   3. `git update-ref refs/heads/<target> <new> <old>`로 반영한다. `<old>` 값을 비교해 동시 갱신을 방지한다(CAS).
 - 이미 포함된 브랜치는 병합하지 않는다(`is_ancestor`).
@@ -36,6 +36,7 @@
 | Team → Department | Manager의 `can_merge` 사전 확인 | `REVIEW(FEEDBACK, conflict.sync_ref=Department 브랜치)`를 보낸다. Leader가 동기화 과제 `S<n>`을 만든다. |
 | Department → 작업용 | Division의 `can_merge` 사전 확인 | `REVIEW(FEEDBACK, conflict.sync_ref=작업용 브랜치)`를 보낸다. Manager, Leader를 거쳐 동기화 과제를 만든다. |
 
+- `can_merge`는 `merge`와 같은 `_merge_tree`를 쓰므로 같은 입력에 같은 답을 준다. merge-tree 자체가 실패하면(손상된 객체 등) "병합 가능"이 아니라 `GitError`로 끝나므로 검토 턴을 소모하지 않는다(`tests/integration/test_quality_regressions.py`).
 - 동기화 과제에서는 sync_ref를 Worker 브랜치에 병합하므로, 이후 상향 병합이 충돌 없이 진행된다.
 - Worker 제출 시 해당 파일에 충돌 마커(`<<<<<<<`, `=======`, `>>>>>>>`)가 남아 있으면 제출을 거부한다(`files_with_markers`).
 - 모든 파일 수정은 Worker가 한다. Runtime은 `git merge`를 실행해 충돌 마커를 남기는 일까지만 한다.

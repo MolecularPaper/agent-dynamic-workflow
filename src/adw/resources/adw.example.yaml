@@ -1,4 +1,5 @@
-# ADW project configuration (.adw/config.yaml). Secrets are read from environment variables only.
+# ADW project configuration (.adw/config.yaml). Secrets are never written here: set them as environment
+# variables or in the dashboard's 'API keys & tokens' page (stored in $ADW_HOME/secrets.yaml, exported at start).
 project: my-project
 
 messenger:
@@ -72,4 +73,4 @@ checks:
   commands: ["python -m pytest -q"]     # run on the run branch before the final report
 
 rules:
-  paths: ["AGENTS.md", ".adw/rules"]    # injected into every agent's system prompt
+  paths: ["AGENTS.md", ".adw/rules"]    # quoted into every agent's user prompt as repository data (never system instructions)

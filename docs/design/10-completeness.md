@@ -1,6 +1,6 @@
 # 10. 기능 완성도 점검표
 
-기획서(`docs/Agent_Workflow.md`)와 승인된 설계 계획(`plan.md`)의 요구 항목을 구현 위치와 검증 테스트에 대응시킨 표이다. 점검 기준일은 2026-09-26이며, 대상은 `main`에 병합된 PR #1~#4와 이 문서를 추가한 PR이다.
+기획서(`docs/Agent_Workflow.md`)와 승인된 설계 계획(`plan.md`)의 요구 항목을 구현 위치와 검증 테스트에 대응시킨 표이다. §1~§3의 점검 기준일은 2026-09-26(대상: `main`에 병합된 PR #1~#4와 이 문서를 추가한 PR)이고, §4(적대적 검증 후속 과제)는 2026-09-30~10-01 기준이다.
 
 ## 1. 기획서 항목
 
@@ -9,7 +9,7 @@
 | Director 1~3 | 지시 파악, HR 전파, HR 완료 대기 | `orchestration/director.py` `on_directive`·`_analyze`(모호하면 QUESTION) → `ORG_ASSESS_REQUEST`; `on_org_assessment`에서 이어감 | `tests/integration/test_e2e_run.py::test_full_workflow` |
 | Director 4 | Division별 작업 지시 | `on_org_assessment`: `DispatchPlan`(DAG 검증, id 형식 검증) → `schedule()`가 `ready()` 순서로 `WORK_ORDER` 발행 | 같은 테스트(W2가 W1 이후에 시작) |
 | Director 5 | Division 결과 검토, 승인/피드백 | `on_submission`: `DirectorReview`(APPROVE/FEEDBACK만), 후속 작업지시 `normalize_follow_ups` | `test_full_workflow`(W1 FEEDBACK → APPROVE), `tests/unit/test_org_and_router.py`의 follow-up 테스트 |
-| Director 6 | 모든 Division 승인 시 병합 | Division 승인 시점에 Department 브랜치가 작업용 브랜치에 병합되고(`division.py`), Director는 병합 커밋의 first-parent diff를 검토 | `test_full_workflow`의 MERGE_NOTICE 순서 검증 |
+| Director 6 | 모든 Division 승인 시 병합 | Division 승인 시점에 Department 브랜치가 작업용 브랜치에 병합되고(`division.py`), Director는 `view_diff(base='<commit>^1', head='<commit>')` 도구로 병합 커밋의 first-parent diff를 검토하도록 지시받는다(`director.py`의 'How to inspect') | `test_full_workflow`의 MERGE_NOTICE 순서 검증 |
 | Director 7 | 사용자에게 상세 보고 | `finalize`: 최종 checks 실행 → `FinalReport` → push·PR 생성 → `FINAL_REPORT` | `test_full_workflow`(pr_url), `tests/unit/test_gitlab.py` |
 | Director 8 | 워크플로우 현황 문서 작성·갱신 | `STATUS` 메시지(`log` 수신)와 `orchestration/status.py::render_status`; `adw status --export`, `/adw status`, 대시보드 "상태 문서" | `tests/unit/test_cli.py::test_status_and_cancel_do_not_need_llm_keys` |
 | Division 1~5 | Department 지시, 검토(승인/거부/피드백), 병합, Director 제출, 피드백 하향 전파 | `orchestration/division.py` `DivisionLogic`: `DIVISION_PLAN`(내부 의존성), `on_submission`(REJECT 시 `reset_branch`), `MERGE_NOTICE`, `on_director_review`(`division_route_feedback`) | `test_full_workflow`, `test_department_merge_race_sends_the_leader_down_the_sync_path` |
@@ -38,8 +38,8 @@
 | Claude 구독(Claude Code) 실행, 사용량 한도 정지·재개 | `llm/claude_code_provider.py`, `Runtime._pause_for_usage_limit` | `tests/unit/test_claude_code_provider.py` |
 | 모델 카탈로그·자동 선택 | `llm/catalog.py`, `llm/router.py`, `adw models sync` | `test_org_and_router.py`, `test_cli.py` |
 | 허용목록 명령, 프로세스 그룹 종료, Docker 격리 | `tools/shell.py` | `tests/unit/test_sandbox.py` |
-| 설정 오류 한 줄 보고 | `config.SetupError` | `test_cli.py`, `test_factory.py` |
-| CLI | `adw init/serve/dashboard/run/status/resume/cancel/org show/models list·sync·check` | `test_cli.py` |
+| 설정 오류 한 줄 보고 | `errors.SetupError`(`config`가 재수출) | `test_cli.py`, `test_factory.py` |
+| CLI | `adw init/serve/dashboard/desktop/run/status/resume/cancel/org show/models list·sync·check`(옵션은 `adw <cmd> --help`) | `test_cli.py` |
 | CI·코드 리뷰 | `.github/workflows/ci.yml`, `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml` | PR #1~#4 |
 | 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`, `adw dashboard`, `adw serve --dashboard` | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run`; 페이지 JavaScript는 `tests/browser/test_run_page.py`(headless Chromium) |
 | 대시보드에서 설정·비밀값 관리(2026-09-27 사용자 요청 2) | `dashboard/settings.py`(스키마 기반 폼, 검증 후 `.adw/config.yaml` 기록), `secrets.py`(`$ADW_HOME/secrets.yaml`, 0600, 환경 변수 내보내기), `GET/POST /api/settings`, `GET/POST /api/secrets` | `tests/unit/test_secrets.py`, `tests/unit/test_desktop.py::test_settings_*`, `test_secrets_endpoint_*`, `tests/browser/test_desktop_page.py` |
@@ -55,7 +55,7 @@
 | 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
 |---|---|---|---|
 | P3 | 판정 핸들러의 `reply_to` 멱등성 | 재처리 시 같은 SUBMISSION에 두 번 판정하지 않는 가드는 Director(`director.py::on_submission`)에만 있다. 다른 판정 핸들러는 메시지가 ack 전에 두 번 처리되면 LLM 판정을 다시 실행할 수 있다(비용 낭비, 판정 자체는 일관됨). | 핸들러 공통 기반(`orchestration/base.py`)에 "내 REVIEW가 이미 `reply_to`로 존재하면 건너뜀"을 두고, 같은 SUBMISSION 2회 처리 테스트를 역할별로 추가한다. REJECT 경로는 브랜치 리셋을 동반하므로 복구 의미를 먼저 정한다. |
-| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(`09-operations.md`). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
+| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(09 문서 2절 6항). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
 | P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 고쳐야 한다. | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
 | P3 | 메신저 경계의 오류 유형·재시도 | `ack` 실패 한 번이 메시지를 unacked로 남겨 재개 시 LLM 턴 전체를 다시 실행한다(`runtime.py::_mailbox`). | 전송 계층 예외를 `MessengerError`로 통일하고 `ack`·`post`에 한정된 재시도를 둔다. |
 | P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
@@ -86,8 +86,15 @@
 | P3 | 내부 API의 타입 주석 | pyright strict 기준 매개변수 타입 누락 21건, 제네릭 인자 누락 16건(핸들러 `__init__(rt)`, `apply_org(mutate)`, `server.py`의 `runtime`/`controller`, `asyncio.Task` 등). | 경계 시그니처부터 주석을 채우고 `pyproject.toml`의 pyright 설정을 `standard`에서 단계적으로 올린다. |
 | P3 | 시간 기반 테스트 | `tests/unit/test_dashboard.py`의 `sleep` 기반 순서 의존 2곳(그 외 `sleep` 사용은 상한이 있는 폴링으로 확인됨). | `asyncio.Event` 기반 동기화로 바꾼다. |
 | P3 | 테스트 품질 | `pytest.raises`에 `match`가 없는 단언, 공개 함수 중 테스트가 없는 경로(`health()`의 live 경로, `org_of`), 비공개 멤버 조작(4절 항목과 동일). | 부정 경로 테스트를 보강하고 `match`를 채운다. |
-| P3 | Discord 상수 | `discord_transport.py`의 1990(본문 상한), 60·10080(자동 보관 분) 리터럴. | 이름 있는 상수로 둔다. |
+| P3 | Discord 상수 | `discord_transport.py`의 1990(본문 상한), 60(게이트웨이 준비 대기 초), 10080(스레드 자동 보관 분) 리터럴. | 이름 있는 상수로 둔다. |
 | P3 | 팀에 Worker가 없는 경우 | `team.py`의 충돌 해결 과제 생성이 `team.workers[0]`을 읽는다. 조직 모델이 Worker 없는 팀을 허용하는지에 따라 `IndexError` 가능성이 있다(두 감사자 모두 범위 밖으로 표시). | `OrgRegistry.add_team`이 최소 1명을 보장하는지 확인하고, 아니면 `WORKER_PROPOSAL` 경로로 돌린다. |
+
+### 4.2 6단계(문서) 검증에서 미룬 항목
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 절 번호 평문 참조 | 문서 간 참조가 "09 문서 7절"처럼 절 번호 평문이다(9곳 이상). 절이 추가되면 참조가 조용히 어긋난다. | 절 제목에서 파일 경로 괄호를 본문으로 내려 앵커를 안정화하고 `[09 §7](09-operations.md#7-관리자-대시보드)` 형태의 링크로 바꾼다. |
+| P3 | 후속 과제 표의 번호·선행 조건 | 4절의 행에 식별 번호와 선행 조건 열이 없어 착수 순서를 정하기 어렵다. | `F-1…` 번호와 "영향 범위·선행 조건" 열을 추가한다. |
+| P3 | 용어 대응표 범위 | 00 문서의 용어 대응표는 5개 항목이다. 판정·메시지 유형·역할 전체의 한국어·영어 대응은 02·03 문서에 흩어져 있다. | 00 문서의 표를 전체 용어로 확장한다. |
 
 이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
 

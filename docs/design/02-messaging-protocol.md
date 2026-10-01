@@ -31,7 +31,7 @@ calc.py 구현
 | `usage` | 해당 턴의 모델, 토큰, 비용. 비용 집계에 사용한다. |
 
 - **크기 제한**
-  - Discord 메시지 본문은 2,000자로 제한된다.
+  - Discord 메시지 본문은 2,000자로 제한된다(출처 R17).
   - 초과하면 JSON을 `envelope.json` 첨부 파일로 보내고, 본문에는 요약만 둔다.
   - 코드 diff는 첨부하지 않고 브랜치와 커밋 SHA로만 참조한다.
 - **판정 범위(`scope`)**
@@ -76,7 +76,7 @@ calc.py 구현
 | work item 없음 또는 Division 단위(`W1`) | `adw-runs` 포럼 | 게시글 `<run>` |
 | Department 이하(`W1/<dept>/…`) | `#adw-dept-<dept>` | `<run> · W1/<dept>` |
 
-- 명령: `#adw-control`의 slash command로 `/adw run base instruction`, `/adw answer text [run] [budget_usd]`, `/adw cancel run`, `/adw status [run]`을 받는다. slash command에는 privileged intent가 필요 없다(출처 R5).
+- 명령: `#adw-control`의 slash command로 `/adw run base instruction`, `/adw answer text [run] [budget_usd]`, `/adw cancel run`, `/adw status [run]`, `/adw resume run`을 받는다(인자는 이름으로 지정한다). slash command에는 privileged intent가 필요 없다(출처 R5).
 - 화자 표시: 채널 webhook의 `username`/`avatar_url` 오버라이드로 에이전트별 이름을 표시한다(출처 R4). 에이전트가 동적으로 생성되므로 에이전트마다 봇 계정을 만들 수 없기 때문이다.
 - 본문 읽기: webhook 메시지와 사용자 메시지의 본문을 읽기 위해 MESSAGE_CONTENT privileged intent를 켠다(출처 R5, R6). 사용자 수가 10,000명 미만인 앱은 Developer Portal에서 켤 수 있다(출처 R5).
 - Discord 스레드는 중첩할 수 없다. 따라서 Team과 Worker의 대화는 Department 스레드 안에서 `to` 주소로 구분한다.
