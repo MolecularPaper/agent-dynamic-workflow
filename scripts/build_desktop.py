@@ -25,18 +25,13 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
+# The same table the desktop status reports (`optional_sdks`), so the release smoke test checks exactly what
+# this script collected.
+from adw.llm.optional import OPTIONAL_SDKS, FindSpec, installed
+
 ROOT = Path(__file__).resolve().parent.parent
-
-# Optional provider packages: import name, the extra that installs it, what the executable loses without it.
-OPTIONAL = (
-    ("claude_agent_sdk", "claude-code", "models.providers.<name>.kind: claude_code (Claude Code login)"),
-    ("google.genai", "gemini", "models.providers.<name>.kind: gemini"),
-)
-
-FindSpec = Callable[[str], object | None]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,14 +49,7 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
          find_spec: FindSpec = importlib.util.find_spec) -> tuple[list[str], list[str], list[str]]:
     """The PyInstaller command line, the notes about optional packages the executable will not contain, and
     the required modules among them (``--require``) that are missing."""
-
-    def installed(module: str) -> bool:
-        try:
-            return find_spec(module) is not None
-        except (ImportError, ValueError):  # a dotted name whose parent package is not installed
-            return False
-
-    has_webview = installed("webview")
+    has_webview = installed("webview", find_spec)
     windowed = (args.windowed or has_webview) and not args.console and platform in ("win32", "darwin")
     cmd = [
         str(ROOT / "scripts/adw_desktop_entry.py"),
@@ -71,27 +59,30 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
         "--workpath", str(ROOT / "build/pyinstaller"),
         "--specpath", str(ROOT / "build/pyinstaller"),
         # every ADW module (providers and handlers are imported lazily) and every packaged data file
-        # (resources/*.yaml, dashboard.html, agents/prompts/*.md). Optional SDKs are picked up through these
-        # imports as plain modules; nothing collects their data directories (claude_agent_sdk/_bundled).
+        # (resources/*.yaml, dashboard.html, agents/prompts/*.md)
         "--collect-submodules", "adw",
         "--collect-data", "adw",
         "--exclude-module", "tkinter",
     ]
     if has_webview:
         cmd += ["--collect-all", "webview"]
-    if windowed:
-        cmd.append("--windowed")
     notes, missing = [], []
-    for module, extra, feature in OPTIONAL:
-        if installed(module):
+    for module, extra, kind in OPTIONAL_SDKS:
+        if installed(module, find_spec):
+            # modules only: the SDK's data directory (claude_agent_sdk/_bundled, a 230 MB copy of the claude
+            # CLI) stays out; the provider runs the CLI installed on the machine
+            cmd += ["--collect-submodules", module]
             continue
-        notes.append(f"note: {module} is not installed, so the executable will not support {feature}; "
-                     f"install the '{extra}' extra (uv sync --extra {extra}) to include it")
+        notes.append(f"note: {module} is not installed, so the executable will not support "
+                     f"models.providers.<name>.kind: {kind}; install the '{extra}' extra "
+                     f"(uv sync --extra {extra}) to include it")
         if module in args.require:
             missing.append(module)
     for module in args.require:
-        if module not in {m for m, _, _ in OPTIONAL} and not installed(module):
+        if module not in {m for m, _, _ in OPTIONAL_SDKS} and not installed(module, find_spec):
             missing.append(module)
+    if windowed:
+        cmd.append("--windowed")
     return cmd, notes, missing
 
 

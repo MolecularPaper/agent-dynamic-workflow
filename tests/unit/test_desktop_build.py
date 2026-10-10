@@ -3,7 +3,9 @@
 Found on the first `desktop-build.yml` run (2026-10-10): the workflow installed only the desktop and build extras,
 so the executables refused ``models.providers.<name>.kind: claude_code`` at runtime start ("provider kind claude_code
 needs claude-agent-sdk"), although the operations document presents the Claude Code login as supported by the
-executable. The build script now reports what it leaves out and fails on ``--require``; the workflow requires the SDK.
+executable. Three gates now cover the path: the build script collects the installed SDKs and fails on ``--require``
+when one is missing (the build machine), the desktop status reports ``optional_sdks`` from inside the process (the
+executable itself), and the workflow's smoke test reads that field from the built file.
 """
 
 from __future__ import annotations
@@ -11,8 +13,11 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-import pytest
 import yaml
+
+from adw.desktop.controller import AppController
+from adw.llm.optional import OPTIONAL_SDKS, installed_sdks
+from adw.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,22 +40,29 @@ def _everything(name: str) -> object:
     return object()
 
 
+def _collected(cmd: list[str], option: str) -> list[str]:
+    return [cmd[i + 1] for i, arg in enumerate(cmd) if arg == option]
+
+
 def test_plan_names_the_optional_sdks_the_executable_leaves_out():
     build = _build_script()
     cmd, notes, missing = build.plan(build.parse_args([]), platform="linux", find_spec=_nothing)
-    assert "--collect-submodules" in cmd and "--windowed" not in cmd and "--collect-all" not in cmd
-    assert [n for n in notes if "claude_agent_sdk" in n and "--extra claude-code" in n and "claude_code" in n]
-    assert [n for n in notes if "google.genai" in n and "--extra gemini" in n]
+    assert _collected(cmd, "--collect-submodules") == ["adw"] and "--windowed" not in cmd
+    assert "--collect-all" not in cmd
+    assert [n for n in notes if "claude_agent_sdk" in n and "--extra claude-code" in n and "kind: claude_code" in n]
+    assert [n for n in notes if "google.genai" in n and "--extra gemini" in n and "kind: gemini" in n]
     assert missing == []  # nothing required: notes only
 
 
-def test_plan_is_quiet_about_installed_sdks_and_never_collects_their_data_directories():
+def test_plan_collects_an_installed_sdk_as_modules_only():
     build = _build_script()
     cmd, notes, missing = build.plan(build.parse_args(["--require", "claude_agent_sdk"]), platform="darwin",
                                      find_spec=_everything)
-    assert "--windowed" in cmd and cmd[cmd.index("--collect-all") + 1] == "webview"
-    assert "claude_agent_sdk" not in " ".join(cmd)  # the SDK's 230 MB bundled CLI stays out of the file
-    assert [n for n in notes] == [n for n in notes if "google.genai" in n]  # only the genuinely absent package
+    assert "--windowed" in cmd and _collected(cmd, "--collect-all") == ["webview"]
+    assert _collected(cmd, "--collect-submodules") == ["adw", "claude_agent_sdk"]  # explicit, not left to analysis
+    # never --collect-all / --collect-data for the SDK: its _bundled/ directory is a 230 MB copy of the claude CLI
+    assert "claude_agent_sdk" not in _collected(cmd, "--collect-all") + _collected(cmd, "--collect-data")
+    assert len(notes) == 1 and "google.genai" in notes[0]  # only the genuinely absent package
     assert missing == []
 
 
@@ -58,16 +70,32 @@ def test_require_fails_the_build_before_pyinstaller_runs(capsys):
     build = _build_script()
     rc = build.main(["--require", "claude_agent_sdk"], find_spec=_nothing)
     assert rc == 2
-    err = capsys.readouterr().err
-    assert "required module(s) not installed: claude_agent_sdk" in err
-    assert "pyinstaller" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "required module(s) not installed: claude_agent_sdk" in captured.err
+    assert "pyinstaller" not in captured.out  # main() returned before printing/running the PyInstaller command
 
 
-@pytest.mark.parametrize("module", ["claude_agent_sdk"])
-def test_release_workflow_installs_and_requires_the_claude_code_sdk(module):
+def test_installed_sdks_treats_a_missing_parent_package_as_absent():
+    assert installed_sdks(_nothing) == {module: False for module, _, _ in OPTIONAL_SDKS}
+    assert installed_sdks(_everything) == {"claude_agent_sdk": True, "google.genai": False}
+
+
+def test_the_desktop_status_reports_which_sdks_this_process_can_import(tmp_path):
+    ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+    sdks = ctl.status()["optional_sdks"]
+    assert set(sdks) == {module for module, _, _ in OPTIONAL_SDKS}
+    assert all(isinstance(v, bool) for v in sdks.values())
+    assert sdks == installed_sdks()  # the same probe the build script uses, run inside this process
+
+
+def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk():
     workflow = yaml.safe_load((ROOT / ".github/workflows/desktop-build.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["build"]["steps"]
-    sync = [s["run"] for s in steps if isinstance(s.get("run"), str) and s["run"].startswith("uv sync")]
-    build = [s["run"] for s in steps if isinstance(s.get("run"), str) and "build_desktop.py" in s["run"]]
+    runs = [s["run"] for s in steps if isinstance(s.get("run"), str)]
+    sync = [run for run in runs if run.startswith("uv sync")]
+    build = [run for run in runs if "build_desktop.py" in run]
+    smoke = [run for run in runs if "/api/app/status" in run]
     assert sync and all("--extra claude-code" in run and "--extra desktop" in run for run in sync)
-    assert build and all(f"--require {module}" in run for run in build)
+    assert build and all("--require claude_agent_sdk" in run for run in build)
+    # the built file, not the build machine, must report the SDK (the field the controller adds to the status)
+    assert smoke and all('"claude_agent_sdk": *true' in run and '"frozen": *true' in run for run in smoke)

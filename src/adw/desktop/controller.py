@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from adw.config import AdwConfig, SetupError
+from adw.llm.optional import installed_sdks
 from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore, adw_home
 
@@ -90,6 +91,9 @@ class AppController:
             "state_path": str(self.state_path),
             "home": str(Path.home()),
             "frozen": bool(getattr(sys, "frozen", False)),
+            # which optional provider SDKs this process (in an executable: this file) can import; the release
+            # smoke test reads it, so a build that silently dropped one fails there instead of at the user's
+            "optional_sdks": installed_sdks(),
         }
 
     def export_secrets(self) -> None:
