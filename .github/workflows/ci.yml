@@ -68,5 +68,7 @@ jobs:
       - name: Install Chromium for Playwright
         run: uv run --frozen playwright install --with-deps chromium
 
-      - name: Page tests
+      - name: Page tests (a missing or unlaunchable Chromium fails the job instead of skipping)
+        env:
+          ADW_REQUIRE_BROWSER: "1"
         run: uv run --frozen pytest tests/browser -q -rs

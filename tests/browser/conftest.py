@@ -5,6 +5,8 @@ real Chromium through Playwright (``uv sync --extra browser`` and ``uv run playw
 Without the ``playwright`` package or a launchable browser the whole directory is skipped, so the default
 ``pytest`` run stays dependency-free. ``ADW_TEST_CHROMIUM=/path/to/chrome`` points the tests at an existing
 Chromium when Playwright's own download is unavailable (offline machines, a bundled browser of another version).
+``ADW_REQUIRE_BROWSER=1`` (the CI ``browser`` job) turns both skips into failures: a job whose purpose is to run
+these tests in a real Chromium must go red, not green, when it cannot.
 """
 
 from __future__ import annotations
@@ -26,19 +28,26 @@ from adw.project import init_project
 from adw.secrets import SecretStore
 
 
+def _unavailable(reason: str) -> None:
+    """Skip by default; fail where the environment promises a browser (``ADW_REQUIRE_BROWSER=1``)."""
+    if os.environ.get("ADW_REQUIRE_BROWSER"):
+        pytest.fail(f"ADW_REQUIRE_BROWSER is set but {reason}", pytrace=False)
+    pytest.skip(reason)
+
+
 @pytest.fixture
 async def browser() -> AsyncIterator[Any]:
     try:
         from playwright.async_api import async_playwright
     except ImportError:
-        pytest.skip("browser tests need the 'browser' extra (uv sync --extra browser)")
+        _unavailable("browser tests need the 'browser' extra (uv sync --extra browser)")
     async with async_playwright() as p:
         override = os.environ.get("ADW_TEST_CHROMIUM")
         try:
             b = await p.chromium.launch(**({"executable_path": override} if override else {}))
         except Exception as exc:  # no browser downloaded for this playwright version
-            pytest.skip(f"no Chromium available for Playwright ({str(exc).splitlines()[0][:120]}); "
-                        "run `playwright install chromium` or set ADW_TEST_CHROMIUM")
+            _unavailable(f"no Chromium available for Playwright ({str(exc).splitlines()[0][:120]}); "
+                         "run `playwright install chromium` or set ADW_TEST_CHROMIUM")
         try:
             yield b
         finally:
