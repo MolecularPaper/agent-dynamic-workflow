@@ -63,6 +63,7 @@
 | `ADW_DASHBOARD_TOKEN` | 네트워크에 바인드한 대시보드의 조치 토큰(`dashboard.token_env`로 이름 변경 가능, 09 문서 7절) |
 | `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
+| `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `browser` job이 설정) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
 - 쓰기(`POST /api/settings`, `POST /api/secrets`)는 루프백 주소의 대시보드(데스크톱 앱은 항상 루프백)에서만 가능하다. `dashboard.host: 0.0.0.0`으로 네트워크에 노출한 대시보드에서는 설정·비밀값은 조치 토큰이 있어도 읽기 전용(403)이다. 그 경우 호스트에서 파일과 환경 변수를 직접 편집한다.
