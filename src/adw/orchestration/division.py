@@ -127,7 +127,7 @@ class DivisionLogic(AgentHandler):
             if not result.merged:  # raced with another merge
                 verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
-                                                     escalate_to="director")
+                                                     escalate_to="director", usage=usage)
                 if verdict == Verdict.REJECT:
                     await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
                 return

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from adw.agents.executor import Check
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
 from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
 
 if TYPE_CHECKING:
@@ -47,12 +47,15 @@ class AgentHandler:
 
     async def conflict_review(self, env: Envelope, view: RunView, work_item: str, reviewer: str, sync_ref: str,
                               files: list[str], *, comments: str = "merge conflict", escalate_to: str = "log",
-                              extra: dict[str, Any] | None = None) -> Verdict:
+                              extra: dict[str, Any] | None = None, usage: Usage | None = None) -> Verdict:
         """Answer a submission that cannot be merged. Normally a FEEDBACK carrying ``conflict`` (the submitter
         synchronizes with ``sync_ref`` and resubmits; not a quality round). The loop is bounded like quality
         rounds: once ``max_feedback_rounds`` conflict rounds were issued on this work item (another branch keeps
         landing first, or the synchronization keeps failing) the submission is REJECTed with an ESCALATION, so
-        the submitter restarts on the current ``sync_ref`` instead of burning turns until the budget is gone."""
+        the submitter restarts on the current ``sync_ref`` instead of burning turns until the budget is gone.
+
+        ``usage`` is the spend of the review turn that preceded the merge attempt (the merge-race path): the
+        ledger is the only cost record, so it rides on the REVIEW sent here or the budget never sees it."""
         rounds = view.review_rounds(work_item, reviewer, conflicts=True)
         if rounds >= self.rt.cfg.workflow.max_feedback_rounds:
             note = (f"Merge conflict with {sync_ref} persisted through {rounds} synchronization rounds "
@@ -60,12 +63,17 @@ class AgentHandler:
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
                                reply_to=env.id, summary=note,
                                payload={"open_issues": note, "scope": WORK_SCOPE, "conflict_rounds": rounds})
+            # The conflict marker stays on this REJECT: review_rounds classifies by it, and a REJECT caused by a
+            # merge race must not count as a quality REJECT (two of them would turn the Manager's next real
+            # REJECT into an "accepted with open issues" APPROVE in enforce_limits). Nothing acts on the marker
+            # of a REJECT: the Leader waits for the reissued work order, on_superior_review returns on REJECT.
             await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
-                               summary=note[:1500], payload={"verdict": Verdict.REJECT.value, "comments": note,
-                                                             **(extra or {})})
+                               usage=usage, summary=note[:1500],
+                               payload={**conflict_review_payload(sync_ref, files, note),
+                                        "verdict": Verdict.REJECT.value, **(extra or {})})
             return Verdict.REJECT
         await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
-                           summary=f"Merge conflict with {sync_ref} in {files}"[:1500],
+                           usage=usage, summary=f"Merge conflict with {sync_ref} in {files}"[:1500],
                            payload={**conflict_review_payload(sync_ref, files, comments), **(extra or {})})
         return Verdict.FEEDBACK
 

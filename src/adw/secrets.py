@@ -105,7 +105,11 @@ class SecretStore:
         if not self.path.exists():
             return {}, {}, []
         try:
-            data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+            text = self.path.read_text(encoding="utf-8")
+            data = yaml.safe_load(text) or {}
+            # The same text with every scalar as its source string: what the operator typed, for entries
+            # safe_load turned into something else (``0123`` -> 83, ``12:34`` -> 754).
+            raw = yaml.load(text, Loader=yaml.BaseLoader) or {}  # noqa: S506 - BaseLoader builds no objects
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
             raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
         if not isinstance(data, dict):
@@ -125,17 +129,25 @@ class SecretStore:
                 problem = (f"{key}: the value must be quoted in {self.path} (YAML read it as {type(value).__name__}); "
                            "it is kept in the file but not exported until it is quoted or saved again from here")
                 log.warning("%s", problem)
-                kept[str(key)] = value
+                source = raw.get(key) if isinstance(raw, dict) else None
+                kept[str(key)] = source if isinstance(source, str) else value  # the typed text when it is a scalar
                 problems.append(problem)
                 continue
             values[str(key)] = value
         return values, kept, problems
 
     def _write(self, values: dict[str, str], kept: dict[str, Any] | None = None) -> None:
-        """Write ``values`` plus the entries ``read`` kept verbatim (a value the operator saved here wins)."""
+        """Write ``values`` plus the entries ``read`` kept (a value the operator saved here wins).
+
+        A kept scalar is written as the text it was read from (``KEY: 0123``, unquoted, so it stays the
+        reported problem and no digit is lost); a kept list or mapping is dumped as YAML read it."""
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        entries: dict[str, Any] = {**(kept or {}), **values}
-        text = yaml.safe_dump(dict(sorted(entries.items())), sort_keys=False, allow_unicode=True)
+        extra = {k: v for k, v in (kept or {}).items() if k not in values}
+        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True) if values else ""
+        for key, source in sorted(extra.items()):
+            text += (f"{key}: {source}\n" if isinstance(source, str)
+                     else yaml.safe_dump({key: source}, sort_keys=False, allow_unicode=True))
+        text = text or "{}\n"
         # Written owner-only from the first byte (a chmod after writing would leave a window), then
         # moved into place so a crash cannot leave a half-written file.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")

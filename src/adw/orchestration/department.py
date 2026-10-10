@@ -241,7 +241,8 @@ class ManagerAgent(AgentHandler):
             if not result.merged:  # raced with another team's merge: send the leader down the sync path
                 verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
-                                                     extra={"required_changes": decision.required_changes})
+                                                     extra={"required_changes": decision.required_changes},
+                                                     usage=usage)
                 if verdict == Verdict.REJECT:
                     await self._redo_team(env, view, twi, team_branch, dept_branch, CONFLICT_REJECTED)
                 return

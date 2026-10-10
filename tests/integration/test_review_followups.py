@@ -48,7 +48,11 @@ async def test_the_conflict_loop_is_bounded_like_quality_rounds(repo):
     await rt.handlers["mgr"].on_team_submission(_submission(run, "ldr:develop/core", "mgr:develop", twi))
     view = RunView(await messenger.history(run))
     last = view.last(MsgType.REVIEW, work_item=twi)
-    assert last.verdict == Verdict.REJECT and "conflict" not in last.payload
+    assert last.verdict == Verdict.REJECT and last.payload["conflict"]["sync_ref"] == dept_branch
+    # The REJECT is a conflict round too, never a quality round: a later real REJECT keeps its full allowance.
+    assert view.review_rounds(twi, "mgr:develop") == 0
+    assert view.review_rounds(twi, "mgr:develop", Verdict.REJECT) == 0
+    assert view.review_rounds(twi, "mgr:develop", conflicts=True) == limit + 1
     escalations = view.of_type(MsgType.ESCALATION)
     assert len(escalations) == 1 and escalations[0].payload["conflict_rounds"] == limit
     orders = view.of_type(MsgType.WORK_ORDER)
@@ -124,3 +128,47 @@ async def test_removing_a_worktree_never_races_its_creation(repo):
         assert (wt / ".git").exists()
         await git.remove_worktrees([branch])
         assert await git.worktree_of(branch) is None and not git.worktree_path(branch).exists()
+
+
+async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(repo):
+    """The merge-race conflict FEEDBACK (and the REJECT once the conflict rounds are spent) carries the usage
+    of the Manager's review turn: the ledger is the only cost record the budget check reads."""
+    approve = [("submit", {"verdict": "APPROVE", "comments": "ok"})]
+    rt, messenger, _, _ = build_runtime(repo, lambda req, step: approve)
+    run = await rt.start_run("main", "x")
+    ctx = await rt.context(run)
+    wi, twi = "W1/develop", "W1/develop/core"
+    dept_branch, team_branch = naming.dept_branch(run, wi), naming.team_branch(run, twi)
+    await rt.git.create_branch(dept_branch, ctx.work_branch)
+    await rt.git.create_branch(team_branch, dept_branch)
+
+    async def can_merge(target, source):
+        return MergeResult(merged=True)
+
+    async def merge(target, source, message):  # another team merged first, every time
+        return MergeResult(merged=False, conflicts=["calc.py"])
+
+    rt.git.can_merge, rt.git.merge = can_merge, merge  # type: ignore[method-assign]
+    turns = rt.cfg.workflow.max_feedback_rounds + 1
+    for _ in range(turns):
+        await rt.handlers["mgr"].on_team_submission(_submission(run, "ldr:develop/core", "mgr:develop", twi))
+    view = RunView(await messenger.history(run))
+    reviews = [e for e in view.of_type(MsgType.REVIEW) if e.sender == "mgr:develop"]
+    assert len(reviews) == turns and all(e.usage is not None and e.usage.usd > 0 for e in reviews)
+    assert [e.verdict for e in reviews][-1] == Verdict.REJECT
+    assert view.total_usage().usd == sum(e.usage.usd for e in reviews)  # every review turn is accounted
+
+
+def test_kept_secret_entries_keep_the_text_the_operator_typed(tmp_path):
+    """``0123`` is 83 to YAML and ``12:34`` is 754: writing the interpreted value back would turn the file's
+    text into a different key, which the operator would then "fix" by quoting. The source text is kept."""
+    store = SecretStore(tmp_path / "s.yaml")
+    store.path.write_text("OCTAL_API_KEY: 0123\nCLOCK_TOKEN: 12:34\nLIST_KEY: [a, b]\n")
+    assert store.load() == {} and len(store.problems()) == 3
+    store.set("GITHUB_TOKEN", "ghp-0123456789ab", environ={})
+    text = store.path.read_text()
+    assert "OCTAL_API_KEY: 0123\n" in text and "CLOCK_TOKEN: 12:34\n" in text and "GITHUB_TOKEN: ghp-0123456789ab" in text
+    assert yaml.safe_load(text)["LIST_KEY"] == ["a", "b"]  # a non-scalar is kept as YAML read it
+    assert len(store.problems()) == 3  # still reported, nothing silently "fixed"
+    store.path.write_text("OCTAL_API_KEY: '0123'\n")  # the operator quotes it: now a proper string value
+    assert store.load() == {"OCTAL_API_KEY": "0123"} and store.problems() == []
