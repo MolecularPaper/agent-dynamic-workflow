@@ -15,7 +15,7 @@ import os
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 import yaml
@@ -28,8 +28,11 @@ from adw.project import init_project
 from adw.secrets import SecretStore
 
 
-def _unavailable(reason: str) -> None:
-    """Skip by default; fail where the environment promises a browser (``ADW_REQUIRE_BROWSER=1``)."""
+def _unavailable(reason: str) -> NoReturn:
+    """Skip by default; fail where the environment promises a browser (``ADW_REQUIRE_BROWSER=1``).
+
+    ``NoReturn`` keeps pyright's narrowing: the except blocks that call this never fall through, so
+    ``async_playwright`` and the browser are known to be bound afterwards."""
     if os.environ.get("ADW_REQUIRE_BROWSER"):
         pytest.fail(f"ADW_REQUIRE_BROWSER is set but {reason}", pytrace=False)
     pytest.skip(reason)
@@ -44,7 +47,9 @@ async def browser() -> AsyncIterator[Any]:
     async with async_playwright() as p:
         override = os.environ.get("ADW_TEST_CHROMIUM")
         try:
-            b = await p.chromium.launch(**({"executable_path": override} if override else {}))
+            # two explicit calls instead of a **kwargs dict: a dict[str, str] spread into launch()'s typed
+            # keyword parameters makes pyright report every other parameter as mistyped
+            b = await (p.chromium.launch(executable_path=override) if override else p.chromium.launch())
         except Exception as exc:  # no browser downloaded for this playwright version
             _unavailable(f"no Chromium available for Playwright ({str(exc).splitlines()[0][:120]}); "
                          "run `playwright install chromium` or set ADW_TEST_CHROMIUM")
