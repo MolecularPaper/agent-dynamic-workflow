@@ -12,6 +12,10 @@ from tests.conftest import ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
 
 
+def _reviews(view: RunView, work_item: str, verdict: Verdict) -> int:
+    return sum(1 for e in view.for_item(work_item) if e.type == MsgType.REVIEW and e.verdict == verdict)
+
+
 async def run_to_completion(rt, messenger, run_id: str | None = None, instruction: str = "Build a calculator"):
     await rt.start()
     run = run_id or await rt.start_run("main", instruction)
@@ -59,10 +63,10 @@ async def test_full_workflow(repo):
     assert all(m[2] != base for m in dev[:first_dept_merge])
 
     # REJECT and conflict resolution happened for bob, FEEDBACK for alice
-    assert view.count("W1/develop/develop-core/K2", MsgType.REVIEW, Verdict.REJECT) == 1
+    assert _reviews(view, "W1/develop/develop-core/K2", Verdict.REJECT) == 1
     conflict_tasks = [e for e in view.of_type(MsgType.TASK) if e.payload.get("kind") == "conflict"]
     assert conflict_tasks and conflict_tasks[0].work_item == "W1/develop/develop-core/K2"
-    assert view.count("W1/develop/develop-core/K1", MsgType.REVIEW, Verdict.FEEDBACK) == 1
+    assert _reviews(view, "W1/develop/develop-core/K1", Verdict.FEEDBACK) == 1
 
     # QA started only after develop was merged into the run branch
     qa_order = next(i for i, e in enumerate(view.envelopes) if e.type == MsgType.WORK_ORDER and e.work_item == "W1/qa")

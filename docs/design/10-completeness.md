@@ -1,6 +1,6 @@
 # 10. 기능 완성도 점검표
 
-기획서(`docs/Agent_Workflow.md`)와 승인된 설계 계획(`plan.md`)의 요구 항목을 구현 위치와 검증 테스트에 대응시킨 표이다. 점검 기준일은 2026-09-26이며, 대상은 `main`에 병합된 PR #1~#4와 이 문서를 추가한 PR이다.
+기획서(`docs/Agent_Workflow.md`)와 승인된 설계 계획(`plan.md`)의 요구 항목을 구현 위치와 검증 테스트에 대응시킨 표이다. §1~§3의 점검 기준일은 2026-09-26(대상: `main`에 병합된 PR #1~#4와 이 문서를 추가한 PR)이고, §4(적대적 검증 후속 과제)는 2026-09-30~10-01 기준이다.
 
 ## 1. 기획서 항목
 
@@ -9,7 +9,7 @@
 | Director 1~3 | 지시 파악, HR 전파, HR 완료 대기 | `orchestration/director.py` `on_directive`·`_analyze`(모호하면 QUESTION) → `ORG_ASSESS_REQUEST`; `on_org_assessment`에서 이어감 | `tests/integration/test_e2e_run.py::test_full_workflow` |
 | Director 4 | Division별 작업 지시 | `on_org_assessment`: `DispatchPlan`(DAG 검증, id 형식 검증) → `schedule()`가 `ready()` 순서로 `WORK_ORDER` 발행 | 같은 테스트(W2가 W1 이후에 시작) |
 | Director 5 | Division 결과 검토, 승인/피드백 | `on_submission`: `DirectorReview`(APPROVE/FEEDBACK만), 후속 작업지시 `normalize_follow_ups` | `test_full_workflow`(W1 FEEDBACK → APPROVE), `tests/unit/test_org_and_router.py`의 follow-up 테스트 |
-| Director 6 | 모든 Division 승인 시 병합 | Division 승인 시점에 Department 브랜치가 작업용 브랜치에 병합되고(`division.py`), Director는 병합 커밋의 first-parent diff를 검토 | `test_full_workflow`의 MERGE_NOTICE 순서 검증 |
+| Director 6 | 모든 Division 승인 시 병합 | Division 승인 시점에 Department 브랜치가 작업용 브랜치에 병합되고(`division.py`), Director는 `view_diff(base='<commit>^1', head='<commit>')` 도구로 병합 커밋의 first-parent diff를 검토하도록 지시받는다(`director.py`의 'How to inspect') | `test_full_workflow`의 MERGE_NOTICE 순서 검증 |
 | Director 7 | 사용자에게 상세 보고 | `finalize`: 최종 checks 실행 → `FinalReport` → push·PR 생성 → `FINAL_REPORT` | `test_full_workflow`(pr_url), `tests/unit/test_gitlab.py` |
 | Director 8 | 워크플로우 현황 문서 작성·갱신 | `STATUS` 메시지(`log` 수신)와 `orchestration/status.py::render_status`; `adw status --export`, `/adw status`, 대시보드 "상태 문서" | `tests/unit/test_cli.py::test_status_and_cancel_do_not_need_llm_keys` |
 | Division 1~5 | Department 지시, 검토(승인/거부/피드백), 병합, Director 제출, 피드백 하향 전파 | `orchestration/division.py` `DivisionLogic`: `DIVISION_PLAN`(내부 의존성), `on_submission`(REJECT 시 `reset_branch`), `MERGE_NOTICE`, `on_director_review`(`division_route_feedback`) | `test_full_workflow`, `test_department_merge_race_sends_the_leader_down_the_sync_path` |
@@ -38,13 +38,63 @@
 | Claude 구독(Claude Code) 실행, 사용량 한도 정지·재개 | `llm/claude_code_provider.py`, `Runtime._pause_for_usage_limit` | `tests/unit/test_claude_code_provider.py` |
 | 모델 카탈로그·자동 선택 | `llm/catalog.py`, `llm/router.py`, `adw models sync` | `test_org_and_router.py`, `test_cli.py` |
 | 허용목록 명령, 프로세스 그룹 종료, Docker 격리 | `tools/shell.py` | `tests/unit/test_sandbox.py` |
-| 설정 오류 한 줄 보고 | `config.SetupError` | `test_cli.py`, `test_factory.py` |
-| CLI | `adw init/serve/dashboard/run/status/resume/cancel/org show/models list·sync·check` | `test_cli.py` |
+| 설정 오류 한 줄 보고 | `errors.SetupError`(`config`가 재수출) | `test_cli.py`, `test_factory.py` |
+| CLI | `adw init/serve/dashboard/desktop/run/status/resume/cancel/org show/models list·sync·check`(옵션은 `adw <cmd> --help`) | `test_cli.py` |
 | CI·코드 리뷰 | `.github/workflows/ci.yml`, `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml` | PR #1~#4 |
-| 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`, `adw dashboard`, `adw serve --dashboard` | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run` |
-| 대시보드에서 설정·비밀값 관리(2026-09-27 사용자 요청 2) | `dashboard/settings.py`(스키마 기반 폼, 검증 후 `.adw/config.yaml` 기록), `secrets.py`(`$ADW_HOME/secrets.yaml`, 0600, 환경 변수 내보내기), `GET/POST /api/settings`, `GET/POST /api/secrets` | `tests/unit/test_secrets.py`, `tests/unit/test_desktop.py::test_settings_*`, `test_secrets_endpoint_*` |
-| 데스크톱 프로그램·단일 실행 파일(2026-09-27 사용자 요청 1) | `desktop/controller.py`(프로젝트 선택·초기화, 런타임 시작/중지), `desktop/app.py`(pywebview 창 또는 브라우저), `adw desktop`, `scripts/build_desktop.py`(PyInstaller onefile) | `tests/unit/test_desktop.py`(런타임 시작·중지·실패 보고), Linux 빌드 `dist/adw-desktop` 실행 검증(09 문서 8절) |
+| 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`, `adw dashboard`, `adw serve --dashboard` | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run`; 페이지 JavaScript는 `tests/browser/test_run_page.py`(headless Chromium) |
+| 대시보드에서 설정·비밀값 관리(2026-09-27 사용자 요청 2) | `dashboard/settings.py`(스키마 기반 폼, 검증 후 `.adw/config.yaml` 기록), `secrets.py`(`$ADW_HOME/secrets.yaml`, 0600, 환경 변수 내보내기), `GET/POST /api/settings`, `GET/POST /api/secrets` | `tests/unit/test_secrets.py`, `tests/unit/test_desktop.py::test_settings_*`, `test_secrets_endpoint_*`, `tests/browser/test_desktop_page.py` |
+| 데스크톱 프로그램·단일 실행 파일(2026-09-27 사용자 요청 1) | `desktop/controller.py`(프로젝트 선택·초기화, 런타임 시작/중지), `desktop/app.py`(pywebview 창 또는 브라우저), `adw desktop`, `scripts/build_desktop.py`(PyInstaller onefile) | `tests/unit/test_desktop.py`(런타임 시작·중지·실패 보고), `tests/browser/test_desktop_page.py`(페이지 흐름), Linux 빌드 `dist/adw-desktop` 실행 검증(09 문서 8절) |
 
 ## 3. 이 환경에서 검증하지 못한 항목
 - 실제 LLM 호출(API 키 없음)과 Discord 게이트웨이 연동(discord.com 차단): 프로바이더와 전송 계층은 모의 객체로만 검증했다. 실연동 절차는 `09-operations.md` 2~3절에 있다.
 - Docker 데몬 실행: `tests/unit/test_sandbox.py`는 가짜 docker 스크립트로 CLI 호출 인자와 정리 경로만 검증한다.
+
+## 4. 적대적 검증(2026-09-30) 후속 과제
+6단계 회귀 검증(보안·버그·성능·아키텍처·코드 품질·문서)에서 확인되었으나 이번 범위에서 수정하지 않은 항목이다. 각 항목의 근거 위치와 미수정 사유를 함께 둔다. 우선순위는 검증 에이전트 두 개의 교차 검토에서 합의된 값이다.
+
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 판정 핸들러의 `reply_to` 멱등성 | 재처리 시 같은 SUBMISSION에 두 번 판정하지 않는 가드는 Director(`director.py::on_submission`)에만 있다. 다른 판정 핸들러는 메시지가 ack 전에 두 번 처리되면 LLM 판정을 다시 실행할 수 있다(비용 낭비, 판정 자체는 일관됨). | 핸들러 공통 기반(`orchestration/base.py`)에 "내 REVIEW가 이미 `reply_to`로 존재하면 건너뜀"을 두고, 같은 SUBMISSION 2회 처리 테스트를 역할별로 추가한다. REJECT 경로는 브랜치 리셋을 동반하므로 복구 의미를 먼저 정한다. |
+| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(09 문서 2절 6항). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
+| P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 고쳐야 한다. | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
+| P3 | 메신저 경계의 오류 유형·재시도 | `ack` 실패 한 번이 메시지를 unacked로 남겨 재개 시 LLM 턴 전체를 다시 실행한다(`runtime.py::_mailbox`). | 전송 계층 예외를 `MessengerError`로 통일하고 `ack`·`post`에 한정된 재시도를 둔다. |
+| P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
+| P3 | 대시보드가 `Runtime` 전체를 요구 | 관찰 전용 모드도 `build_runtime(require_providers=False)`로 실행기·라우터·핸들러를 만든다(`desktop/controller.py::_start`). | 대시보드가 필요로 하는 읽기 인터페이스(`view`, `list_runs`, 설정)를 프로토콜로 분리하고 관찰 모드는 메신저와 git만으로 채운다. |
+| P3 | `Runtime`의 명령 응답 문장 | `answer`·`cancel`·`status`가 슬래시 명령과 대시보드에 그대로 보이는 문장을 만든다(프레젠테이션이 런타임에 있음). | 결과를 구조화된 값으로 돌려주고 문장은 전송 계층·대시보드가 만든다. |
+| P3 | 조립 코드 중복 | `cli.py`와 `desktop/controller.py`가 설정 로드·비밀값 export·메신저·런타임 조립을 각각 수행한다(순서도 다름: CLI는 export 후 load, 컨트롤러는 load 후 export). 메신저 생성은 이번에 `messaging/factory.py`로 합쳤다. | `agents/factory.py`에 `build_app(root, mode)` 하나를 두고 두 진입점이 그것만 호출한다. |
+| P3 | `runtime.py`·`server.py` 분할 | `runtime.py`는 라우팅·수명주기·조직 변경·LLM 호출·git 병합·전달의 6개 책임을, `server.py`는 보안 가드·run API·설정·데스크톱 패널을 한 클래스에 둔다. 이번에 `context.py`·`prompting.py`로 일부를 분리했다. | 책임별 모듈(`orgops.py`, `delivery.py`, `dashboard/routes_*.py`)로 나눈다. 테스트가 `rt._process`·`rt.handlers`에 의존하므로 공개 이름을 먼저 정한다. |
+| P3 | 에이전트 주소·work item 파싱 | `"mgr:"`, `"ldr:"` 등 접두어 리터럴과 `split(":")`·`split("/")`가 7개 파일 12곳에 있다. | `domain/address.py::Address(kind, dept, team, worker)`와 `parse`/`format`을 두고 `spec_for`, `display_name`, 권한 판정이 그것을 쓴다. |
+| P3 | 설정 항목 추가 비용 | 설정 항목 하나를 추가하면 `config.py`, `dashboard/settings.py`(라벨), `data.py::config_summary`, 페이지, 문서 08을 함께 고쳐야 한다. | pydantic 필드의 `description`을 라벨·요약의 단일 출처로 쓰고 `config_summary`는 모델을 순회한다. |
+| P3 | 패키징이 파일 배치에 묶임 | PyInstaller 엔트리가 `src/adw/desktop/app.py`의 사본이고 `agents/prompts/`에 `__init__.py`가 없어 frozen 환경의 `importlib.resources` 동작이 검증되지 않았다. | 프롬프트 디렉터리를 정규 패키지로 만들고 빌드 스크립트가 `adw.desktop.app:main`을 직접 가리키게 한다(Windows·macOS 빌드 PR에서 확인). |
+| P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`, `DashboardServer._summaries`를 직접 호출하고, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
+| P3 | `RunView` 재생성 | 핸들러 하나가 한 턴에 `RunView`를 3~6회 만들고, 생성마다 전체 이력을 색인한다. 측정값은 작다(5,000건 run에서 밀리초 단위). | 메시지 수·마지막 id를 키로 한 캐시(대시보드 개요와 같은 방식)를 `Runtime.view`에 둔다. |
+| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `runtime.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows CI에서 검증한다. |
+| P3 | Discord 전송률 버킷과 ack | 웹훅 버킷 키가 채널 단위이고 ack(리액션)도 메일박스 안에서 0.5건/초를 기다린다. 최악 경우(연속 게시 52건) 94초 지연이나 실제 run에서는 게시가 LLM 턴 간격으로 분산된다. | 스레드별 버킷과 ack 배치(별도 태스크)로 바꾼다. |
+| P3 | run 상세 폴링 전송량 | `/api/runs/<run>`이 5초마다 전체 응답(5,000건 run에서 약 392 KB)을 보낸다. git 호출은 3회로 사소하다. | `since=<message_id>` 증분 응답 또는 ETag를 둔다. |
+
+### 4.1 5단계(코드 품질) 검증에서 미룬 항목
+감사자 I(가독성·유지보수성)와 J(견고성·일관성)의 교차 검토 결과 중 이번 커밋에 넣지 않은 항목이다. 수정한 항목은 커밋 메시지와 `tests/integration/test_quality_regressions.py`에 근거를 두었다.
+
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 도구 오류 표현의 이원화 | `tools/fs.py`·`tools/gitread.py`는 일부 실패를 `"error: ..."` 문자열(모델에는 `is_error=False`)로, 나머지는 `ToolDenied` 예외(`is_error=True`)로 돌려준다. | `ToolError` 예외로 통일한다. `tests/unit/test_tools_and_git.py`의 문자열 단언 2곳과 모델이 보는 `is_error` 값이 바뀌므로 별도 커밋에서 테스트와 함께 바꾼다. |
+| P3 | 원장 payload의 dict 직접 색인 | `director.py`·`division.py`·`team.py`가 REVIEW·PLAN payload를 `dict`로 직접 읽고, 다른 경로는 pydantic으로 재검증한다. 같은 코드가 쓰고 읽으므로 현재 결함은 없다. | payload 스키마(`agents/schemas.py`)의 `model_validate`를 읽기 경로에도 적용한다(5개 모듈 변경). |
+| P3 | 동기 파일 입출력 | `tools/fs.py`의 read/write/edit와 `GitService.files_with_markers`가 이벤트 루프를 막는다. 측정값은 50 MB 파일 기준 0.1초로 3단계에서 고친 `list_files`보다 훨씬 작다. | `asyncio.to_thread`로 감싼다. |
+| P3 | 프로바이더별 일시 오류 판정 불일치 | 4개 프로바이더가 재시도 대상 상태 코드를 각각 정한다(OpenAI 어댑터는 408/409/529 `APIStatusError`를 재시도하지 않음). | `llm/base.py`에 `is_transient_status(code)` 하나를 두고 공유한다. |
+| P3 | 대시보드 페이지의 전체 재렌더 | 5초마다 `innerHTML` 전체 교체와 리스너 재바인딩. 이번에 `load()` 중복 실행 방지와 `S.refresh` 선언만 반영했다. | 4절 "대시보드 단일 페이지 구조" 항목과 함께 처리한다. verdict 칩·option 목록·dirty 표시 템플릿 헬퍼 추출 포함. |
+| P3 | 잘림 길이 리터럴 | `[:1500]`이 30곳, 그 외 4000·800·2000 등 잘림 상수가 모듈별로 흩어져 있다. `Runtime.send`에서 일괄 잘라내면 ESCALATION·ERROR·STATUS 요약(현재 첨부로 전송)의 동작이 바뀐다. | `domain/envelope.py`에 `SUMMARY_CHARS` 상수를 두고 호출부가 그것을 쓴다(동작 불변). |
+| P3 | 내부 API의 타입 주석 | pyright strict 기준 매개변수 타입 누락 21건, 제네릭 인자 누락 16건(핸들러 `__init__(rt)`, `apply_org(mutate)`, `server.py`의 `runtime`/`controller`, `asyncio.Task` 등). | 경계 시그니처부터 주석을 채우고 `pyproject.toml`의 pyright 설정을 `standard`에서 단계적으로 올린다. |
+| P3 | 시간 기반 테스트 | `tests/unit/test_dashboard.py`의 `sleep` 기반 순서 의존 2곳(그 외 `sleep` 사용은 상한이 있는 폴링으로 확인됨). | `asyncio.Event` 기반 동기화로 바꾼다. |
+| P3 | 테스트 품질 | `pytest.raises`에 `match`가 없는 단언, 공개 함수 중 테스트가 없는 경로(`health()`의 live 경로, `org_of`), 비공개 멤버 조작(4절 항목과 동일). | 부정 경로 테스트를 보강하고 `match`를 채운다. |
+| P3 | Discord 상수 | `discord_transport.py`의 1990(본문 상한), 60(게이트웨이 준비 대기 초), 10080(스레드 자동 보관 분) 리터럴. | 이름 있는 상수로 둔다. |
+| P3 | 팀에 Worker가 없는 경우 | `team.py`의 충돌 해결 과제 생성이 `team.workers[0]`을 읽는다. 조직 모델이 Worker 없는 팀을 허용하는지에 따라 `IndexError` 가능성이 있다(두 감사자 모두 범위 밖으로 표시). | `OrgRegistry.add_team`이 최소 1명을 보장하는지 확인하고, 아니면 `WORKER_PROPOSAL` 경로로 돌린다. |
+
+### 4.2 6단계(문서) 검증에서 미룬 항목
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P3 | 절 번호 평문 참조 | 문서 간 참조가 "09 문서 7절"처럼 절 번호 평문이다(9곳 이상). 절이 추가되면 참조가 조용히 어긋난다. | 절 제목에서 파일 경로 괄호를 본문으로 내려 앵커를 안정화하고 `[09 §7](09-operations.md#7-관리자-대시보드)` 형태의 링크로 바꾼다. |
+| P3 | 후속 과제 표의 번호·선행 조건 | 4절의 행에 식별 번호와 선행 조건 열이 없어 착수 순서를 정하기 어렵다. | `F-1…` 번호와 "영향 범위·선행 조건" 열을 추가한다. |
+| P3 | 용어 대응표 범위 | 00 문서의 용어 대응표는 5개 항목이다. 판정·메시지 유형·역할 전체의 한국어·영어 대응은 02·03 문서에 흩어져 있다. | 00 문서의 표를 전체 용어로 확장한다. |
+
+이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
+

@@ -20,6 +20,11 @@ class ToolSpec:
     input_schema: dict[str, Any]
 
 
+# Key a provider puts in ``ToolCall.arguments`` (with the raw text as value) when the model's arguments were
+# not valid JSON; the executor turns it into a tool error the model can correct (I-10).
+INVALID_JSON = "__invalid_json__"
+
+
 @dataclass
 class ToolCall:
     id: str
@@ -72,7 +77,13 @@ class CompletionRequest:
 
 
 class LLMError(RuntimeError):
-    pass
+    """A provider failure. ``usage``/``usd`` carry the spend made before the failure when the provider
+    knows it (an agent-loop provider that already ran turns), so the executor can account for it."""
+
+    def __init__(self, message: str, *, usage: TokenUsage | None = None, usd: float | None = None):
+        super().__init__(message)
+        self.usage = usage
+        self.usd = usd
 
 
 class TransientLLMError(LLMError):
@@ -97,8 +108,9 @@ class UsageLimitError(LLMError):
     """The provider's plan limit (e.g. a Claude subscription) is exhausted until ``resets_at``
     (epoch seconds; None when the provider did not say)."""
 
-    def __init__(self, message: str, resets_at: float | None = None):
-        super().__init__(message)
+    def __init__(self, message: str, resets_at: float | None = None, *, usage: TokenUsage | None = None,
+                 usd: float | None = None):
+        super().__init__(message, usage=usage, usd=usd)
         self.resets_at = resets_at
 
 
@@ -118,7 +130,7 @@ class AgentLoopOutcome:
 
 class AgentLoopProvider(ABC):
     """A provider that runs the whole tool loop itself (Claude Code through the Agent SDK) instead of
-    answering one completion at a time. Errors may carry the spend so far as ``usage``/``usd``."""
+    answering one completion at a time. Errors carry the spend so far as ``LLMError.usage``/``usd``."""
 
     name: str
 

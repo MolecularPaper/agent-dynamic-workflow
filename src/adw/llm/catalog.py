@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from importlib import resources
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
-from adw.config import SetupError
+from adw.errors import SetupError
+
+log = logging.getLogger(__name__)
 
 
 class ModelInfo(BaseModel):
@@ -49,7 +52,18 @@ class ModelCatalog:
             try:
                 extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
                 for m in extra.get("models") or []:
-                    catalog.add(ModelInfo.model_validate(m))
+                    if not isinstance(m, dict):
+                        raise TypeError(f"models entries must be mappings, not {type(m).__name__}")
+                    existing = catalog._models.get(str(m.get("id", "")))
+                    if existing is not None:
+                        # an operator's entry (e.g. only a performance_score) refines the packaged one: the fields
+                        # left out keep their prices, context window and capabilities
+                        m = {**existing.model_dump(), **m}
+                    info = ModelInfo.model_validate(m)
+                    if existing is None and info.price_in == 0 and info.price_out == 0 and info.performance_score is not None:
+                        log.warning("%s: model %s has a performance_score but no prices: its turns will cost $0 "
+                                    "in the ledger and the budget check", extra_path, info.id)
+                    catalog.add(info)
             except (yaml.YAMLError, ValidationError, AttributeError, TypeError) as exc:
                 raise SetupError(f"{extra_path}: {exc}") from exc
         return catalog

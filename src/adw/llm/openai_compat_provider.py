@@ -13,6 +13,7 @@ from typing import Any
 import openai
 
 from adw.llm.base import (
+    INVALID_JSON,
     ChatMessage,
     Completion,
     CompletionRequest,
@@ -77,7 +78,9 @@ class OpenAICompatProvider(LLMProvider):
             try:
                 args = json.loads(tc.function.arguments or "{}")
             except json.JSONDecodeError:
-                args = {"__invalid_json__": tc.function.arguments}
+                args = {INVALID_JSON: tc.function.arguments}
+            if not isinstance(args, dict):  # valid JSON that is not an object: reported to the model as a tool error
+                args = {INVALID_JSON: tc.function.arguments}
             calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
         usage = resp.usage
         return Completion(

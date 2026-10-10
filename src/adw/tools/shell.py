@@ -16,14 +16,22 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from adw.config import SandboxConfig
-from adw.secrets import SECRET_HINTS
+from adw.config import SECRET_HINTS, SandboxConfig
 from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
-_SECRET_HINTS = SECRET_HINTS  # the same words the dashboard's secret store requires in a variable name
+# Variables removed from the environment of Worker commands, the final checks and the docker CLI. The first words
+# are the ones a dashboard-stored secret must contain (adw.config.SECRET_HINTS, so every stored value is removed);
+# the others catch credentials commonly found in a developer's shell (GOOGLE_APPLICATION_CREDENTIALS, *_PASSWD,
+# *_PRIVATE_*, SSH_AUTH_SOCK, *_AUTH*). With tools.sandbox.kind: none this is a courtesy filter only: a command
+# runs as the same user and can read this process's environment from /proc (docs/design/07-security-cost.md).
+SCRUB_WORDS = SECRET_HINTS + ("CREDENTIAL", "PASSWD", "PRIVATE", "AUTH")
+SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
 CONTAINER_WORKDIR = "/work"
+# Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
+# head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
+OUTPUT_KEEP = 512 * 1024
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
 
@@ -36,8 +44,13 @@ def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
     return False
 
 
+def is_scrubbed(name: str) -> bool:
+    upper = name.upper()
+    return upper in SCRUB_NAMES or any(word in upper for word in SCRUB_WORDS)
+
+
 def scrubbed_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in _SECRET_HINTS)}
+    return {k: v for k, v in os.environ.items() if not is_scrubbed(k)}
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:
@@ -63,26 +76,71 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
     except BaseException:  # cancelled during the spawn: asyncio kills the CLI, but the container it asked for may exist
         _abort(on_abort)
         raise
+    # A reader task drains stdout until EOF whatever happens to the waiter: with communicate() a timeout
+    # cancelled the only reader, the pipe stayed paused and Process.wait() (which also waits for the pipes)
+    # never returned when the child was still writing, so the Worker's mailbox hung with the message unacked.
+    assert proc.stdout is not None
+    reader = asyncio.ensure_future(_drain(proc.stdout))
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
     except TimeoutError:
         _kill_group(proc)
         try:
             await proc.wait()  # reap it, or its transport outlives the event loop
+            await _finish_reader(proc, reader)
             if on_timeout is not None:
                 await on_timeout()
         except BaseException:  # cancelled while cleaning up: the rest of the cleanup can no longer be awaited
+            reader.cancel()
             _abort(on_abort)
             raise
         return 124, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
+        reader.cancel()
         try:
             _kill_group(proc)
         except OSError:
             log.warning("cleanup of a cancelled command failed", exc_info=True)
         _abort(on_abort)
         raise
-    return proc.returncode or 0, out.decode("utf-8", "replace")
+    await _finish_reader(proc, reader)
+    return proc.returncode or 0, reader.result().decode("utf-8", "replace")
+
+
+async def _drain(stream: asyncio.StreamReader) -> bytes:
+    """Read to EOF, keeping the first and the last OUTPUT_KEEP bytes."""
+    head, tail, dropped = bytearray(), bytearray(), 0
+    while chunk := await stream.read(64 * 1024):
+        room = OUTPUT_KEEP - len(head)
+        if room > 0:
+            head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk:
+            tail += chunk
+            if len(tail) > OUTPUT_KEEP:
+                dropped += len(tail) - OUTPUT_KEEP
+                del tail[: len(tail) - OUTPUT_KEEP]
+    if not tail:
+        return bytes(head)
+    marker = f"\n... [{dropped} bytes of output dropped] ...\n".encode() if dropped else b""
+    return bytes(head) + marker + bytes(tail)
+
+
+async def _finish_reader(proc: asyncio.subprocess.Process, reader: asyncio.Task[bytes]) -> None:
+    """The reader ends at EOF, which a grandchild that kept the pipe (its own session, outside the killed
+    group) can delay: after a grace period the pipe is closed from this side."""
+    try:
+        await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+    except TimeoutError:
+        log.warning("a command left a process holding its output pipe; closing it")
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+        try:
+            await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+        except TimeoutError:
+            reader.cancel()
+            raise RuntimeError("command output pipe could not be closed") from None
 
 
 def _abort(on_abort: Callable[[], None] | None) -> None:

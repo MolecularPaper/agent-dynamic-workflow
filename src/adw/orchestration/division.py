@@ -8,13 +8,14 @@ The same logic serves three kinds of division heads:
 
 from __future__ import annotations
 
+from adw.agents.prompting import render
 from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import Role
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.base import AgentHandler, history_of, routing_check
+from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
-from adw.orchestration.runtime import RunContext, render
 
 
 class DivisionLogic(AgentHandler):
@@ -102,10 +103,10 @@ class DivisionLogic(AgentHandler):
         dept_branch = naming.dept_branch(ctx.run, wi)
         probe = await self.rt.git.can_merge(ctx.work_branch, dept_branch)
         if not probe.merged:
-            await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
-                               summary=f"Merge conflict with the run branch in {probe.conflicts}",
-                               payload={"verdict": Verdict.FEEDBACK.value, "comments": "merge conflict",
-                                        "conflict": {"sync_ref": ctx.work_branch, "files": probe.conflicts}})
+            verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, probe.conflicts,
+                                                 escalate_to="director")
+            if verdict == Verdict.REJECT:  # the Manager's on_superior_review resets and re-dispatches
+                await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
             return
         if head.startswith("mgr:") and env.sender == head:
             verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
@@ -124,11 +125,11 @@ class DivisionLogic(AgentHandler):
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(ctx.work_branch, dept_branch, f"Merge {wi} into run branch")
             if not result.merged:  # raced with another merge
-                verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
-                await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
-                                   summary=comments, payload={"verdict": verdict.value, "comments": comments,
-                                                              "conflict": {"sync_ref": ctx.work_branch,
-                                                                           "files": result.conflicts}})
+                verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, result.conflicts,
+                                                     comments=f"merge conflict in {result.conflicts}",
+                                                     escalate_to="director", usage=usage)
+                if verdict == Verdict.REJECT:
+                    await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
                 return
             commit = result.commit
         await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,
@@ -155,15 +156,12 @@ class DivisionLogic(AgentHandler):
                         + "\n" + "\n".join(env.payload.get("required_changes", []))}]
             usage = None
         else:
-            async def check(r: FeedbackRouting) -> str | None:
-                bad = [t.child for t in r.targets if t.child not in depts]
-                return f"unknown departments {bad}; valid: {depts}" if bad or not r.targets else None
-
             prompt = render(f"The Director gave feedback on {wi}. Route it to the departments that must act.", [
                 ("Feedback", env.payload), ("Department orders", orders),
             ])
             routing, usage = await self.rt.llm(ctx, head, "division_route_feedback", prompt, FeedbackRouting,
-                                               work_item=wi, check=check, extra_role=self.extra_role(head))
+                                               work_item=wi, check=routing_check(depts, "departments"),
+                                               extra_role=self.extra_role(head))
             targets = [t.model_dump() for t in routing.targets]
         for t in targets:
             await self.rt.send(env.run, MsgType.REVIEW, head, f"mgr:{t['child']}", work_item=f"{wi}/{t['child']}",

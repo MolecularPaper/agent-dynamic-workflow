@@ -21,29 +21,20 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import discord
 from discord import app_commands
 
 from adw.config import DiscordConfig, SetupError
-from adw.domain.envelope import Envelope, StoredMessage
-from adw.messaging.base import MessageHandler, Messenger
+from adw.domain.envelope import Envelope, StoredMessage, is_run_id
+from adw.messaging.base import CommandSink, MessageHandler, Messenger
 from adw.messaging.envelope_codec import decode, display_name, encode
 from adw.messaging.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
 ACK_EMOJI = "✅"
-
-
-class CommandSink(Protocol):
-    async def start_run(self, base_branch: str, instruction: str, requested_by: str) -> str: ...
-    async def answer(self, run: str | None, text: str, budget_usd: float | None) -> str: ...
-    async def cancel(self, run: str) -> str: ...
-    async def status(self, run: str | None) -> str: ...
-    async def resume_command(self, run: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -288,7 +279,9 @@ class DiscordMessenger(Messenger):
         names = [t.name for t in forum.threads]  # type: ignore[union-attr]
         async for t in forum.archived_threads(limit=None):  # type: ignore[union-attr]
             names.append(t.name)
-        return sorted({run_of_thread(n) for n in names})
+        # The forum is an ordinary channel: a post a person created there is not a run (and must not become the
+        # "newest run" of a run-less /adw answer or /adw status).
+        return sorted({run for run in (run_of_thread(n) for n in names) if is_run_id(run)})
 
     async def load_run(self, run: str) -> None:
         """Rebuild the run cache from every thread that belongs to the run (resume)."""
@@ -404,5 +397,3 @@ async def find_thread(channel: Any, name: str, archived: dict[int, ArchiveSnapsh
         await found.edit(archived=False)
     return found
 
-
-AsyncFactory = Callable[[], Awaitable[Messenger]]

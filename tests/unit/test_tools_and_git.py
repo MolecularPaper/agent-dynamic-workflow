@@ -191,6 +191,28 @@ def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
         with pytest.raises(ToolDenied):
             box.resolve(path, write=True)
     box.resolve(".adw/org/ORG_CHART.md", write=True)  # the HR worker writes the chart
+    # The configuration bounds what Workers may run (allow list, sandbox, checks) and the catalog what models
+    # cost: a Worker must not be able to rewrite them for the next run either.
+    for path in (".adw/config.yaml", ".ADW/Config.yaml", ".adw/models.yaml"):
+        with pytest.raises(ToolDenied):
+            box.resolve(path, write=True)
+    box.resolve(".adw/rules/style.md", write=True)  # the Rule department's Workers write the rules
+
+
+async def test_commit_discards_worker_changes_to_the_configuration(git: GitService, repo: Path):
+    from adw.domain.org import RUNTIME_OWNED_PATHS
+
+    await git.commit_file("main", ".adw/config.yaml", "project: demo\n", "config")
+    await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
+    wt = await git.ensure_worktree("adw/r1/develop.w1/core/alice.k1")
+    (wt / ".adw/config.yaml").write_text("project: demo\ntools:\n  allowed_commands: [bash]\n")  # e.g. by a test run
+    (wt / ".adw/models.yaml").write_text("models: []\n")
+    (wt / "calc.py").write_text("x = 1\n")
+    sha = await git.commit_all(wt, "work", "wkr", protected=RUNTIME_OWNED_PATHS)
+    assert sha is not None
+    assert await git.read_file(sha, ".adw/config.yaml") == "project: demo\n"
+    assert await git.read_file(sha, ".adw/models.yaml") is None and not (wt / ".adw/models.yaml").exists()
+    assert await git.read_file(sha, "calc.py") == "x = 1\n"
 
 
 async def test_commit_discards_worker_changes_to_the_registry(git: GitService, repo: Path):

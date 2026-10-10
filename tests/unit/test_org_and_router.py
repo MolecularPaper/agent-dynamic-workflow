@@ -85,10 +85,23 @@ def test_router_acting_division_manager_uses_management_model():
 def test_router_rejects_non_claude_management_model():
     cat = catalog()
     cat.add(ModelInfo(id="other", provider="openai", performance_score=99))
-    with pytest.raises(SetupError, match="not a Claude"):
+    with pytest.raises(SetupError, match="not by Claude"):
         ModelRouter(cat, {"anthropic", "openai"}, "other")
     with pytest.raises(SetupError, match="not in the catalog"):
         ModelRouter(cat, {"anthropic"}, "claude-typo")
+
+
+def test_router_checks_the_provider_kind_not_its_name():
+    """A provider *named* anthropic but configured as an OpenAI-compatible endpoint is not Claude: the
+    Management tier must not silently run on another vendor because of a provider name."""
+    cat = catalog()
+    with pytest.raises(SetupError, match="kind openai_compat"):
+        ModelRouter(cat, {"anthropic"}, "claude-opus-5", provider_kinds={"anthropic": "openai_compat"})
+    # the Claude Code login is Claude too, whatever the provider is called
+    cat.add(ModelInfo(id="claude-via-cli", provider="cli", performance_score=95))
+    ModelRouter(cat, {"cli"}, "claude-via-cli", provider_kinds={"cli": "claude_code"})
+    # without the mapping the packaged provider name is trusted (the default catalog, most tests)
+    ModelRouter(cat, {"anthropic"}, "claude-opus-5")
 
 
 def test_router_strategies_and_filters():

@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import re
 
+from adw.agents.prompting import render
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
 from adw.orchestration.base import AgentHandler
+from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
 from adw.orchestration.orgchanges import apply_changes
-from adw.orchestration.runtime import RunContext, render
 from adw.orchestration.status import render_status
 
 ME = "director"
@@ -221,6 +222,13 @@ class DirectorAgent(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         orders = await self.plan_orders(ctx)
+        # The verdict may already be on the ledger: the handler is re-run when a budget or usage-limit pause
+        # (or a crash) hit finalize below. The review turn is the most expensive one and a second decision could
+        # contradict the first, so only the scheduling is repeated.
+        done = [r for r in view.replies_to(env.id) if r.type == MsgType.REVIEW and r.sender == ME]
+        if done:
+            await self.schedule(ctx)
+            return
         wo = orders.get(env.work_item or "", {})
         prompt = render(f"Division result for work order {env.work_item}. Review it.", [
             ("Work order", wo),

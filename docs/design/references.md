@@ -18,5 +18,10 @@
 | R14 | MDN `Number.MAX_SAFE_INTEGER`(2^53 − 1) — https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER | 08, `dashboard/settings.py` |
 | R15 | PyInstaller 사용 설명서(one-file 모드, `--collect-data`·`--collect-submodules`, 빌드한 OS에서만 실행) — https://pyinstaller.org/en/stable/usage.html , https://pyinstaller.org/en/stable/operating-mode.html | 09, `scripts/build_desktop.py` |
 | R16 | pywebview 문서(플랫폼별 렌더러: Windows WebView2·macOS WebKit·Linux GTK/Qt, PyInstaller 훅 동봉) — https://pywebview.flowrl.com/guide/installation.html , https://pywebview.flowrl.com/guide/freezing.html | 09, `desktop/app.py` |
+| R17 | Discord Message 객체(`content` 최대 2,000자) — https://discord.com/developers/docs/resources/message | 02 |
+| R18 | git 2.38 릴리스 노트(`git merge-tree --write-tree` 도입) — https://github.com/git/git/blob/master/Documentation/RelNotes/2.38.0.txt | 05, 09 |
+| R19 | Discord 지원 문서 "Where can I find my User/Server/Message ID?" — https://support.discord.com/hc/en-us/articles/206346498 | 09 |
+| R20 | proc(5) 매뉴얼(`/proc/<pid>/environ`) — https://man7.org/linux/man-pages/man5/proc.5.html | 07 |
+| R21 | Python `os.chmod` 문서(Windows에서는 읽기 전용 플래그만 변경) — https://docs.python.org/3/library/os.html#os.chmod | 08 |
 
-- 비고: 이 개발 환경에서는 메신저 공식 문서 도메인(discord.com, api.slack.com, docs.slack.dev, core.telegram.org)을 직접 조회할 수 없었다. R3~R5는 웹 검색 결과로 확인한 내용이며, R4는 비공식 자료이다. 운영 전에 원문을 다시 확인하는 것을 권장한다.
+- 비고: 이 개발 환경에서는 메신저 공식 문서 도메인(discord.com, api.slack.com, docs.slack.dev, core.telegram.org)을 직접 조회할 수 없었다. R3~R5·R17~R19는 웹 검색 결과로 확인한 내용이며, R4는 비공식 자료이다. 운영 전에 원문을 다시 확인하는 것을 권장한다.

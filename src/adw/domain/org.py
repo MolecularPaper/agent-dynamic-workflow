@@ -14,8 +14,10 @@ import yaml
 from pydantic import BaseModel, Field
 
 REGISTRY_PATH = ".adw/org/registry.yaml"
-# Files only the runtime may change: organization changes must go through HR and the Director.
-RUNTIME_OWNED_PATHS = (REGISTRY_PATH,)
+# Files no Worker may change (the file tools refuse them and commit_all restores them): organization changes
+# go through HR and the Director, and the configuration (command allow list, sandbox, checks) and the model
+# catalog (prices, scores) are the operator's. String literals: config.py must stay importable from here.
+RUNTIME_OWNED_PATHS = (REGISTRY_PATH, ".adw/config.yaml", ".adw/models.yaml")
 HR_DIVISION = "hr"
 HR_DEPARTMENT = "hr"
 

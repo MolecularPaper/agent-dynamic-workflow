@@ -9,12 +9,14 @@ Rules:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from adw.config import SetupError
 from adw.domain.org import ModelRequirement, OrgRegistry
+from adw.errors import SetupError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 
+CLAUDE_KINDS = frozenset({"anthropic", "claude_code"})
 QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 
 
@@ -30,7 +32,10 @@ class Selection:
 
 class ModelRouter:
     def __init__(self, catalog: ModelCatalog, available_providers: set[str], management_model: str,
-                 strategy: str = "balanced"):
+                 strategy: str = "balanced", provider_kinds: Mapping[str, str] | None = None):
+        """``provider_kinds`` maps a provider name to its configured ``kind``; the Management model must belong
+        to a Claude provider (kind ``anthropic`` or ``claude_code``). Without the mapping the provider *name*
+        ``anthropic`` is trusted, which is what the packaged catalog and tests use."""
         self.catalog = catalog
         self.available = available_providers
         self.management_model = management_model
@@ -39,9 +44,15 @@ class ModelRouter:
             info = catalog.get(management_model)
         except KeyError as exc:
             raise SetupError(f"models.management_model: {exc.args[0]}") from exc
-        if info.provider != "anthropic" and "fake" not in available_providers:
-            raise SetupError(f"models.management_model: {management_model} is not a Claude (anthropic) model; "
-                             "the Management agents run on Claude only")
+        kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
+            "anthropic" if info.provider == "anthropic" else None)
+        if kind not in CLAUDE_KINDS and "fake" not in available_providers:
+            raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
+                             f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
+                             "(a provider of kind anthropic or claude_code)")
+        if info.performance_score is None:
+            raise SetupError(f"models.management_model: {management_model} has no performance_score in the catalog "
+                             "(set it in .adw/models.yaml); the score bounds the models of the lower tiers")
 
     # ------------------------------------------------------------------ selection
     def eligible(self, req: ModelRequirement, ceiling: float) -> list[ModelInfo]:
@@ -117,21 +128,36 @@ class ModelRouter:
         return info.provider in self.available and (info.performance_score or 0) < ceiling
 
     def validate_hierarchy(self, org: OrgRegistry) -> list[str]:
-        """Human readable violations (empty list == valid)."""
+        """Human readable violations (empty list == valid). An agent without a model, or with a model no longer
+        in the catalog (an edited ``.adw/models.yaml``), is a violation too, never an exception."""
         problems: list[str] = []
         mgmt = self.catalog.score(self.management_model)
+
+        def score(addr: str, model: str | None) -> float | None:
+            """The agent's score, or None (no "below" check possible) after recording why."""
+            if not model:
+                problems.append(f"{addr} has no model assigned")
+            elif not self.catalog.has(model):
+                problems.append(f"{addr} model {model} is not in the catalog")
+            else:
+                return self.catalog.score(model)
+            return None
+
+        def not_below(value: float | None, ceiling: float | None) -> bool:
+            return value is not None and ceiling is not None and value >= ceiling
+
         for dept in org.departments:
             acting = org.is_single_department_division(dept.division)
-            mgr_score = self.catalog.score(dept.manager.model or "")
+            mgr_score = score(f"{dept.id} manager", dept.manager.model)
             if acting and dept.manager.model != self.management_model:
                 problems.append(f"{dept.id} manager acts as division but is not the management model")
-            if not acting and mgr_score >= mgmt:
+            if not acting and not_below(mgr_score, mgmt):
                 problems.append(f"{dept.id} manager {dept.manager.model} is not below management")
-            if self.catalog.score(dept.planner.model or "") >= mgmt:
+            if not_below(score(f"{dept.id} planner", dept.planner.model), mgmt):
                 problems.append(f"{dept.id} planner is not below management")
             ceiling = mgmt if acting else mgr_score
             for team in dept.teams:
                 for spec in [team.leader, *team.workers]:
-                    if self.catalog.score(spec.model or "") >= ceiling:
+                    if not_below(score(f"{dept.id}/{team.id}/{spec.id}", spec.model), ceiling):
                         problems.append(f"{dept.id}/{team.id}/{spec.id} {spec.model} is not below its department")
         return problems

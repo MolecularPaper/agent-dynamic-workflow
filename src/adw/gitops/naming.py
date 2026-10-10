@@ -23,9 +23,14 @@ def _check(*components: str) -> None:
             raise ValueError(f"invalid branch component {c!r}")
 
 
-def base_branch(run: str) -> str:
+def run_prefix(run: str) -> str:
+    """``adw/<run>/``: every branch of a run lives under it (listing, cleanup, the read-only git tools)."""
     _check(run)
-    return f"adw/{run}/_base"
+    return f"adw/{run}/"
+
+
+def base_branch(run: str) -> str:
+    return run_prefix(run) + "_base"
 
 
 def dept_branch(run: str, work_item: str) -> str:

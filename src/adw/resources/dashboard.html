@@ -101,7 +101,8 @@
               notice: null, typeFilter: "", search: "", drafts: {},
               // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
-              browse: null, modeChoice: null };
+              browse: null, modeChoice: null,
+              refresh: false };  // the next load() forces a messenger rescan of the run list first
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
@@ -109,14 +110,26 @@
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
   const chip = (state) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}</span>`; };
 
-  async function api(path, body) {
+  // A dashboard bound to the network needs the operator's token (dashboard.token_env) for every action; the
+  // page asks for it once per tab when the server answers 403 token_required and keeps it in sessionStorage.
+  const token = { get: () => { try { return sessionStorage.getItem("adw-token") || ""; } catch (e) { return ""; } },
+                  set: (v) => { try { sessionStorage.setItem("adw-token", v); } catch (e) { /* private window */ } } };
+  async function api(path, body, retried) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    if (body && token.get()) opts.headers["X-ADW-Token"] = token.get();
     const res = await fetch(path, opts);
     let json = {};
-    try { json = await res.json(); } catch (e) { json = { error: res.statusText }; }
-    if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
+    try { json = await res.json(); } catch (e) { json = { error: `${res.statusText || res.status}: 응답을 JSON으로 읽을 수 없습니다 (${e.message})` }; if (res.ok) throw new Error(json.error); }
+    if (!res.ok) {
+      if (res.status === 403 && json.token_required && !retried) {
+        const t = prompt("이 대시보드는 네트워크에서 열려 있어 조치에 토큰이 필요합니다. 서버의 ADW_DASHBOARD_TOKEN 값을 입력하세요.");
+        if (t) { token.set(t.trim()); return api(path, body, true); }
+      }
+      const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err;
+    }
     return json;
   }
+  const safeUrl = (u) => /^https?:\/\//i.test(String(u || "")) ? esc(u) : "";  // href sinks take web URLs only
 
   // Unsent input survives re-renders. The answer form's drafts are kept per question (data-draft =
   // run|question id): an answer written for one question is never restored into another run's or a
@@ -127,11 +140,21 @@
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     if (parts[0] === "config") parts[0] = "settings";
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
-    const run = S.route === "runs" && parts[1] ? decodeURIComponent(parts[1]) : null;
+    let run = null;
+    if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
     S.run = run;
   }
 
-  async function load() {
+  // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
+  // arrive out of order, and a stale overview/org/settings would overwrite a newer one.
+  let inflight = null;
+  function load() {
+    if (inflight) return inflight;
+    inflight = loadOnce().finally(() => { inflight = null; });
+    return inflight;
+  }
+
+  async function loadOnce() {
     S.error = null;
     try {
       // The app status first: without a running runtime (desktop app before start-up) the run, org and
@@ -201,7 +224,7 @@
         <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
         <td class="num">${r.work_items ? `${r.work_items.approved}/${r.work_items.total}` : ""}</td>
         <td class="num">${r.loaded ? usd(r.cost_usd) : ""}</td>
-        <td>${r.pr_url ? `<a href="${esc(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
+        <td>${safeUrl(r.pr_url) ? `<a href="${safeUrl(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
       "</tbody></table>";
   }
 
@@ -242,7 +265,7 @@
     const actions = `<div class="toolbar">
       <button data-action="resume" data-run="${esc(d.run)}">미처리 메시지 재전달</button>
       <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
-      ${d.pr_url ? `<a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
+      ${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
     const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
       <pre>${esc(q.summary)}</pre>
       <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
@@ -387,6 +410,7 @@
     const dirty = Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
     const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음: 저장하면 만들어집니다)"}</span></h2>
       ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
+      ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
       <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button>
         <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다(대시보드 주소·포트는 다음 실행부터)." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
     const sections = st.form.map((sec) => `<section class="panel"><h2>${esc(sec.label)}${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
@@ -401,7 +425,10 @@
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
     const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)}<br>아래 버튼은 파일을 <code>secrets.yaml.broken-&lt;시각&gt;</code>으로 옮기고 빈 저장소로 계속합니다(값은 다시 입력). <button id="secrets-reset" class="danger">깨진 파일 치우기</button></div>` : "";
-    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}
+    // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
+    // shown here so the operator quotes them or saves the value again from this page.
+    const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
+    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
       <p class="muted">설정이 참조하는 환경 변수만 나열됩니다(프로바이더의 API 키 변수, Discord 봇 토큰, PR 생성 토큰). 저장한 값은 위 파일에 소유자 전용 권한(0600)으로 평문 보관되고 이 프로세스의 환경 변수로 내보내집니다. 값은 화면에 다시 표시되지 않습니다(마지막 4자만).${sc.restart_required ? " 실행 중인 런타임의 LLM 프로바이더 목록은 재시작 후에 바뀝니다." : ""}</p>
       <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
   }
@@ -489,7 +516,7 @@
     if (add) add.addEventListener("click", () => {
       const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 소문자로 시작하고 소문자·숫자·-·_만 쓸 수 있습니다."; render(); return; }
-      if (providers()[name]) { S.error = `프로바이더 ${name}은(는) 이미 있습니다.`; render(); return; }
+      if (Object.hasOwn(providers(), name)) { S.error = `프로바이더 ${name}은(는) 이미 있습니다.`; render(); return; }
       providers()[name] = { kind, api_key_env: kind === "claude_code" ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
                             max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
       S.error = null; render();

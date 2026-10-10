@@ -41,6 +41,7 @@ class GitService:
         self.repo = repo.resolve()
         self.worktree_root = worktree_root
         self.lock = asyncio.Lock()
+        self._branch_locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -109,37 +110,61 @@ class GitService:
     def worktree_path(self, branch: str) -> Path:
         return self.worktree_root / branch.replace("/", "__")
 
-    async def worktree_of(self, branch: str) -> Path | None:
+    async def worktrees(self) -> dict[str, Path]:
+        """Branch name -> checkout path for every worktree git tracks (``worktree list --porcelain``: a
+        ``worktree <path>`` line followed by its ``branch refs/heads/<name>`` line; detached ones have none)."""
         text = await self.out("worktree", "list", "--porcelain")
+        paths: dict[str, Path] = {}
         current: Path | None = None
         for line in text.splitlines():
             if line.startswith("worktree "):
                 current = Path(line[len("worktree "):])
-            elif line == f"branch refs/heads/{branch}" and current is not None:
-                return current
-        return None
+            elif line.startswith("branch refs/heads/") and current is not None:
+                paths[line[len("branch refs/heads/"):]] = current
+        return paths
+
+    async def worktree_of(self, branch: str) -> Path | None:
+        return (await self.worktrees()).get(branch)
 
     async def ensure_worktree(self, branch: str) -> Path:
-        async with self.lock:
-            existing = await self.worktree_of(branch)
-            if existing is not None and existing.exists():
-                return existing
-            await self.run("worktree", "prune")
-            path = self.worktree_path(branch)
-            if path.exists():
-                shutil.rmtree(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
+        """The worktree of ``branch``, created when missing. The checkout (``worktree add``, seconds on a
+        large tree) runs outside the ref lock under a per-branch lock: git protects a worktree being
+        created from ``prune`` with its ``locked`` marker, and other branches' commits and merges are
+        not held up meanwhile."""
+        async with self._branch_locks.setdefault(branch, asyncio.Lock()):
+            async with self.lock:
+                existing = await self.worktree_of(branch)
+                if existing is not None and existing.exists():
+                    return existing
+                await self.run("worktree", "prune")
+                path = self.worktree_path(branch)
+                if path.exists():
+                    await asyncio.to_thread(shutil.rmtree, path)
+                path.parent.mkdir(parents=True, exist_ok=True)
             await self.run("worktree", "add", str(path), branch)
             return path
+
+    async def remove_worktrees(self, branches: list[str]) -> None:
+        """``remove_worktree`` for many branches with one ``worktree list`` (the run's cleanup).
+
+        Each branch is removed under its own lock, taken before the ref lock like ``ensure_worktree`` does, so
+        a checkout still in progress (``worktree add`` outside the ref lock, during a run's cancellation) is
+        never deleted from under git; the listing is refreshed for a branch whose checkout appeared meanwhile."""
+        async with self.lock:
+            paths = await self.worktrees()
+        for branch in branches:
+            async with self._branch_locks.setdefault(branch, asyncio.Lock()), self.lock:
+                wt = paths.get(branch)
+                if wt is None and self.worktree_path(branch).exists():
+                    wt = await self.worktree_of(branch)
+                if wt is not None:
+                    await self.run("worktree", "remove", "--force", str(wt), check=False)
+                await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)
 
     async def remove_worktree(self, branch: str) -> None:
         """Remove the branch's worktree, including a directory left at its path after git stopped
         tracking it (e.g. recreated by a turn that was still writing when the run was cancelled)."""
-        async with self.lock:
-            wt = await self.worktree_of(branch)
-            if wt is not None:
-                await self.run("worktree", "remove", "--force", str(wt), check=False)
-            shutil.rmtree(self.worktree_path(branch), ignore_errors=True)
+        await self.remove_worktrees([branch])
 
     async def commit_all(self, worktree: Path, message: str, author: str,
                          protected: tuple[str, ...] = ()) -> str | None:
@@ -152,8 +177,12 @@ class GitService:
         async with self.lock:
             await self.run("add", "-A", cwd=worktree)
             merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
-            for path in protected:
-                await self._restore(worktree, path, "MERGE_HEAD" if merging else "HEAD")
+            ref = "MERGE_HEAD" if merging else "HEAD"
+            if protected:  # one diff for every protected path instead of one per path
+                changed = await self.out("diff", "--cached", "--name-only", ref, "--", *protected, cwd=worktree)
+                for path in changed.splitlines():
+                    if path.strip():
+                        await self._restore(worktree, path.strip(), ref)
             code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             if code == 0 and not merging:
                 return None
@@ -161,9 +190,6 @@ class GitService:
             return await self.out("rev-parse", "HEAD", cwd=worktree)
 
     async def _restore(self, worktree: Path, path: str, ref: str) -> None:
-        differs = (await self.run("diff", "--cached", "--quiet", ref, "--", path, cwd=worktree, check=False))[0] != 0
-        if not differs:
-            return
         log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
         exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
         if exists:
@@ -180,15 +206,9 @@ class GitService:
             source_head = await self.rev(source)
             if await self.is_ancestor(source_head, target_head):
                 return MergeResult(merged=True, commit=target_head, already_merged=True)
-            code, stdout, _ = await self.run(
-                "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
-            )
-            lines = stdout.splitlines()
-            if code == 1:
-                return MergeResult(merged=False, conflicts=[p for p in lines[1:] if p.strip()])
-            if code != 0:
-                raise GitError(f"merge-tree failed for {target} <- {source}")
-            tree = lines[0].strip()
+            tree, conflicts = await self._merge_tree(target, target_head, source, source_head)
+            if tree is None:
+                return MergeResult(merged=False, conflicts=conflicts)
             commit = await self.out_env(
                 RUNTIME_AUTHOR, "commit-tree", tree, "-p", target_head, "-p", source_head, "-m", message
             )
@@ -196,22 +216,36 @@ class GitService:
             return MergeResult(merged=True, commit=commit)
 
     async def can_merge(self, target: str, source: str) -> MergeResult:
+        """``merge`` without writing anything: the same answer ``merge`` would give (conflicts, or ``GitError``
+        when merge-tree itself fails), so a reviewer is not consulted about a merge that cannot happen."""
         async with self.lock:
             target_head, source_head = await self.rev(target), await self.rev(source)
             if await self.is_ancestor(source_head, target_head):
                 return MergeResult(merged=True, already_merged=True)
-            code, stdout, _ = await self.run(
-                "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
-            )
-            if code == 1:
-                return MergeResult(merged=False, conflicts=[p for p in stdout.splitlines()[1:] if p.strip()])
-            return MergeResult(merged=True)
+            tree, conflicts = await self._merge_tree(target, target_head, source, source_head)
+            return MergeResult(merged=tree is not None, conflicts=conflicts)
+
+    async def _merge_tree(self, target: str, target_head: str, source: str, source_head: str
+                          ) -> tuple[str | None, list[str]]:
+        """``(tree, [])`` when the two heads merge cleanly, ``(None, conflicted paths)`` when not."""
+        code, stdout, _ = await self.run(
+            "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
+        )
+        lines = stdout.splitlines()
+        if code == 1:
+            return None, [p for p in lines[1:] if p.strip()]
+        if code != 0 or not lines:
+            raise GitError(f"merge-tree failed for {target} <- {source}")
+        return lines[0].strip(), []
 
     async def merge_into_worktree(self, worktree: Path, ref: str, author: str) -> list[str]:
         """``git merge ref`` inside a worker worktree. Returns conflicted paths (empty → merged & committed)."""
         async with self.lock:
             code, stdout, stderr = await self.run(
-                "merge", "--no-ff", "--no-edit", ref, cwd=worktree, env=self.author_env(author), check=False
+                # --no-verify: like commit_all, the runtime's own commits do not run the project's hooks
+                # (a husky pre-merge-commit hook needs node_modules the worktree does not have)
+                "merge", "--no-ff", "--no-edit", "--no-verify", ref, cwd=worktree, env=self.author_env(author),
+                check=False
             )
             if code == 0:
                 return []
@@ -267,9 +301,6 @@ class GitService:
         if path:
             args += ["--", path]
         return await self.out(*args)
-
-    async def first_parent_diff(self, commit: str) -> str:
-        return await self.out("diff", f"{commit}^1", commit)
 
     async def list_files(self, ref: str) -> list[str]:
         return [p for p in (await self.out("ls-tree", "-r", "--name-only", ref)).splitlines() if p]

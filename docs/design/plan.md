@@ -1,5 +1,7 @@
 # 동적 에이전트 워크플로우(ADW) — 설계 및 구현 계획
 
+> 2026-09-23 승인 원본이다. 이 문서는 갱신하지 않는다. 현행 구현과의 차이(모듈 구성, 기본 모델, 추가 기능)는 [00-overview 6절](00-overview.md)을 본다.
+
 ## Context
 - 저장소 `molecularpaper/agent-dynamic-workflow`(브랜치 `dev`)는 Python용 `.gitignore`만 있는 빈 저장소이다. 기획서 `Agent_Workflow.md`를 바탕으로 **설계 문서 전체와 동작하는 구현**을 만든다.
 - 사용자 결정사항

@@ -5,35 +5,50 @@
 |---|---|---|
 | `.adw/config.yaml` | 대상 프로젝트(커밋) | 프로젝트 설정. 예시: `src/adw/resources/adw.example.yaml`(`adw init`이 복사) |
 | `.adw/org/registry.yaml` | 대상 프로젝트(커밋) | 조직 레지스트리 |
-| `.adw/models.yaml` | 대상 프로젝트(선택) | 추가 모델 카탈로그(`adw models sync` 결과 + 운영자 점수) |
+| `.adw/models.yaml`(`models.catalog_path`로 변경 가능) | 대상 프로젝트(선택) | 추가 모델 카탈로그(`adw models sync` 결과 + 운영자 점수). 패키지 카탈로그 위에 병합된다 |
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙. 모든 에이전트 프롬프트에 주입(`rules.paths`) |
-| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 모든 `adw` 명령과 데스크톱 앱이 시작할 때(설정을 읽기 전), 그리고 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/adw/secrets.py`, `cli.py::_config`, `desktop/app.py`) |
+| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 설정을 읽는 모든 `adw` 명령(`serve`·`dashboard`·`desktop`·`run`·`resume`·`status`·`cancel`·`models *`; `init`과 `org show`는 설정을 읽지 않는다)과 데스크톱 앱이 시작할 때(설정을 읽기 전), 그리고 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/adw/secrets.py`, `cli.py::_config`, `desktop/app.py`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
 
-## 2. 주요 항목(`src/adw/config.py`)
+## 2. 설정 항목 전체(`src/adw/config.py`)
+`AdwConfig`의 모든 키이다. 허용값이 정해진 항목은 설명에 적었다. 모르는 키는 기동 시 경고로 보고된다(`unknown_keys`, 대시보드 설정 화면에도 표시).
+
 | 키 | 기본값 | 설명 |
 |---|---|---|
+| `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`)와 대시보드 표시에 쓴다 |
+| `messenger.type` | `discord` | 전송 계층. `discord` 또는 `memory`(테스트 전용, `messaging/factory.py`) |
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
-| `models.management_model` | `claude-opus-5-5` | Management 모델(Anthropic 모델만 허용) |
-| `models.management_effort` | `high` | Management effort |
-| `models.strategy` | `balanced` | 하위 계층 선택 전략 |
-| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`), `api_key_env`, `base_url`, `max_tokens_param`, `cli_path` |
+| `messenger.discord.control_channel` / `org_channel` / `runs_forum` / `dept_channel_prefix` | `adw-control` / `adw-org` / `adw-runs` / `adw-dept-` | 슬래시 명령 채널, HR↔Director 채널, run 포럼, Department 채널 접두어(02 문서 5절). 없으면 봇이 만든다 |
+| `messenger.discord.avatar_base_url` | 없음 | 에이전트 아바타 이미지의 기준 URL(webhook `avatar_url`) |
+| `models.management_model` | `claude-opus-5-5` | Management 모델. kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델만 허용한다(프로바이더 이름이 아니라 `kind`로 판정, 01 문서 6절) |
+| `models.management_effort` | `high` | Management effort. `low`·`medium`·`high`·`xhigh`·`max` |
+| `models.strategy` | `balanced` | 하위 계층 선택 전략. `cost_efficient`·`balanced`·`quality_first` |
+| `models.catalog_path` | 없음(`.adw/models.yaml`) | 패키지 카탈로그 위에 병합할 추가 카탈로그 경로 |
+| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path` |
 | `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
-| `workflow.budget_usd` | 20 | run 예산 |
+| `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
+| `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
+| `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 원장에 기록하고 전달 전에 대조한다(07 문서 1절) |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
+| `git.keep_branches` | true | false이면 run 종료 시 작업용 브랜치에 병합된 중간 브랜치를 삭제한다(05 문서 2절) |
+| `git.worktree_root` | 없음(`$ADW_HOME/worktrees/<project>`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다 |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
+| `tools.command_timeout` | 600 | Worker 명령과 최종 검증 명령의 제한 시간(초) |
 | `tools.sandbox.kind` | `none` (도구를 담은 이미지를 준비한 뒤 `docker`로 전환) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
 | `tools.sandbox.image` / `network` | `python:3.12-slim` / `none` | 컨테이너 이미지와 `docker --network` 값 |
 | `tools.sandbox.memory` / `cpus` / `pids_limit` | `4g` / 2 / 512 | 컨테이너 자원 제한 |
+| `tools.sandbox.docker_path` | `docker` | docker CLI 경로. `kind: docker`인데 찾을 수 없으면 기동을 거부한다 |
 | `tools.sandbox.extra_args` | 없음 | `docker run` 추가 인자(예: `["--tmpfs", "/tmp"]`) |
 | `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
+| `rules.paths` | `AGENTS.md`, `.adw/rules` | 에이전트의 user 프롬프트에 데이터로 인용할 규칙 파일·디렉터리(04 문서 5절) |
 | `dashboard.enabled` | false | true이면 `adw serve`가 관리자 대시보드도 함께 띄운다(`adw serve --dashboard`와 같음) |
 | `dashboard.host` / `port` | `127.0.0.1` / 8765 | 대시보드 바인드 주소. 인증이 없으므로 루프백 주소를 유지한다(09 문서 7절) |
 | `dashboard.allowed_hosts` | 없음 | 루프백 이름과 `host` 외에 허용할 `Host` 헤더 값(호스트 이름 또는 IP). 포트·스킴이 붙어 있어도 호스트만 취하고, IPv6는 `fd00::1`과 `[fd00::1]:8765` 표기를 모두 받는다. `0.0.0.0`·`::` 같은 와일드카드 바인드에는 필수이며, 없으면 시작을 거부한다 |
+| `dashboard.token_env` | `ADW_DASHBOARD_TOKEN` | 루프백이 아닌 바인드에서 조치(run 시작·답변·취소·재전달·목록 새로고침)가 `X-ADW-Token` 헤더로 요구하는 값을 담은 환경 변수. 변수가 없으면 네트워크에서는 조회 전용이다. 이름은 다른 비밀값 변수와 같은 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함)을 따르며, 대시보드 바인드가 루프백이 아니면 'API 키·토큰' 화면에도 나타난다 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
 
@@ -45,17 +60,20 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_HOME` | worktree 루트 기본 경로(기본값 `~/.adw`) |
+| `ADW_DASHBOARD_TOKEN` | 네트워크에 바인드한 대시보드의 조치 토큰(`dashboard.token_env`로 이름 변경 가능, 09 문서 7절) |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
-- 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 앱과 루프백 주소의 대시보드에서만 가능하다. `dashboard.host: 0.0.0.0`으로 네트워크에 노출한 대시보드에는 인증이 없으므로 설정·비밀값은 읽기 전용(403)이다. 그 경우 호스트에서 파일과 환경 변수를 직접 편집한다.
+- 쓰기(`POST /api/settings`, `POST /api/secrets`)는 루프백 주소의 대시보드(데스크톱 앱은 항상 루프백)에서만 가능하다. `dashboard.host: 0.0.0.0`으로 네트워크에 노출한 대시보드에서는 설정·비밀값은 조치 토큰이 있어도 읽기 전용(403)이다. 그 경우 호스트에서 파일과 환경 변수를 직접 편집한다.
 - 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/adw/dashboard/settings.py::form_sections`). 모든 항목(메신저, 대시보드, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 고칠 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
   - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.
   - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다. `dashboard.host`·`port`는 다음 실행부터 적용된다.
 - 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다. 같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`adw.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`). 이름은 대문자·숫자·`_`이고 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다. 설정 API로 프로바이더의 `api_key_env`를 `LD_PRELOAD`나 `PATH`로 바꿔도 저장할 수 없다. 이 네 단어는 `tools/shell.py::scrubbed_env`가 Worker 명령과 docker의 환경에서 제거하는 단어이므로(`shell.py`가 같은 상수를 임포트한다), 저장된 값이 그 프로세스에 전달되지 않는다. git은 자격 증명 도우미가 토큰 환경 변수를 읽을 수 있어 환경 전체로 실행된다(`gitops/service.py`). 조회(`GET /api/secrets`)는 설정 여부, 출처(`store`: 이 파일, `environment`: 프로세스 환경), 12자 이상인 값의 마지막 4자만 돌려주고 값은 돌려주지 않는다.
   - 같은 이름의 환경 변수가 이미 있어도 파일에 저장한 값이 우선한다(대시보드가 '저장됨'으로 표시하는 값이 실제로 쓰이는 값이다). 환경 변수 값으로 돌아가려면 저장된 값을 삭제한다. 삭제는 프로세스가 시작할 때 덮어쓰기 전에 기억해 둔 값을 되돌린다. 파일이 손상되어 읽을 수 없으면 CLI는 경로가 담긴 한 줄 오류로 끝나고, 데스크톱 앱은 앱 패널과 'API 키·토큰'에 표시한 채 계속 실행된다. 그 화면의 '깨진 파일 치우기'(`POST /api/secrets {reset: true}`)가 파일을 `secrets.yaml.broken-<시각>`으로 옮겨 빈 저장소로 계속하게 하며, 밖에서 파일을 고치면 다음 상태 조회에서 다시 읽어 반영한다.
-  - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 권한 비트가 적용되지 않으므로 사용자 프로필 폴더의 ACL에 의존한다.
+  - 손으로 편집한 파일에서 이름이 비밀값 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함, 대문자·숫자·`_`)에 맞지 않는 항목(`PATH`, `LD_PRELOAD` 등)은 내보내지 않고 다음 저장 때 삭제한다. 값이 따옴표 없는 숫자나 `yes`처럼 문자열이 아닌 항목은 내보내지 않지만 파일에는 그대로 보존하고, 'API 키·토큰' 화면 상단에 그 항목을 표시한다(따옴표를 붙이거나 화면에서 값을 다시 저장하면 해소된다).
+  - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 `os.chmod`가 읽기 전용 플래그만 바꾸고 소유자 전용 권한 비트를 적용하지 못하므로(출처 R21) 사용자 프로필 폴더의 ACL에 의존한다.
   - 실행 중인 런타임의 LLM 프로바이더 목록은 시작 시점에 만들어지므로, 키를 새로 저장한 뒤에는 런타임을 재시작해야 그 프로바이더가 쓰인다.
 
 ## 5. Claude Code 구독으로 실행
@@ -67,7 +85,7 @@ models:
       kind: claude_code      # API 키 대신 `claude` CLI 로그인 사용
       # cli_path: /usr/local/bin/claude   # PATH에 없을 때만
 ```
-- 설치: `pip install agent-dynamic-workflow[claude-code]` 또는 `uv sync --extra claude-code`, 그리고 `claude` CLI 로그인.
+- 설치: `uv sync --extra claude-code`(또는 `pip install -e .[claude-code]`), 그리고 `claude` CLI 로그인. extras 표는 09 문서 1절에 있다.
 - 사용량은 Claude·Claude Code 전체 사용과 한도를 공유한다. 한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
 - `workflow.budget_usd`는 Claude Code가 보고하는 정가 추정 비용으로 계산된다(구독에서는 실제 청구액이 아니다).
 - 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처 R12). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다(`open-questions.md`).

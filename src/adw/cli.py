@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 import yaml
@@ -15,6 +18,9 @@ from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.project import init_project
 from adw.secrets import SecretStore
+
+if TYPE_CHECKING:
+    from adw.messaging.base import Messenger
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
 org_app = typer.Typer(help="Organization registry")
@@ -39,23 +45,36 @@ def _root(project: Path) -> Path:
     return root
 
 
-def _discord(root: Path):
+def _serving(root: Path):
+    """Runtime plus the configured messenger serving user commands (``adw serve``, ``adw run``)."""
     from adw.agents.factory import build_runtime
-    from adw.messaging.discord_transport import DiscordMessenger
+    from adw.messaging.factory import build_messenger
 
     cfg = _config(root)
-    messenger = DiscordMessenger(cfg.messenger.discord)
+    messenger = build_messenger(cfg)
     runtime = build_runtime(root, messenger, cfg)
     messenger.commands = runtime
     return runtime, messenger
 
 
 def _messenger(root: Path):
-    """Discord messenger alone, for commands that only read or post messages: they must keep
+    """The configured messenger alone, for commands that only read or post messages: they must keep
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
-    from adw.messaging.discord_transport import DiscordMessenger
+    from adw.messaging.factory import build_messenger
 
-    return DiscordMessenger(_config(root).messenger.discord, register_commands=False)
+    return build_messenger(_config(root), observe_only=True)
+
+
+@contextlib.asynccontextmanager
+async def _observing(root: Path, run_id: str) -> AsyncIterator[Messenger]:
+    """An observe-only messenger connected to an existing run, closed on every exit path."""
+    messenger = _messenger(root)
+    await messenger.observe()
+    try:
+        await _known_run(messenger, run_id)  # post into the run's existing thread, never into a new one
+        yield messenger
+    finally:
+        await messenger.close()
 
 
 def _reports_setup_errors(command):
@@ -80,9 +99,20 @@ async def _start_dashboard(runtime, host: str | None, port: int | None, live: bo
 
     cfg = runtime.cfg.dashboard
     server = DashboardServer(runtime, host=host or cfg.host, port=cfg.port if port is None else port, live=live,
+                             token_env=cfg.token_env,
                              allowed_hosts=cfg.allowed_hosts)
     typer.echo(f"dashboard at {await server.start()}")
     return server
+
+
+async def _known_run(messenger, run_id: str) -> None:
+    """Load a run's history and fail with exit 1 when it has no DIRECTIVE: `status` would print "no directive",
+    `cancel` would post into a new thread (a fake run) and `resume` would advise cancelling it."""
+    from adw.domain.work import RunView
+
+    await messenger.load_run(run_id)
+    if RunView(await messenger.history(run_id)).directive is None:
+        raise SetupError(f"run {run_id} not found in the messenger")
 
 
 def _run(coro) -> None:
@@ -116,7 +146,7 @@ def serve(project: Path = ProjectOpt,
     root = _root(project)
 
     async def go() -> None:
-        runtime, _ = _discord(root)
+        runtime, _ = _serving(root)
         await runtime.start()
         server = await _start_dashboard(runtime, None, None, live=True) if dashboard or runtime.cfg.dashboard.enabled else None
         typer.echo("ADW is listening on Discord (Ctrl+C to stop)")
@@ -145,7 +175,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
         cfg = _config(root)
         messenger = _messenger(root)
         runtime = build_runtime(root, messenger, cfg, require_providers=False)
-        await messenger.start(lambda _m: asyncio.sleep(0))  # observe only (no /adw commands): agents run in `adw serve`
+        await messenger.observe()  # observe only (no /adw commands): agents run in `adw serve`
         server = await _start_dashboard(runtime, host, port, live=False)
         typer.echo("Ctrl+C to stop")
         try:
@@ -192,7 +222,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
 
             runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
         else:
-            runtime, _ = _discord(root)
+            runtime, _ = _serving(root)
         await runtime.start()
         server = await _start_dashboard(runtime, None, None, live=True) if dashboard else None
         run_id = await runtime.start_run(base, instruction, "cli")
@@ -214,25 +244,28 @@ def resume(run_id: str,
            project: Path = ProjectOpt) -> None:
     """Continue a run from its Discord history while `adw serve` is NOT running
     (with `adw serve` running use `/adw resume` so a single process handles the run)."""
-    from adw.orchestration.runtime import resume_wait_reason
+    from adw.orchestration.context import resume_wait_reason
 
     root = _root(project)
 
     async def go() -> None:
-        runtime, _ = _discord(root)
+        runtime, _ = _serving(root)
         await runtime.start()
-        count = await runtime.resume(run_id)
-        typer.echo(f"re-dispatched {count} pending messages")
-        reason = resume_wait_reason(await runtime.view(run_id), count)
-        if reason:
-            typer.echo(f"not waiting: {reason}")
-        else:
-            try:
-                await runtime.wait_finished(run_id, timeout or None)
-            except TimeoutError:
-                typer.echo(f"still running after {timeout:g}s; `adw serve` continues it")
-        typer.echo(await runtime.status(run_id))
-        await runtime.messenger.close()
+        try:
+            await _known_run(runtime.messenger, run_id)
+            count = await runtime.resume(run_id)
+            typer.echo(f"re-dispatched {count} pending messages")
+            reason = resume_wait_reason(await runtime.view(run_id), count)
+            if reason:
+                typer.echo(f"not waiting: {reason}")
+            else:
+                try:
+                    await runtime.wait_finished(run_id, timeout or None)
+                except TimeoutError:
+                    typer.echo(f"still running after {timeout:g}s; `adw serve` continues it")
+            typer.echo(await runtime.status(run_id))
+        finally:
+            await runtime.messenger.close()
 
     _run(go())
 
@@ -247,16 +280,13 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
         from adw.domain.work import RunView
         from adw.orchestration.status import render_status
 
-        messenger = _messenger(root)
-        await messenger.start(lambda _m: asyncio.sleep(0))
-        await messenger.load_run(run_id)
-        text = render_status(RunView(await messenger.history(run_id)))
+        async with _observing(root, run_id) as messenger:
+            text = render_status(RunView(await messenger.history(run_id)))
         if export:
             export.write_text(text, encoding="utf-8")
             typer.echo(f"wrote {export}")
         else:
             typer.echo(text)
-        await messenger.close()
 
     _run(go())
 
@@ -269,13 +299,10 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
     async def go() -> None:
         from adw.domain.envelope import Envelope, MsgType
 
-        messenger = _messenger(root)
-        await messenger.start(lambda _m: asyncio.sleep(0))
-        await messenger.load_run(run_id)  # post into the run's existing thread
-        await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
-                                      summary="cancelled by user"))
+        async with _observing(root, run_id) as messenger:
+            await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
+                                          summary="cancelled by user"))
         typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
-        await messenger.close()
 
     _run(go())
 
@@ -352,14 +379,15 @@ def models_sync(project: Path = ProjectOpt) -> None:
 @_reports_setup_errors
 def models_check(project: Path = ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
-    from adw.agents.factory import load_catalog
+    from adw.agents.factory import build_providers, load_catalog
     from adw.llm.router import ModelRouter, NoEligibleModel
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
-    available = {n for n, p in cfg.models.providers.items() if p.available()}
-    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy)
+    available = set(build_providers(cfg, catalog))  # what the runtime gets: a provider whose extra is missing is out
+    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy,
+                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
     if not available:

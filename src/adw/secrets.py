@@ -16,6 +16,8 @@ full environment, since credential helpers may read a token from it.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import re
 import tempfile
@@ -26,13 +28,14 @@ from typing import Any
 
 import yaml
 
-from adw.config import AdwConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, SetupError
+
+log = logging.getLogger(__name__)
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# A name must look like a secret: these are the words tools/shell.py::scrubbed_env strips from the environment
-# of Worker commands and docker (it imports this constant), so a value stored here never reaches them. It also
-# keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, HOME, ...
-SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+# A name must look like a secret (SECRET_HINTS, defined in adw.config): these are the words tools/shell.py::
+# scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
+# them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
 MAX_VALUE_CHARS = 4096
 HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 
@@ -60,6 +63,8 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
     if cfg.messenger.type == "discord":
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+    if not cfg.dashboard.on_loopback():
+        uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
@@ -80,21 +85,69 @@ class SecretStore:
 
     # ------------------------------------------------------------------ file
     def load(self) -> dict[str, str]:
-        """The saved values; a file that cannot be read is a ``SetupError`` (one line from the CLI, 400 from
-        the dashboard) with the path to repair, not a traceback."""
+        """The saved values that can be exported: see ``read`` for what is left out and why."""
+        return self.read()[0]
+
+    def problems(self) -> list[str]:
+        """Entries of the file that are kept but not exported (``read``), one message each, for the page."""
+        return self.read()[2]
+
+    def read(self) -> tuple[dict[str, str], dict[str, Any], list[str]]:
+        """``(values, kept, problems)`` from the file. A file that cannot be read is a ``SetupError`` (one line
+        from the CLI, 400 from the dashboard) with the path to repair, not a traceback.
+
+        - Entries whose *name* the store would refuse (``check_name``) are dropped with a warning and are not
+          written back: ``export`` puts every value into the environment, and only names this module accepts
+          are removed from Worker commands again (a hand-edited PATH or LD_PRELOAD must never reach them).
+        - Entries whose *value* is not a string (YAML read ``0123`` as 83 and ``yes`` as True: the exported
+          text would be wrong) are not exported either, but they are the operator's data: they stay in
+          ``kept`` so the next write preserves them verbatim, and ``problems`` names them for the page."""
         if not self.path.exists():
-            return {}
+            return {}, {}, []
         try:
-            data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+            text = self.path.read_text(encoding="utf-8")
+            data = yaml.safe_load(text) or {}
+            # The same text with every scalar as its source string: what the operator typed, for entries
+            # safe_load turned into something else (``0123`` -> 83, ``12:34`` -> 754).
+            raw = yaml.load(text, Loader=yaml.BaseLoader) or {}  # noqa: S506 - BaseLoader builds no objects
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
             raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
         if not isinstance(data, dict):
             raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
-        return {str(k): str(v) for k, v in data.items() if v is not None and str(v) != ""}
+        values: dict[str, str] = {}
+        kept: dict[str, Any] = {}
+        problems: list[str] = []
+        for key, value in data.items():
+            if value is None or str(value) == "":
+                continue
+            try:
+                self.check_name(str(key))
+            except ValueError as exc:
+                log.warning("%s: ignoring %r (%s); the entry is dropped when the file is next written", self.path, key, exc)
+                continue
+            if not isinstance(value, str):
+                problem = (f"{key}: the value must be quoted in {self.path} (YAML read it as {type(value).__name__}); "
+                           "it is kept in the file but not exported until it is quoted or saved again from here")
+                log.warning("%s", problem)
+                source = raw.get(key) if isinstance(raw, dict) else None
+                kept[str(key)] = source if isinstance(source, str) else value  # the typed text when it is a scalar
+                problems.append(problem)
+                continue
+            values[str(key)] = value
+        return values, kept, problems
 
-    def _write(self, values: dict[str, str]) -> None:
+    def _write(self, values: dict[str, str], kept: dict[str, Any] | None = None) -> None:
+        """Write ``values`` plus the entries ``read`` kept (a value the operator saved here wins).
+
+        A kept scalar is written as the text it was read from (``KEY: 0123``, unquoted, so it stays the
+        reported problem and no digit is lost); a kept list or mapping is dumped as YAML read it."""
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True)
+        extra = {k: v for k, v in (kept or {}).items() if k not in values}
+        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True) if values else ""
+        for key, source in sorted(extra.items()):
+            text += (f"{key}: {source}\n" if isinstance(source, str)
+                     else yaml.safe_dump({key: source}, sort_keys=False, allow_unicode=True))
+        text = text or "{}\n"
         # Written owner-only from the first byte (a chmod after writing would leave a window), then
         # moved into place so a crash cannot leave a half-written file.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
@@ -108,15 +161,13 @@ class SecretStore:
         except BaseException:
             if fd != -1:
                 os.close(fd)  # otherwise the descriptor leaks and Windows cannot unlink the open file
-            try:
+            with contextlib.suppress(OSError):  # the temp file may not exist yet (mkstemp itself failed)
                 os.unlink(tmp)
-            except OSError:
-                pass
             raise
-        try:
-            os.chmod(self.path, 0o600)  # a pre-existing file keeps its mode through os.replace otherwise
-        except OSError:
-            pass
+        # A pre-existing file keeps its mode through os.replace; chmod can fail on filesystems without POSIX
+        # modes (some network or Windows mounts) and the store is still usable then.
+        with contextlib.suppress(OSError):
+            os.chmod(self.path, 0o600)
 
     def discard_broken(self) -> str | None:
         """Move a file that cannot be read aside (``secrets.yaml.broken-<time>``) so the store is empty and
@@ -149,9 +200,10 @@ class SecretStore:
             raise ValueError("the value is empty")
         if len(value) > MAX_VALUE_CHARS or any(ch < " " for ch in value):
             raise ValueError("the value contains control characters or is too long")
-        values = self.load()
+        values, kept, _ = self.read()
         values[name] = value
-        self._write(values)
+        kept.pop(name, None)  # saving a proper value replaces an unquoted one of the same name
+        self._write(values, kept)
         env = os.environ if environ is None else environ
         _remember(env, name)
         env[name] = value
@@ -160,11 +212,14 @@ class SecretStore:
         """Forget ``name``. When the store was its source in ``environ``, the variable goes back to the value
         the process inherited (the shell's), or is unset when there was none. Returns whether the store held it."""
         self.check_name(name)
-        values = self.load()
+        values, kept, _ = self.read()
         stored = values.pop(name, None)
         if stored is None:
-            return False
-        self._write(values)
+            if kept.pop(name, None) is None:
+                return False
+            self._write(values, kept)  # an unquoted entry can at least be deleted from the page
+            return True
+        self._write(values, kept)
         env = os.environ if environ is None else environ
         if env.get(name) == stored:
             original = _inherited.pop(name, None)

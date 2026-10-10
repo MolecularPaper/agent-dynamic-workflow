@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from adw import secrets
-from adw.config import AdwConfig, ProviderConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, ProviderConfig, SetupError
 from adw.secrets import SecretStore, secret_names
 
 
@@ -92,15 +92,39 @@ def test_store_rejects_bad_names_and_values(tmp_path):
         store.export({})
 
 
-def test_the_secret_words_are_the_ones_scrubbed_from_child_processes():
+def test_every_storable_secret_name_is_scrubbed_from_child_processes(monkeypatch):
     from adw.tools import shell
 
-    assert shell._SECRET_HINTS is secrets.SECRET_HINTS
-    env = {"DEEPSEEK_API_KEY": "x", "DISCORD_BOT_TOKEN": "y", "PATH": "/bin"}
-    scrubbed = {k: v for k, v in env.items() if not any(h in k for h in secrets.SECRET_HINTS)}
-    assert scrubbed == {"PATH": "/bin"}
-    for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN"):
-        assert SecretStore.check_name(name) == name  # every storable name is a scrubbed name
+    assert set(SECRET_HINTS) <= set(shell.SCRUB_WORDS)  # the store's words are a subset of the scrub list
+    for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN", "ADW_DASHBOARD_TOKEN", "DB_PASSWORD", "MY_SECRET"):
+        assert SecretStore.check_name(name) == name and shell.is_scrubbed(name)
+    # other credentials commonly found in a shell go too; the variables tools need stay
+    for name in ("GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG", "DATABASE_URL", "SSH_AUTH_SOCK", "PG_PASSWD",
+                 "GH_OAUTH", "DEPLOY_PRIVATE_KEY", "kubeconfig"):
+        assert shell.is_scrubbed(name), name
+    for name in ("PATH", "HOME", "LANG", "VIRTUAL_ENV", "PYTHONPATH", "TMPDIR", "GOPATH", "npm_config_cache",
+                 "HTTPS_PROXY", "CI"):
+        assert not shell.is_scrubbed(name), name
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/sa.json")
+    monkeypatch.setenv("PATH", "/bin")
+    env = shell.scrubbed_env()
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in env and env["PATH"] == "/bin"
+
+
+def test_the_store_ignores_entries_whose_name_it_would_refuse(tmp_path, caplog):
+    """A hand-edited secrets.yaml must not become a way to set PATH or LD_PRELOAD for every child process:
+    export() puts everything the store holds into the environment, so load() drops what set() would refuse."""
+    store = SecretStore(tmp_path / "s.yaml")
+    store.path.write_text("LD_PRELOAD: /tmp/evil.so\nPATH: /attacker/bin\nOPENAI_API_KEY: sk-openai-0123456789\n")
+    env: dict[str, str] = {"PATH": "/usr/bin"}
+    with caplog.at_level("WARNING", logger="adw.secrets"):
+        assert store.export(env) == ["OPENAI_API_KEY"]
+    assert env == {"PATH": "/usr/bin", "OPENAI_API_KEY": "sk-openai-0123456789"}
+    assert "LD_PRELOAD" in caplog.text and "not a secret variable name" in caplog.text
+    assert store.load() == {"OPENAI_API_KEY": "sk-openai-0123456789"}
+    store.set("GITHUB_TOKEN", "ghp-0123456789ab", environ=env)  # the next write drops the refused entries
+    assert yaml.safe_load(store.path.read_text()) == {"GITHUB_TOKEN": "ghp-0123456789ab",
+                                                      "OPENAI_API_KEY": "sk-openai-0123456789"}
 
 
 def test_status_names_only_the_variables_the_configuration_uses_and_never_values(tmp_path):

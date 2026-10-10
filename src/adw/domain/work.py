@@ -27,16 +27,18 @@ def scope_of(env: Envelope) -> str:
     return str(env.payload.get("scope", WORK_SCOPE))
 
 
+def proposal_subject(env: Envelope) -> str | None:
+    """The team or worker id a TEAM_PROPOSAL / WORKER_PROPOSAL is about."""
+    value = env.payload.get("worker") or env.payload.get("team")
+    return str(value) if value else None
+
+
 def is_state_event(env: Envelope) -> bool:
     return env.type in STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
 
 
 def depth(work_item: str) -> int:
     return work_item.count("/") + 1
-
-
-def parent(work_item: str) -> str | None:
-    return work_item.rsplit("/", 1)[0] if "/" in work_item else None
 
 
 class RunView:
@@ -77,6 +79,32 @@ class RunView:
                 return env
         return None
 
+    def latest_states(self) -> dict[str, Envelope]:
+        """``latest_state`` of every work item in one pass: the per-item scan is O(N) and the dashboard
+        and the status document list every item, which made them O(items x N) on long runs."""
+        out: dict[str, Envelope] = {}
+        for env in self.envelopes:
+            if env.work_item and is_state_event(env):
+                out[env.work_item] = env
+        return out
+
+    def issued_items(self) -> list[Envelope]:
+        """The first WORK_ORDER or TASK of every work item, in issue order (the status document, the dashboard
+        and the run detail all list the items this way)."""
+        out: list[Envelope] = []
+        seen: set[str] = set()
+        for env in self.envelopes:
+            wi = env.work_item
+            if wi and wi not in seen and env.type in (MsgType.WORK_ORDER, MsgType.TASK):
+                seen.add(wi)
+                out.append(env)
+        return out
+
+    def open_questions(self, *, kind: str | None = None) -> list[Envelope]:
+        """QUESTIONs without a reply (to anyone), optionally only those of ``payload.kind``."""
+        return [q for q in self.of_type(MsgType.QUESTION)
+                if (kind is None or q.payload.get("kind") == kind) and not self.replies_to(q.id)]
+
     def is_approved(self, work_item: str) -> bool:
         env = self.latest_state(work_item)
         return env is not None and env.type == MsgType.REVIEW and env.verdict == Verdict.APPROVE
@@ -102,26 +130,27 @@ class RunView:
                 seen.append(wi)
         return seen
 
-    def count(self, work_item: str, msg_type: MsgType, verdict: Verdict | None = None) -> int:
-        return sum(
-            1
-            for e in self.envelopes
-            if e.work_item == work_item and e.type == msg_type and (verdict is None or e.verdict == verdict)
-        )
-
     def review_rounds(self, work_item: str | None, reviewer: str, scope: str = WORK_SCOPE,
-                      verdict: Verdict | None = None) -> int:
-        """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``."""
+                      verdict: Verdict | None = None, subject: str | None = None, *, conflicts: bool = False) -> int:
+        """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``.
+
+        Merge-conflict notices (``payload.conflict``) are synchronization requests, not quality rounds: they are
+        left out by default and counted on their own with ``conflicts=True`` (the conflict loop has its own
+        bound, ``AgentHandler.conflict_review``). With ``subject`` (a proposed team or worker id) only the
+        reviews of that proposal count: a team proposes several workers under one work item, and one worker's
+        rounds must not exhaust another's."""
         wanted = (verdict,) if verdict else (Verdict.FEEDBACK, Verdict.REJECT)
-        return sum(
-            1
-            for e in self.envelopes
-            if e.work_item == work_item
-            and e.type == MsgType.REVIEW
-            and e.sender == reviewer
-            and scope_of(e) == scope
-            and e.verdict in wanted
-        )
+        rounds = 0
+        for e in self.envelopes:
+            if (e.work_item != work_item or e.type != MsgType.REVIEW or e.sender != reviewer
+                    or scope_of(e) != scope or e.verdict not in wanted or ("conflict" in e.payload) != conflicts):
+                continue
+            if subject is not None:
+                proposal = self.get(e.reply_to) if e.reply_to else None
+                if proposal is None or proposal_subject(proposal) != subject:
+                    continue
+            rounds += 1
+        return rounds
 
     def approved_reply(self, env_id: str) -> Envelope | None:
         """The APPROVE review answering ``env_id`` (plan/proposal approvals)."""
