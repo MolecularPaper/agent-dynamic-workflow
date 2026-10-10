@@ -74,7 +74,7 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 성능 회귀 | `tests/unit/test_perf_regressions.py` | 타임아웃 뒤에도 출력하는 명령의 반환, 출력 상한, 단일 패스 상태 맵, 규칙 캐시, 스레드 파일 탐색 |
 | 페이지(브라우저) 테스트 | `uv sync --extra browser && uv run playwright install chromium && uv run pytest tests/browser` | 7개 통과. `playwright`가 없거나 브라우저를 열 수 없으면 skip. `ADW_TEST_CHROMIUM`(개발 전용 변수)으로 기존 Chromium 지정 가능 |
 
-- CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
+- CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행하고(`test` job), 별도 `browser` job이 Playwright Chromium을 설치해 `tests/browser`를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
 
 E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장소, bare 원격 저장소, PR 모의 객체를 사용하며 다음을 검증한다.
 - HR의 Department 생성 제안에 대해 Director가 FEEDBACK 후 APPROVE하고, 레지스트리가 커밋되는지
@@ -148,6 +148,7 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
+- Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`를 보고하는지 확인하고, 파일을 워크플로 아티팩트(`adw-desktop-<os>`)로 올린다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
 - `claude_code` 프로바이더(구독 로그인)는 실행 파일 밖의 `claude` CLI가 필요하다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
