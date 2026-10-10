@@ -425,7 +425,10 @@
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
     const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)}<br>아래 버튼은 파일을 <code>secrets.yaml.broken-&lt;시각&gt;</code>으로 옮기고 빈 저장소로 계속합니다(값은 다시 입력). <button id="secrets-reset" class="danger">깨진 파일 치우기</button></div>` : "";
-    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}
+    // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
+    // shown here so the operator quotes them or saves the value again from this page.
+    const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
+    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
       <p class="muted">설정이 참조하는 환경 변수만 나열됩니다(프로바이더의 API 키 변수, Discord 봇 토큰, PR 생성 토큰). 저장한 값은 위 파일에 소유자 전용 권한(0600)으로 평문 보관되고 이 프로세스의 환경 변수로 내보내집니다. 값은 화면에 다시 표시되지 않습니다(마지막 4자만).${sc.restart_required ? " 실행 중인 런타임의 LLM 프로바이더 목록은 재시작 후에 바뀝니다." : ""}</p>
       <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
   }

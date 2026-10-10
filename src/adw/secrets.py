@@ -85,12 +85,25 @@ class SecretStore:
 
     # ------------------------------------------------------------------ file
     def load(self) -> dict[str, str]:
-        """The saved values; a file that cannot be read is a ``SetupError`` (one line from the CLI, 400 from
-        the dashboard) with the path to repair, not a traceback. Entries whose name the store would refuse
-        (see ``check_name``) are skipped with a warning: ``export`` puts every loaded value into the
-        environment, and only names this module accepts are removed from Worker commands again."""
+        """The saved values that can be exported: see ``read`` for what is left out and why."""
+        return self.read()[0]
+
+    def problems(self) -> list[str]:
+        """Entries of the file that are kept but not exported (``read``), one message each, for the page."""
+        return self.read()[2]
+
+    def read(self) -> tuple[dict[str, str], dict[str, Any], list[str]]:
+        """``(values, kept, problems)`` from the file. A file that cannot be read is a ``SetupError`` (one line
+        from the CLI, 400 from the dashboard) with the path to repair, not a traceback.
+
+        - Entries whose *name* the store would refuse (``check_name``) are dropped with a warning and are not
+          written back: ``export`` puts every value into the environment, and only names this module accepts
+          are removed from Worker commands again (a hand-edited PATH or LD_PRELOAD must never reach them).
+        - Entries whose *value* is not a string (YAML read ``0123`` as 83 and ``yes`` as True: the exported
+          text would be wrong) are not exported either, but they are the operator's data: they stay in
+          ``kept`` so the next write preserves them verbatim, and ``problems`` names them for the page."""
         if not self.path.exists():
-            return {}
+            return {}, {}, []
         try:
             data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
@@ -98,22 +111,31 @@ class SecretStore:
         if not isinstance(data, dict):
             raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
         values: dict[str, str] = {}
+        kept: dict[str, Any] = {}
+        problems: list[str] = []
         for key, value in data.items():
             if value is None or str(value) == "":
                 continue
             try:
-                self.check_name(str(key))  # a hand-edited PATH or LD_PRELOAD entry must never reach os.environ
-                if not isinstance(value, str):  # YAML read 0123 as 83 and yes as True: the key would be wrong
-                    raise ValueError(f"the value must be quoted (YAML read it as {type(value).__name__})")
+                self.check_name(str(key))
             except ValueError as exc:
                 log.warning("%s: ignoring %r (%s); the entry is dropped when the file is next written", self.path, key, exc)
                 continue
+            if not isinstance(value, str):
+                problem = (f"{key}: the value must be quoted in {self.path} (YAML read it as {type(value).__name__}); "
+                           "it is kept in the file but not exported until it is quoted or saved again from here")
+                log.warning("%s", problem)
+                kept[str(key)] = value
+                problems.append(problem)
+                continue
             values[str(key)] = value
-        return values
+        return values, kept, problems
 
-    def _write(self, values: dict[str, str]) -> None:
+    def _write(self, values: dict[str, str], kept: dict[str, Any] | None = None) -> None:
+        """Write ``values`` plus the entries ``read`` kept verbatim (a value the operator saved here wins)."""
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        text = yaml.safe_dump(dict(sorted(values.items())), sort_keys=False, allow_unicode=True)
+        entries: dict[str, Any] = {**(kept or {}), **values}
+        text = yaml.safe_dump(dict(sorted(entries.items())), sort_keys=False, allow_unicode=True)
         # Written owner-only from the first byte (a chmod after writing would leave a window), then
         # moved into place so a crash cannot leave a half-written file.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
@@ -166,9 +188,10 @@ class SecretStore:
             raise ValueError("the value is empty")
         if len(value) > MAX_VALUE_CHARS or any(ch < " " for ch in value):
             raise ValueError("the value contains control characters or is too long")
-        values = self.load()
+        values, kept, _ = self.read()
         values[name] = value
-        self._write(values)
+        kept.pop(name, None)  # saving a proper value replaces an unquoted one of the same name
+        self._write(values, kept)
         env = os.environ if environ is None else environ
         _remember(env, name)
         env[name] = value
@@ -177,11 +200,14 @@ class SecretStore:
         """Forget ``name``. When the store was its source in ``environ``, the variable goes back to the value
         the process inherited (the shell's), or is unset when there was none. Returns whether the store held it."""
         self.check_name(name)
-        values = self.load()
+        values, kept, _ = self.read()
         stored = values.pop(name, None)
         if stored is None:
-            return False
-        self._write(values)
+            if kept.pop(name, None) is None:
+                return False
+            self._write(values, kept)  # an unquoted entry can at least be deleted from the page
+            return True
+        self._write(values, kept)
         env = os.environ if environ is None else environ
         if env.get(name) == stored:
             original = _inherited.pop(name, None)

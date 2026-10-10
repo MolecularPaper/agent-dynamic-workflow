@@ -200,9 +200,19 @@ async def test_the_pr_base_must_be_a_branch_when_a_pr_is_opened(repo):
     sh("git", "push", "-q", "origin", "feature", cwd=repo)
     sh("git", "branch", "-D", "feature", cwd=repo)  # remote-tracking only
     run = await rt.start_run("origin/feature", "x")
-    assert RunView(await messenger.history(run)).directive.payload["base_branch"] == "feature"
+    payload = RunView(await messenger.history(run)).directive.payload
+    assert payload["base_branch"] == "origin/feature" and payload["pr_base"] == "feature"
+    # The run branch is created from the revision as given (a bare `feature` would not resolve here: there is
+    # no local branch), and only the PR targets the branch name.
+    ctx = await rt.context(run)
+    assert ctx.pr_base == "feature" and ctx.base_branch == "origin/feature"
+    base_head, work_head = await rt.git.rev("origin/feature"), await rt.git.rev(ctx.work_branch)
+    assert await rt.git.is_ancestor(base_head, work_head)  # run branch = base + the registry commit
+    pr = rt.pr_creator
+    await rt.deliver(ctx, "t", "b")
+    assert pr.calls[-1]["base"] == "feature"
     run = await rt.start_run("HEAD", "x")  # HEAD on the checked-out branch is that branch
-    assert RunView(await messenger.history(run)).directive.payload["base_branch"] == "main"
+    assert RunView(await messenger.history(run)).directive.payload["pr_base"] == "main"
     sh("git", "checkout", "-q", "--detach", cwd=repo)
     with pytest.raises(GitError, match="not a branch"):
         await rt.start_run("HEAD", "x")

@@ -317,7 +317,7 @@ class Runtime:
         org.normalize()
         changes = self.router.assign(org)
         ctx = RunContext(run=run, base_branch=base, work_branch=work_branch, org=org,
-                         remote_url=directive.payload.get("remote_url"))
+                         remote_url=directive.payload.get("remote_url"), pr_base=directive.payload.get("pr_base"))
         if text is None or changes:
             await self.commit_registry(work_branch, org, "chore(adw): initialize organization registry" if text is None
                                        else "chore(adw): assign agent models")
@@ -490,7 +490,7 @@ class Runtime:
         await self.git.push(self.cfg.git.remote, ctx.work_branch)
         if not self.cfg.git.create_pr or self.pr_creator is None:
             return None
-        return await self.pr_creator.create(remote, ctx.work_branch, ctx.base_branch, title, body)
+        return await self.pr_creator.create(remote, ctx.work_branch, ctx.pr_base or ctx.base_branch, title, body)
 
     async def cleanup_run(self, ctx: RunContext) -> None:
         """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
@@ -527,13 +527,16 @@ class Runtime:
     async def start_run(self, base_branch: str, instruction: str, requested_by: str = "user") -> str:
         run = new_run_id()
         await self.git.rev(base_branch)  # fail fast on unknown branches
-        base_branch = await self._pr_base(base_branch)
+        # base_branch stays the revision as given: _build_context creates the run branch from it (`git branch`
+        # resolves `origin/feature` but not a bare `feature` without a local branch). pr_base is the branch
+        # name the PR API wants, resolved here so an impossible PR base fails before the DIRECTIVE is posted.
+        pr_base = await self._pr_base(base_branch)
         # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
         # final push (with the host's git credentials) must not follow it to another server (deliver).
         remote_url = await self.git.remote_url(self.cfg.git.remote)
         await self.send(run, MsgType.DIRECTIVE, "user", "director", summary=instruction[:1500],
-                        payload={"instruction": instruction, "base_branch": base_branch, "requested_by": requested_by,
-                                 "remote_url": remote_url})
+                        payload={"instruction": instruction, "base_branch": base_branch, "pr_base": pr_base,
+                                 "requested_by": requested_by, "remote_url": remote_url})
         return run
 
     async def _pr_base(self, base: str) -> str:

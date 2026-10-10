@@ -6,9 +6,9 @@ from adw.agents.prompting import render
 from adw.agents.schemas import DeptPlan, FeedbackRouting, ReviewDecision, RevisedTeamProposal
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import slugify
-from adw.domain.work import depth
+from adw.domain.work import RunView, depth
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, routing_check
+from adw.orchestration.base import CONFLICT_REJECTED, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
 from adw.orchestration.division import DivisionLogic
 
@@ -221,9 +221,9 @@ class ManagerAgent(AgentHandler):
         team_branch = naming.team_branch(ctx.run, twi)
         probe = await self.rt.git.can_merge(dept_branch, team_branch)
         if not probe.merged:
-            await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id,
-                               summary=f"Merge conflict with the department branch in {probe.conflicts}",
-                               payload=conflict_review_payload(dept_branch, probe.conflicts))
+            verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, probe.conflicts)
+            if verdict == Verdict.REJECT:
+                await self._redo_team(env, view, twi, team_branch, dept_branch, CONFLICT_REJECTED)
             return
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         prompt = render(f"Team result for {twi}. Review it before it is merged into the department branch.", [
@@ -236,14 +236,17 @@ class ManagerAgent(AgentHandler):
                                             work_item=twi)
         verdict, comments = await self.enforce_limits(env, view, twi, env.to, decision.verdict, decision.comments)
         merge_commit = None
-        payload = {"verdict": verdict.value, "comments": comments, "required_changes": decision.required_changes}
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(dept_branch, team_branch, f"Merge {twi} into department")
             if not result.merged:  # raced with another team's merge: send the leader down the sync path
-                verdict, comments = Verdict.FEEDBACK, f"merge conflict in {result.conflicts}"
-                payload = {**conflict_review_payload(dept_branch, result.conflicts, comments),
-                           "required_changes": decision.required_changes}
+                verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, result.conflicts,
+                                                     comments=f"merge conflict in {result.conflicts}",
+                                                     extra={"required_changes": decision.required_changes})
+                if verdict == Verdict.REJECT:
+                    await self._redo_team(env, view, twi, team_branch, dept_branch, CONFLICT_REJECTED)
+                return
             merge_commit = result.commit
+        payload = {"verdict": verdict.value, "comments": comments, "required_changes": decision.required_changes}
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id, usage=usage,
                            summary=comments[:1500], payload=payload)
         if verdict == Verdict.APPROVE:
@@ -251,10 +254,17 @@ class ManagerAgent(AgentHandler):
                                payload={"source": team_branch, "target": dept_branch, "commit": merge_commit})
             await self.maybe_submit(ctx, env.to, wi)
         elif verdict == Verdict.REJECT:
-            await self.rt.git.reset_branch(team_branch, dept_branch)
-            await self.rt.send(env.run, MsgType.WORK_ORDER, env.to, env.sender, work_item=twi, branch=team_branch,
-                               summary=f"Redo: {comments}"[:1500],
-                               payload={**(order.payload if order else {}), "note": f"Previous result rejected: {comments}"})
+            await self._redo_team(env, view, twi, team_branch, dept_branch, comments)
+
+    async def _redo_team(self, env: Envelope, view: RunView, twi: str, team_branch: str, dept_branch: str,
+                         reason: str) -> None:
+        """After a REJECT of a team result: the team branch restarts from the department branch and the
+        Leader gets the work order again with the rejection noted."""
+        order = view.last(MsgType.WORK_ORDER, work_item=twi)
+        await self.rt.git.reset_branch(team_branch, dept_branch)
+        await self.rt.send(env.run, MsgType.WORK_ORDER, env.to, env.sender, work_item=twi, branch=team_branch,
+                           summary=f"Redo: {reason}"[:1500],
+                           payload={**(order.payload if order else {}), "note": f"Previous result rejected: {reason}"})
 
     async def maybe_submit(self, ctx: RunContext, me: str, wi: str) -> None:
         view = await self.rt.view(ctx.run)

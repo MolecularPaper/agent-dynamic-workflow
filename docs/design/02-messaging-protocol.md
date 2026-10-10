@@ -41,7 +41,7 @@ calc.py 구현
 ## 3. 메시지 유형
 | 유형 | 발신 → 수신 | 용도 |
 |---|---|---|
-| DIRECTIVE | user → director | 사용자 지시(`instruction`, `base_branch`) |
+| DIRECTIVE | user → director | 사용자 지시(`instruction`, `base_branch`: 작업용 브랜치를 만들 리비전(지정한 그대로, 예: `origin/feature`), `pr_base`: PR이 대상으로 삼을 브랜치 이름, `remote_url`: 시작 시점의 remote URL) |
 | QUESTION / ANSWER | director ↔ user | 명확화 질문, 예산 승인 |
 | ORG_ASSESS_REQUEST | director → hr | 조직 충분성 확인 요청 |
 | ORG_PROPOSAL | hr → director | Department·Division 변경 제안 |

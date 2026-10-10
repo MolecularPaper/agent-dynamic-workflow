@@ -6,11 +6,14 @@ from typing import TYPE_CHECKING, Any
 
 from adw.agents.executor import Check
 from adw.domain.envelope import Envelope, MsgType, Verdict
-from adw.domain.work import RunView, proposal_subject
+from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
 
 if TYPE_CHECKING:
     from adw.orchestration.context import RunContext
     from adw.orchestration.runtime import Runtime
+
+
+CONFLICT_REJECTED = "the result could not be merged after repeated synchronization; restart on the current branch"
 
 
 def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "merge conflict") -> dict[str, Any]:
@@ -41,6 +44,30 @@ class AgentHandler:
 
     async def view(self, env: Envelope) -> RunView:
         return await self.rt.view(env.run)
+
+    async def conflict_review(self, env: Envelope, view: RunView, work_item: str, reviewer: str, sync_ref: str,
+                              files: list[str], *, comments: str = "merge conflict", escalate_to: str = "log",
+                              extra: dict[str, Any] | None = None) -> Verdict:
+        """Answer a submission that cannot be merged. Normally a FEEDBACK carrying ``conflict`` (the submitter
+        synchronizes with ``sync_ref`` and resubmits; not a quality round). The loop is bounded like quality
+        rounds: once ``max_feedback_rounds`` conflict rounds were issued on this work item (another branch keeps
+        landing first, or the synchronization keeps failing) the submission is REJECTed with an ESCALATION, so
+        the submitter restarts on the current ``sync_ref`` instead of burning turns until the budget is gone."""
+        rounds = view.review_rounds(work_item, reviewer, conflicts=True)
+        if rounds >= self.rt.cfg.workflow.max_feedback_rounds:
+            note = (f"Merge conflict with {sync_ref} persisted through {rounds} synchronization rounds "
+                    f"(files: {files}); rejected so the work restarts on the current {sync_ref}")
+            await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
+                               reply_to=env.id, summary=note,
+                               payload={"open_issues": note, "scope": WORK_SCOPE, "conflict_rounds": rounds})
+            await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
+                               summary=note[:1500], payload={"verdict": Verdict.REJECT.value, "comments": note,
+                                                             **(extra or {})})
+            return Verdict.REJECT
+        await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
+                           summary=f"Merge conflict with {sync_ref} in {files}"[:1500],
+                           payload={**conflict_review_payload(sync_ref, files, comments), **(extra or {})})
+        return Verdict.FEEDBACK
 
     async def enforce_limits(self, env: Envelope, view: RunView, work_item: str | None, reviewer: str,
                              verdict: Verdict, comments: str, scope: str = "work",

@@ -131,17 +131,19 @@ class RunView:
         return seen
 
     def review_rounds(self, work_item: str | None, reviewer: str, scope: str = WORK_SCOPE,
-                      verdict: Verdict | None = None, subject: str | None = None) -> int:
+                      verdict: Verdict | None = None, subject: str | None = None, *, conflicts: bool = False) -> int:
         """Number of non-approving reviews ``reviewer`` issued on ``work_item`` in ``scope``.
 
-        Merge-conflict notices (``payload.conflict``) are synchronization requests, not review rounds. With
-        ``subject`` (a proposed team or worker id) only the reviews of that proposal count: a team proposes
-        several workers under one work item, and one worker's rounds must not exhaust another's."""
+        Merge-conflict notices (``payload.conflict``) are synchronization requests, not quality rounds: they are
+        left out by default and counted on their own with ``conflicts=True`` (the conflict loop has its own
+        bound, ``AgentHandler.conflict_review``). With ``subject`` (a proposed team or worker id) only the
+        reviews of that proposal count: a team proposes several workers under one work item, and one worker's
+        rounds must not exhaust another's."""
         wanted = (verdict,) if verdict else (Verdict.FEEDBACK, Verdict.REJECT)
         rounds = 0
         for e in self.envelopes:
             if (e.work_item != work_item or e.type != MsgType.REVIEW or e.sender != reviewer
-                    or scope_of(e) != scope or e.verdict not in wanted or "conflict" in e.payload):
+                    or scope_of(e) != scope or e.verdict not in wanted or ("conflict" in e.payload) != conflicts):
                 continue
             if subject is not None:
                 proposal = self.get(e.reply_to) if e.reply_to else None

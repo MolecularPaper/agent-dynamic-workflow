@@ -13,7 +13,7 @@ from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import Role
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, routing_check
+from adw.orchestration.base import AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import ready, validate_dag
 
@@ -103,9 +103,10 @@ class DivisionLogic(AgentHandler):
         dept_branch = naming.dept_branch(ctx.run, wi)
         probe = await self.rt.git.can_merge(ctx.work_branch, dept_branch)
         if not probe.merged:
-            await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
-                               summary=f"Merge conflict with the run branch in {probe.conflicts}",
-                               payload=conflict_review_payload(ctx.work_branch, probe.conflicts))
+            verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, probe.conflicts,
+                                                 escalate_to="director")
+            if verdict == Verdict.REJECT:  # the Manager's on_superior_review resets and re-dispatches
+                await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
             return
         if head.startswith("mgr:") and env.sender == head:
             verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
@@ -124,10 +125,11 @@ class DivisionLogic(AgentHandler):
         if verdict == Verdict.APPROVE:
             result = await self.rt.git.merge(ctx.work_branch, dept_branch, f"Merge {wi} into run branch")
             if not result.merged:  # raced with another merge
-                comments = f"merge conflict in {result.conflicts}"
-                await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id,
-                                   summary=comments,
-                                   payload=conflict_review_payload(ctx.work_branch, result.conflicts, comments))
+                verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, result.conflicts,
+                                                     comments=f"merge conflict in {result.conflicts}",
+                                                     escalate_to="director")
+                if verdict == Verdict.REJECT:
+                    await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
                 return
             commit = result.commit
         await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,

@@ -460,11 +460,11 @@ class DashboardServer:
         that cannot be read is reported (``error``) with no rows, so the page can offer to move it aside."""
         cfg = self._config_or_defaults()
         try:
-            rows, error = self.secrets.status(cfg), None
+            rows, problems, error = self.secrets.status(cfg), self.secrets.problems(), None
         except SetupError as exc:
-            rows, error = [], str(exc)
-        return web.json_response({"path": str(self.secrets.path), "secrets": rows, "error": error,
-                                 "restart_required": self._restart_required()})
+            rows, problems, error = [], [], str(exc)
+        return web.json_response({"path": str(self.secrets.path), "secrets": rows, "problems": problems,
+                                 "error": error, "restart_required": self._restart_required()})
 
     async def save_secret(self, request: web.Request) -> web.Response:
         self._writable()

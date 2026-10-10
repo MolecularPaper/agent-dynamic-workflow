@@ -145,11 +145,18 @@ class GitService:
             return path
 
     async def remove_worktrees(self, branches: list[str]) -> None:
-        """``remove_worktree`` for many branches with one ``worktree list`` (the run's cleanup)."""
+        """``remove_worktree`` for many branches with one ``worktree list`` (the run's cleanup).
+
+        Each branch is removed under its own lock, taken before the ref lock like ``ensure_worktree`` does, so
+        a checkout still in progress (``worktree add`` outside the ref lock, during a run's cancellation) is
+        never deleted from under git; the listing is refreshed for a branch whose checkout appeared meanwhile."""
         async with self.lock:
             paths = await self.worktrees()
-            for branch in branches:
+        for branch in branches:
+            async with self._branch_locks.setdefault(branch, asyncio.Lock()), self.lock:
                 wt = paths.get(branch)
+                if wt is None and self.worktree_path(branch).exists():
+                    wt = await self.worktree_of(branch)
                 if wt is not None:
                     await self.run("worktree", "remove", "--force", str(wt), check=False)
                 await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)
