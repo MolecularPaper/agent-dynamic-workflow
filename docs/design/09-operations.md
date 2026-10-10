@@ -19,7 +19,7 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 | extra | 용도 | 필요한 경우 |
 |---|---|---|
 | `gemini` | `google-genai` | Gemini 프로바이더 사용 시 |
-| `claude-code` | `claude-agent-sdk` | Claude Code 로그인(구독)으로 Management 실행 시(08 문서 5절) |
+| `claude-code` | `claude-agent-sdk` | Claude Code 로그인(구독)으로 Management 실행 시(08 문서 5절). 단일 실행 파일에서 쓰려면 빌드 환경에도 설치해야 한다(8절) |
 | `desktop` | `pywebview` | `adw desktop`을 창으로 띄울 때(없으면 시스템 브라우저) |
 | `build` | `pyinstaller` | 단일 실행 파일 빌드(8절) |
 | `dev` | pytest, ruff, pyright | 개발·테스트 |
@@ -130,13 +130,13 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 | 진입점 | `src/adw/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
 | 앱 컨트롤러 | `src/adw/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
 | 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/server.py`의 `/api/app/*`, `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
-| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다 |
+| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`)는 빌드 환경에 설치된 것만 들어가며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다 |
 
 ### 실행 방식
 | 방식 | 명령 | 조건 |
 |---|---|---|
 | 개발 환경 | `uv sync --extra desktop && uv run adw desktop [--project <repo>] [--port 8765] [--browser]` | Python 3.11+, uv |
-| 단일 실행 파일 | `uv sync --extra desktop --extra build && uv run python scripts/build_desktop.py` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다 |
+| 단일 실행 파일 | `uv sync --extra desktop --extra build --extra claude-code && uv run python scripts/build_desktop.py --require claude_agent_sdk` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다. `claude-code` extra 없이 빌드한 파일은 `claude_code` 프로바이더를 거부한다(런타임 시작 시 "provider kind claude_code needs claude-agent-sdk") |
 
 첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 id·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 앱 패널에서 런타임 시작(에이전트 실행 또는 관찰 전용). 이후 실행부터는 마지막 프로젝트로 자동 시작한다. 포트 8765가 사용 중이면 빈 포트를 고른다.
 
@@ -152,5 +152,5 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 - Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다. 워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`(glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
-- `claude_code` 프로바이더(구독 로그인)는 실행 파일 밖의 `claude` CLI가 필요하다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
+- `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 검사한다(`tests/unit/test_desktop_build.py`). Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
 - 비밀값 파일은 평문이다(08 문서 4절).
