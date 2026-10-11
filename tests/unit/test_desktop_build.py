@@ -96,6 +96,18 @@ def test_importable_fails_where_find_spec_passes_when_a_dependency_is_missing(tm
     assert importable("no_such_sdk_anywhere") is False
 
 
+def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path, monkeypatch):
+    """The dependency tree runs third-party top-level code; a bundle that dropped a data file it reads fails
+    with FileNotFoundError, not ImportError. The status reports False instead of answering 500."""
+    (tmp_path / "sdk_missing_its_data.py").write_text(
+        "from pathlib import Path\nPath('/nonexistent/schemas').iterdir().__next__()\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sdk_missing_its_data", raising=False)
+    assert installed("sdk_missing_its_data") is True
+    assert importable("sdk_missing_its_data") is False
+    assert installed_sdks(importable)  # the probe itself never raises into the status
+
+
 def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path):
     ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
     sdks = ctl.status()["optional_sdks"]

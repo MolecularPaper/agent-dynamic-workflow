@@ -36,10 +36,14 @@ def installed(module: str, find_spec: FindSpec = importlib.util.find_spec) -> bo
 
 def importable(module: str) -> bool:
     """Whether ``module`` really imports here, dependencies included (the condition the providers test). A
-    bundle that carries the SDK but dropped one of its dependencies passes ``installed`` and fails this."""
+    bundle that carries the SDK but dropped one of its dependencies passes ``installed`` and fails this.
+
+    Any failure counts, not only ``ImportError``: the SDK's dependency tree runs third-party top-level code
+    (e.g. ``jsonschema_specifications`` reads its ``schemas/`` data directory while importing), and a bundle
+    that dropped such a file raises ``FileNotFoundError``. The status must report ``False`` then, never fail."""
     try:
         importlib.import_module(module)
-    except ImportError as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever the module's own code raises means "not importable here"
         log.debug("optional SDK %s does not import: %s", module, exc)
         return False
     return True
