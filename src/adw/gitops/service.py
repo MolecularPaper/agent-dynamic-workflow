@@ -93,16 +93,26 @@ class GitService:
             return await self.rev(branch)
 
     async def reset_branch(self, branch: str, to: str) -> None:
-        """Point ``branch`` at ``to``; resets its worktree when it has one."""
-        async with self._worktree_lock, self.lock:  # worktree lock first (see __init__)
-            target = await self.rev(to)
-            wt = (await self._list_worktrees()).get(branch)
-            if wt is not None:
-                await self.run("merge", "--abort", cwd=wt, check=False)
-                await self.run("reset", "--hard", target, cwd=wt)
-                await self.run("clean", "-fd", cwd=wt)
-            else:
-                await self.run("update-ref", f"refs/heads/{branch}", target)
+        """Point ``branch`` at ``to``; resets its worktree when it has one.
+
+        Integration branches (the usual callers' targets) never have a worktree. Under the branch lock no
+        checkout or removal of this branch can run meanwhile, so a missing checkout directory means there is
+        nothing to reset: the update-ref takes the ref lock only and never waits for another branch's
+        checkout (the worktree lock, held for the whole `worktree add`). Lock order: branch -> worktree -> ref."""
+        async with self._branch_locks.setdefault(branch, asyncio.Lock()):
+            if not self.worktree_path(branch).exists():
+                async with self.lock:
+                    await self.run("update-ref", f"refs/heads/{branch}", await self.rev(to))
+                return
+            async with self._worktree_lock, self.lock:
+                target = await self.rev(to)
+                wt = (await self._list_worktrees()).get(branch)
+                if wt is not None:
+                    await self.run("merge", "--abort", cwd=wt, check=False)
+                    await self.run("reset", "--hard", target, cwd=wt)
+                    await self.run("clean", "-fd", cwd=wt)
+                else:
+                    await self.run("update-ref", f"refs/heads/{branch}", target)
 
     async def delete_branch(self, branch: str) -> None:
         async with self.lock:

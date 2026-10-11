@@ -189,20 +189,23 @@ async def test_a_checkout_in_progress_never_holds_up_other_branches_ref_operatio
     meanwhile instead of queueing behind every checkout (PR #9 review)."""
     git = _SlowAddGit(repo, repo.parent / "worktrees")
     a, b, c = "adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1", "adw/r1/d.w1/t/c.k1"
+    dept = "adw/r1/d.w1/_dept"  # an integration branch: never has a worktree, reset before every dispatch
     await git.create_branch(a, "main")
     await git.create_branch(b, "main")
-    adds_done_when_the_ref_operation_finished: int | None = None
+    await git.create_branch(dept, "main")
+    adds_done_when_the_ref_operations_finished: int | None = None
 
-    async def ref_operation():
-        nonlocal adds_done_when_the_ref_operation_finished
+    async def ref_operations():
+        nonlocal adds_done_when_the_ref_operations_finished
         while not git.adding:  # the first checkout is running and the second is waiting for it
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
         await git.create_branch(c, "main")  # the ref lock only
-        adds_done_when_the_ref_operation_finished = git.adds_done
+        await git.reset_branch(dept, "main")  # the ref lock only: no worktree to reset
+        adds_done_when_the_ref_operations_finished = git.adds_done
 
-    await asyncio.gather(git.ensure_worktree(a), git.ensure_worktree(b), ref_operation())
-    assert adds_done_when_the_ref_operation_finished == 0  # finished while the first checkout was still running
+    await asyncio.gather(git.ensure_worktree(a), git.ensure_worktree(b), ref_operations())
+    assert adds_done_when_the_ref_operations_finished == 0  # finished while the first checkout was still running
     await git.remove_worktrees([a, b])
 
 
