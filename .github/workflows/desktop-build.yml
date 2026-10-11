@@ -66,8 +66,9 @@ jobs:
           done
           if [ ! -s status.json ]; then echo "no answer from /api/app/status within 30s" >&2; cat app.log >&2; exit 1; fi
           cat status.json; grep -q '"frozen": *true' status.json
-          # the executable itself must import the SDK the claude_code provider needs (not only the build machine)
-          grep -q '"claude_agent_sdk": *true' status.json
+          # the executable itself must import the SDK the claude_code provider needs (not only the build machine);
+          # on failure app.log holds the import error (the only clue to what the bundle dropped)
+          grep -q '"claude_agent_sdk": *true' status.json || { echo "the executable cannot import claude_agent_sdk" >&2; cat app.log >&2; exit 1; }
           kill "$pid" || true
 
       - name: Package (keeps the executable bit; leaves out the macOS .app duplicate of the one-file binary)

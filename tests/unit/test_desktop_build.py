@@ -97,15 +97,22 @@ def test_importable_fails_where_find_spec_passes_when_a_dependency_is_missing(tm
     assert importable("no_such_sdk_anywhere") is False
 
 
-def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path, monkeypatch):
+def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path, monkeypatch, caplog):
     """The dependency tree runs third-party top-level code; a bundle that dropped a data file it reads fails
-    with FileNotFoundError, not ImportError. The status reports False instead of answering 500."""
+    with FileNotFoundError, not ImportError. The status reports False instead of answering 500, and the
+    exception (the only clue to what the bundle dropped) is a warning, not a debug record the smoke test
+    never sees; a module that is simply not installed stays quiet."""
     (tmp_path / "sdk_missing_its_data.py").write_text(
         "from pathlib import Path\nPath('/nonexistent/schemas').iterdir().__next__()\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "sdk_missing_its_data", raising=False)
     assert installed("sdk_missing_its_data") is True
-    assert importable("sdk_missing_its_data") is False
+    with caplog.at_level("INFO", logger="adw.llm.optional"):
+        assert importable("sdk_missing_its_data") is False
+        assert importable("no_such_sdk_anywhere") is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "sdk_missing_its_data" in warnings[0].getMessage()
+    assert "nonexistent/schemas" in warnings[0].getMessage()  # the exception text names what is missing
     assert installed_sdks(importable)  # the probe itself never raises into the status
 
 
@@ -130,5 +137,9 @@ def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk(
     smoke = [run for run in runs if "/api/app/status" in run]
     assert sync and all("--extra claude-code" in run and "--extra desktop" in run for run in sync)
     assert build and all("--require claude_agent_sdk" in run for run in build)
-    # the built file, not the build machine, must report the SDK (the field the controller adds to the status)
+    # the built file, not the build machine, must report the SDK (the field the controller adds to the status),
+    # and a failed check prints app.log, where importable() left the import error
     assert smoke and all('"claude_agent_sdk": *true' in run and '"frozen": *true' in run for run in smoke)
+    for run in smoke:
+        failure_branch = run.split('"claude_agent_sdk": *true', 1)[1].splitlines()[0]
+        assert "||" in failure_branch and "cat app.log" in failure_branch and "exit 1" in failure_branch

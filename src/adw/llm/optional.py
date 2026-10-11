@@ -44,7 +44,10 @@ def importable(module: str) -> bool:
     try:
         importlib.import_module(module)
     except Exception as exc:  # noqa: BLE001 - whatever the module's own code raises means "not importable here"
-        log.debug("optional SDK %s does not import: %s", module, exc)
+        # Present but not importable is a broken environment (a bundle that dropped a dependency or a data
+        # file) and the exception is the only clue to what is missing, so it is a warning that the release
+        # smoke test's app.log keeps; an extra that was simply not installed stays a debug record.
+        (log.warning if installed(module) else log.debug)("optional SDK %s does not import: %s", module, exc)
         return False
     return True
 
