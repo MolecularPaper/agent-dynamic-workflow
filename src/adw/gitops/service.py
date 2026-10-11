@@ -129,7 +129,9 @@ class GitService:
 
     async def _list_worktrees(self) -> dict[str, Path]:
         """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
-        refs/heads/<name>`` line; detached ones have none). The caller holds the worktree lock (see __init__)."""
+        refs/heads/<name>`` line; detached ones have none). Every caller holds the worktree lock (see
+        ``__init__``) except ``worktrees_snapshot``, which lists without it and retries the write window
+        instead; a new caller must do one or the other."""
         text = await self.out("worktree", "list", "--porcelain")
         paths: dict[str, Path] = {}
         current: Path | None = None
