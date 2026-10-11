@@ -15,6 +15,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from adw.desktop.controller import AppController
@@ -108,8 +109,11 @@ def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path,
     assert installed_sdks(importable)  # the probe itself never raises into the status
 
 
-def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path):
+def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path, monkeypatch):
     ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+    # probed once at construction (before the event loop runs), never per status request: the import takes
+    # close to a second and would stall every other request of the app and the runtime sharing its loop
+    monkeypatch.setattr("adw.desktop.controller.installed_sdks", lambda *_: pytest.fail("probed per request"))
     sdks = ctl.status()["optional_sdks"]
     assert set(sdks) == {module for module, _, _ in OPTIONAL_SDKS}
     assert all(isinstance(v, bool) for v in sdks.values())
