@@ -165,6 +165,47 @@ async def test_a_listing_never_runs_while_a_worktree_is_being_added(repo):
     assert git.overlaps == 0
 
 
+class _SlowAddGit(GitService):
+    """`worktree add` takes a while (a large tree); records when one is running and how many finished."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.adding = False
+        self.adds_done = 0
+
+    async def run(self, *args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            self.adding = True
+            await asyncio.sleep(0.4)
+            result = await super().run(*args, **kwargs)
+            self.adds_done += 1
+            return result
+        return await super().run(*args, **kwargs)
+
+
+async def test_a_checkout_in_progress_never_holds_up_other_branches_ref_operations(repo):
+    """Two workers start at once: the second waits for the first checkout (listings and checkouts are serialized),
+    but it must wait without the ref lock, so a branch creation or commit of a third branch goes through
+    meanwhile instead of queueing behind every checkout (PR #9 review)."""
+    git = _SlowAddGit(repo, repo.parent / "worktrees")
+    a, b, c = "adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1", "adw/r1/d.w1/t/c.k1"
+    await git.create_branch(a, "main")
+    await git.create_branch(b, "main")
+    adds_done_when_the_ref_operation_finished: int | None = None
+
+    async def ref_operation():
+        nonlocal adds_done_when_the_ref_operation_finished
+        while not git.adding:  # the first checkout is running and the second is waiting for it
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        await git.create_branch(c, "main")  # the ref lock only
+        adds_done_when_the_ref_operation_finished = git.adds_done
+
+    await asyncio.gather(git.ensure_worktree(a), git.ensure_worktree(b), ref_operation())
+    assert adds_done_when_the_ref_operation_finished == 0  # finished while the first checkout was still running
+    await git.remove_worktrees([a, b])
+
+
 async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(repo):
     """The merge-race conflict FEEDBACK (and the REJECT once the conflict rounds are spent) carries the usage
     of the Manager's review turn: the ledger is the only cost record the budget check reads."""
