@@ -27,10 +27,11 @@ OPTIONAL_SDKS: tuple[tuple[str, str, str], ...] = (
 
 
 def installed(module: str, find_spec: FindSpec = importlib.util.find_spec) -> bool:
-    """Whether ``module`` is present (build machine: installed; executable: bundled). Does not import it."""
+    """Whether ``module`` is present (build machine: installed; executable: bundled). Does not import the
+    module itself, but ``find_spec`` of a dotted name imports the parent package."""
     try:
         return find_spec(module) is not None
-    except (ImportError, ValueError):  # a dotted name whose parent package is absent
+    except Exception:  # noqa: BLE001 - a dotted name whose parent package is absent or fails to import
         return False
 
 
@@ -46,8 +47,10 @@ def importable(module: str) -> bool:
     except Exception as exc:  # noqa: BLE001 - whatever the module's own code raises means "not importable here"
         # Present but not importable is a broken environment (a bundle that dropped a dependency or a data
         # file) and the exception is the only clue to what is missing, so it is a warning that the release
-        # smoke test's app.log keeps; an extra that was simply not installed stays a debug record.
-        (log.warning if installed(module) else log.debug)("optional SDK %s does not import: %s", module, exc)
+        # smoke test's app.log keeps; an extra that was simply not installed stays a debug record. Anything
+        # other than ModuleNotFoundError means the module's own tree ran and failed, so it is present.
+        absent = isinstance(exc, ModuleNotFoundError) and not installed(module)
+        (log.debug if absent else log.warning)("optional SDK %s does not import: %s", module, exc)
         return False
     return True
 

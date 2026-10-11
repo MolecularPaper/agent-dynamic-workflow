@@ -116,6 +116,27 @@ def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path,
     assert installed_sdks(importable)  # the probe itself never raises into the status
 
 
+def test_a_parent_package_that_fails_to_import_never_raises_out_of_the_probes(tmp_path, monkeypatch, caplog):
+    """`find_spec("a.b")` imports the parent package `a`; when the parent's own top-level code fails with
+    something other than ImportError (a dropped data file, as the shape of `google.genai` would allow),
+    both probes report False instead of raising into AppController.__init__, and the failure is a warning."""
+    pkg = tmp_path / "parentpkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from pathlib import Path\nPath('/nonexistent/parent-data').iterdir().__next__()\n", encoding="utf-8")
+    (pkg / "child.py").write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in ("parentpkg", "parentpkg.child"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    assert installed("parentpkg.child") is False  # the parent's failure is swallowed, not re-raised
+    with caplog.at_level("INFO", logger="adw.llm.optional"):
+        assert importable("parentpkg.child") is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "parent-data" in warnings[0].getMessage()  # present-but-broken: warned, not debug
+    ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+    assert isinstance(ctl.status()["optional_sdks"], dict)  # the app still starts
+
+
 def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path, monkeypatch):
     ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
     # probed once at construction (before the event loop runs), never per status request: the import takes
