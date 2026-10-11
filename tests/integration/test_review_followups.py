@@ -130,6 +130,41 @@ async def test_removing_a_worktree_never_races_its_creation(repo):
         assert await git.worktree_of(branch) is None and not git.worktree_path(branch).exists()
 
 
+class _ObservedGit(GitService):
+    """Counts the `worktree list` calls that run while a `worktree add` is in flight."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.adding = False
+        self.overlaps = 0
+
+    async def run(self, *args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            self.adding = True
+            try:
+                await asyncio.sleep(0.05)  # widen the window in which git has written only part of the entry
+                return await super().run(*args, **kwargs)
+            finally:
+                self.adding = False
+        if args[:2] == ("worktree", "list") and self.adding:
+            self.overlaps += 1
+        return await super().run(*args, **kwargs)
+
+
+async def test_a_listing_never_runs_while_a_worktree_is_being_added(repo):
+    """git writes a new entry's files one after another (.git/worktrees/<id>/commondir, gitdir, HEAD); a
+    `worktree list` that runs meanwhile fails with "failed to read .git/worktrees/<id>/commondir" (seen on CI,
+    2026-10-11, in the cleanup's listing while a checkout was in progress). Listings wait for the add."""
+    git = _ObservedGit(repo, repo.parent / "worktrees")
+    branch = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(branch, "main")
+    for _ in range(5):
+        await asyncio.gather(git.ensure_worktree(branch), git.remove_worktrees([branch]), git.worktrees(),
+                             git.worktree_of(branch))
+        await git.remove_worktrees([branch])
+    assert git.overlaps == 0
+
+
 async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(repo):
     """The merge-race conflict FEEDBACK (and the REJECT once the conflict rounds are spent) carries the usage
     of the Manager's review turn: the ledger is the only cost record the budget check reads."""

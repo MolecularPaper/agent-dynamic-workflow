@@ -42,6 +42,11 @@ class GitService:
         self.worktree_root = worktree_root
         self.lock = asyncio.Lock()
         self._branch_locks: dict[str, asyncio.Lock] = {}
+        # `worktree add|remove|prune` against `worktree list`: git writes a new entry's files one after another
+        # (.git/worktrees/<id>/commondir, gitdir, HEAD), and a listing that runs meanwhile fails with "failed
+        # to read .git/worktrees/<id>/commondir". A checkout is slow (seconds on a large tree) and runs outside
+        # the ref lock, so only the listings wait for it, never the commits and merges of other branches.
+        self._worktree_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -113,7 +118,8 @@ class GitService:
     async def worktrees(self) -> dict[str, Path]:
         """Branch name -> checkout path for every worktree git tracks (``worktree list --porcelain``: a
         ``worktree <path>`` line followed by its ``branch refs/heads/<name>`` line; detached ones have none)."""
-        text = await self.out("worktree", "list", "--porcelain")
+        async with self._worktree_lock:  # never while an entry is being written (see __init__)
+            text = await self.out("worktree", "list", "--porcelain")
         paths: dict[str, Path] = {}
         current: Path | None = None
         for line in text.splitlines():
@@ -126,6 +132,11 @@ class GitService:
     async def worktree_of(self, branch: str) -> Path | None:
         return (await self.worktrees()).get(branch)
 
+    async def worktree_run(self, *args: str, check: bool = True) -> tuple[int, str, str]:
+        """``git worktree <args>`` (add, remove, prune) under the worktree lock, so it never overlaps a listing."""
+        async with self._worktree_lock:
+            return await self.run("worktree", *args, check=check)
+
     async def ensure_worktree(self, branch: str) -> Path:
         """The worktree of ``branch``, created when missing. The checkout (``worktree add``, seconds on a
         large tree) runs outside the ref lock under a per-branch lock: git protects a worktree being
@@ -136,12 +147,12 @@ class GitService:
                 existing = await self.worktree_of(branch)
                 if existing is not None and existing.exists():
                     return existing
-                await self.run("worktree", "prune")
+                await self.worktree_run("prune")
                 path = self.worktree_path(branch)
                 if path.exists():
                     await asyncio.to_thread(shutil.rmtree, path)
                 path.parent.mkdir(parents=True, exist_ok=True)
-            await self.run("worktree", "add", str(path), branch)
+            await self.worktree_run("add", str(path), branch)
             return path
 
     async def remove_worktrees(self, branches: list[str]) -> None:
@@ -158,7 +169,7 @@ class GitService:
                 if wt is None and self.worktree_path(branch).exists():
                     wt = await self.worktree_of(branch)
                 if wt is not None:
-                    await self.run("worktree", "remove", "--force", str(wt), check=False)
+                    await self.worktree_run("remove", "--force", str(wt), check=False)
                 await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)
 
     async def remove_worktree(self, branch: str) -> None:
