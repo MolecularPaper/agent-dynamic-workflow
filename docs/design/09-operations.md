@@ -146,6 +146,34 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 - 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
 
+### 검증(워크플로 빌드와 실행 파일 run, 2026-10-10~11)
+2026-10-10 사용자 요청: "Desktop build 워크플로 수동 실행해서 Windows·macOS 빌드 확인", "빌드된 파일을 직접 실행하고 작업 명령을 내려 소요 시간·토큰·모델을 보고".
+
+워크플로 `desktop-build.yml`의 첫 `workflow_dispatch` 실행(run 38094719637, main 9cfc1a1). 세 OS 모두 빌드·스모크 테스트(`frozen: true`)·아티팩트 업로드에 성공했다(출처: 해당 run의 job 로그).
+
+| 러너 | Python | 빌드 단계 | 산출물 | job 소요 | 아티팩트 id |
+|---|---|---|---|---|---|
+| ubuntu-22.04 (glibc 2.35) | 3.12.15 x64 | 46초 | `adw-desktop-linux.tar.gz` 43,110,264 B | 61초 | 11685302681 |
+| windows-latest | 3.12.10 x64 | 46초 | `adw-desktop.exe` 29,085,226 B(`--windowed`, 콘솔 없음) | 89초 | 11685851504 |
+| macos-latest | 3.12.10 arm64 | 24초 | `adw-desktop-macos.tar.gz` 26,439,511 B | 36초 | 11685047958 |
+
+- macOS 산출물은 arm64 전용이다(`macos-latest` 러너가 Apple Silicon). Intel Mac용은 별도 러너(`macos-13` 등)가 필요하다. PyInstaller는 macOS에서 `--onefile`과 `--windowed`(`.app` 번들)의 조합을 v7.0부터 오류로 바꿀 예정이라고 경고한다(DEPRECATION 로그).
+- 이 환경에서는 아티팩트를 내려받을 수 없었다(GitHub가 `*.blob.core.windows.net`으로 리다이렉트하며 프록시가 그 호스트를 403으로 차단). 대신 같은 커밋·같은 명령으로 로컬 빌드해 비교했다: `desktop`·`build` extra만으로 빌드한 파일(30,196,688 B)은 런타임 시작 시 `provider kind claude_code needs claude-agent-sdk`로 실패했고, `claude-code` extra를 포함한 파일(37,128,736 B)은 런타임이 기동됐다. 이 차이가 위 "구성" 표와 워크플로의 `--extra claude-code`·`--require claude_agent_sdk`·`optional_sdks` 스모크 검사로 이어졌다.
+
+`claude-code` extra를 포함한 Linux 실행 파일로 데모 저장소(`calc-demo`: 함수 4개·테스트 5개, `messenger.type: memory`(discord.com 차단), `anthropic.kind: claude_code`(API 키 없음, `claude` CLI 로그인), `management_model: claude-opus-5-5`, `budget_usd: 15`, `push: false`)에 `POST /api/runs`로 작업 명령 3건을 순서대로 내렸다. 수치는 `/api/runs/<run>`의 `input_tokens`·`output_tokens`·`cost_usd`(Claude Code가 보고한 정가 추정)·`usage_by_agent`에서 읽었다.
+
+| run | 지시 | 결과 | 소요 | 메시지/LLM 턴 | 토큰(입력/출력) | 비용 | 모델(턴 수) |
+|---|---|---|---|---|---|---|---|
+| 1 | `power(base, exponent)` 추가, 테스트 작성 | finished, 작업 항목 15/15 승인, 에스컬레이션 2 | 2,583초(43분) | 135 / 71 | 4,629,571 / 233,774 | 5.65 USD | opus-5-5 18, sonnet-5 12, sonnet-4-6 5, haiku-4-5 36 |
+| 2 | `divide()`의 0 나누기를 `ValueError`로, 테스트·README 갱신 | finished, 20/20 승인, 에스컬레이션 2 | 2,188초(36분) | 200 / 105 | 3,456,375 / 266,746 | 5.80 USD | opus-5-5 24, sonnet-5 26, sonnet-4-6 4, haiku-4-5 51 |
+| 3 | README에 사용 예시 절 추가(코드 변경 금지) | paused_usage_limit(90초 뒤 Claude 사용 한도 도달, 04:00 UTC 재개 예정) | 90초 | 11 / 6 | 63,850 / 8,113 | 0.26 USD | opus-5-5 4, haiku-4-5 1 |
+
+- 모델 배치: Director·HR·Division은 `claude-opus-5-5`, Manager는 `claude-sonnet-5`, Develop·QA Worker는 `claude-sonnet-4-6`, Leader·Planner·Document/QA Worker는 `claude-haiku-4-5`로 라우터가 선택했다(성능 서열 Management > Department > Team 준수). 비용 상위는 run 1의 Engineering Division 1.19 USD·QA Worker 1.07 USD·QA Manager 1.03 USD, run 2의 Document Manager 0.91 USD·Document Leader 0.88 USD였다.
+- 산출물: run 1은 `calc/core.py`에 `power` 추가, `calc/__init__.py` export, 테스트 6건 추가(11 passed), QA 보고서 `reports/W1-verification-report.md`; run 2는 `divide` 예외 변경, 테스트 갱신, README `## Notes` 추가(5 passed). Director의 최종 보고는 두 run 모두 코드 요구사항 충족을 확인했다.
+- 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
+- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다. Discord 메신저에서는 이력이 서버에 남아 `adw resume`으로 이어진다(06 문서).
+- 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
+
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
