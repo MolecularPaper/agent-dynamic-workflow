@@ -4,19 +4,21 @@ Found on the first `desktop-build.yml` run (2026-10-10): the workflow installed 
 so the executables refused ``models.providers.<name>.kind: claude_code`` at runtime start ("provider kind claude_code
 needs claude-agent-sdk"), although the operations document presents the Claude Code login as supported by the
 executable. Three gates now cover the path: the build script collects the installed SDKs and fails on ``--require``
-when one is missing (the build machine), the desktop status reports ``optional_sdks`` from inside the process (the
-executable itself), and the workflow's smoke test reads that field from the built file.
+when one is missing (the build machine), the desktop status reports ``optional_sdks`` by really importing each SDK
+inside the process (the executable itself, dependencies included), and the workflow's smoke test reads that field
+from the built file.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import yaml
 
 from adw.desktop.controller import AppController
-from adw.llm.optional import OPTIONAL_SDKS, installed_sdks
+from adw.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
 from adw.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,17 +77,32 @@ def test_require_fails_the_build_before_pyinstaller_runs(capsys):
     assert "pyinstaller" not in captured.out  # main() returned before printing/running the PyInstaller command
 
 
-def test_installed_sdks_treats_a_missing_parent_package_as_absent():
-    assert installed_sdks(_nothing) == {module: False for module, _, _ in OPTIONAL_SDKS}
-    assert installed_sdks(_everything) == {"claude_agent_sdk": True, "google.genai": False}
+def test_installed_treats_a_missing_parent_package_as_absent():
+    assert installed("google.genai", _everything) is False and installed("claude_agent_sdk", _everything) is True
+    assert installed_sdks(lambda module: False) == {module: False for module, _, _ in OPTIONAL_SDKS}
+    assert installed_sdks(lambda module: module == "claude_agent_sdk") == {"claude_agent_sdk": True,
+                                                                           "google.genai": False}
 
 
-def test_the_desktop_status_reports_which_sdks_this_process_can_import(tmp_path):
+def test_importable_fails_where_find_spec_passes_when_a_dependency_is_missing(tmp_path, monkeypatch):
+    """A bundle that carries the SDK module but dropped one of its dependencies: find_spec finds the module,
+    the import raises. The status must report the import, which is what the provider does at runtime start."""
+    (tmp_path / "half_bundled_sdk.py").write_text("import a_dependency_the_bundle_dropped\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "half_bundled_sdk", raising=False)
+    assert installed("half_bundled_sdk") is True
+    assert importable("half_bundled_sdk") is False
+    assert importable("adw.llm.optional") is True
+    assert importable("no_such_sdk_anywhere") is False
+
+
+def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path):
     ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
     sdks = ctl.status()["optional_sdks"]
     assert set(sdks) == {module for module, _, _ in OPTIONAL_SDKS}
     assert all(isinstance(v, bool) for v in sdks.values())
-    assert sdks == installed_sdks()  # the same probe the build script uses, run inside this process
+    assert sdks == installed_sdks(importable) == {module: importable(module) for module, _, _ in OPTIONAL_SDKS}
+    assert sdks["claude_agent_sdk"] is True  # the dev environment installs the claude-code extra
 
 
 def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk():

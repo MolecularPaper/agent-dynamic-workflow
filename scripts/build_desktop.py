@@ -10,9 +10,10 @@ macOS (a Linux build opens the system browser unless the GTK or Qt Python bindin
 
 Optional providers are frozen only when their package is installed in the build environment: the
 ``claude_code`` provider needs ``claude-agent-sdk`` (the ``claude-code`` extra) and the Gemini provider
-``google-genai`` (the ``gemini`` extra). Without the package the executable refuses that provider kind when
-the runtime starts, so the script prints which ones it leaves out, and ``--require <module>`` turns the
-note into a failure (the release workflow requires ``claude_agent_sdk``). The SDK's own copy of the
+``google-genai`` (the ``gemini`` extra). Without the package the executable cannot run that provider kind
+(``claude_code``: the runtime refuses to start; ``gemini``: the provider factory skips it with a warning and
+the model router never routes to it), so the script prints which ones it leaves out, and ``--require <module>``
+turns the note into a failure (the release workflow requires ``claude_agent_sdk``). The SDK's own copy of the
 ``claude`` CLI (``claude_agent_sdk/_bundled``, about 230 MB) is not packaged: the provider runs the
 ``claude`` CLI installed on the machine, exactly like a source installation.
 

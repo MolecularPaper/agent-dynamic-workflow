@@ -91,8 +91,9 @@ class AppController:
             "state_path": str(self.state_path),
             "home": str(Path.home()),
             "frozen": bool(getattr(sys, "frozen", False)),
-            # which optional provider SDKs this process (in an executable: this file) can import; the release
-            # smoke test reads it, so a build that silently dropped one fails there instead of at the user's
+            # which optional provider SDKs this process (in an executable: this file) really imports, with
+            # their dependencies; the release smoke test reads it, so a build that silently dropped one fails
+            # there instead of at the user's runtime start (the import is cached, so this costs once)
             "optional_sdks": installed_sdks(),
         }
 

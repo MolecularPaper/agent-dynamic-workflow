@@ -1,17 +1,23 @@
-"""Optional provider SDKs and whether they are importable here.
+"""Optional provider SDKs and whether this process has them.
 
-One table serves three places that must agree: the build script (``scripts/build_desktop.py`` collects the
-installed ones into the executable and names the missing ones), the desktop status (``/api/app/status`` reports
-``optional_sdks`` so the release smoke test can prove the executable itself imports the SDK, not just the build
-machine) and the provider factory's error messages.
+One table serves two questions that must agree on the module names: the build script asks whether the SDK is
+*installed* on the build machine (``installed``: a ``find_spec`` probe, the package is then collected into the
+executable), and the desktop status asks whether this process can *import* it (``importable``: a real import,
+so in an executable it also proves the SDK's dependency tree was bundled). The release smoke test reads the
+status, so it checks exactly the condition the ``claude_code`` provider tests at runtime start.
 """
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import logging
 from collections.abc import Callable
 
+log = logging.getLogger(__name__)
+
 FindSpec = Callable[[str], object | None]
+Probe = Callable[[str], bool]
 
 # import name, the extra that installs it, the provider kind it enables
 OPTIONAL_SDKS: tuple[tuple[str, str, str], ...] = (
@@ -21,12 +27,24 @@ OPTIONAL_SDKS: tuple[tuple[str, str, str], ...] = (
 
 
 def installed(module: str, find_spec: FindSpec = importlib.util.find_spec) -> bool:
-    """Whether ``module`` can be imported (in a frozen executable: whether it was bundled)."""
+    """Whether ``module`` is present (build machine: installed; executable: bundled). Does not import it."""
     try:
         return find_spec(module) is not None
     except (ImportError, ValueError):  # a dotted name whose parent package is absent
         return False
 
 
-def installed_sdks(find_spec: FindSpec = importlib.util.find_spec) -> dict[str, bool]:
-    return {module: installed(module, find_spec) for module, _, _ in OPTIONAL_SDKS}
+def importable(module: str) -> bool:
+    """Whether ``module`` really imports here, dependencies included (the condition the providers test). A
+    bundle that carries the SDK but dropped one of its dependencies passes ``installed`` and fails this."""
+    try:
+        importlib.import_module(module)
+    except ImportError as exc:
+        log.debug("optional SDK %s does not import: %s", module, exc)
+        return False
+    return True
+
+
+def installed_sdks(probe: Probe = importable) -> dict[str, bool]:
+    """``{module: probe(module)}`` for every optional SDK; the default probe is the real import."""
+    return {module: probe(module) for module, _, _ in OPTIONAL_SDKS}
