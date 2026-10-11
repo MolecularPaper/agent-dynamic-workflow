@@ -25,7 +25,7 @@
   2. `git commit-tree <tree> -p <target> -p <source>`로 두 부모를 가진 병합 커밋을 만든다.
   3. `git update-ref refs/heads/<target> <new> <old>`로 반영한다. `<old>` 값을 비교해 동시 갱신을 방지한다(CAS).
 - 이미 포함된 브랜치는 병합하지 않는다(`is_ancestor`).
-- ref를 바꾸는 모든 작업은 단일 asyncio 락(ref 락)으로 직렬화한다. worktree의 생성·삭제·정리(`worktree add|remove|prune`)와 목록 조회(`worktree list`)는 별도의 worktree 락으로 서로 배제한다(git이 새 항목의 파일을 차례로 쓰는 동안 조회하면 `failed to read .git/worktrees/<id>/commondir`로 실패한다). worktree 락은 항상 ref 락보다 먼저 잡고 ref 락을 쥔 채로는 기다리지 않으므로, 수 초가 걸리는 체크아웃을 기다리는 동안에도 다른 브랜치의 커밋·병합은 진행된다(`tests/integration/test_review_followups.py`의 worktree 회귀 테스트 3건).
+- ref를 바꾸는 모든 작업은 단일 asyncio 락(ref 락)으로 직렬화한다. worktree의 생성·삭제·정리(`worktree add|remove|prune`)와 목록 조회(`worktree list`)는 별도의 worktree 락으로 서로 배제한다(git이 새 항목의 파일을 차례로 쓰는 동안 조회하면 `failed to read .git/worktrees/<id>/commondir`로 실패한다). worktree 락은 항상 ref 락보다 먼저 잡고 ref 락을 쥔 채로는 기다리지 않으므로, 수 초가 걸리는 체크아웃을 기다리는 동안에도 다른 브랜치의 커밋·병합은 진행된다. 대시보드의 브랜치 표처럼 정합성보다 응답성이 중요한 읽기 전용 조회는 `worktrees_snapshot()`으로 락 없이 조회하고, 항목을 쓰는 중에 나는 일시 오류(`failed to read .git/worktrees/<id>/commondir`)만 재시도한다(`tests/integration/test_review_followups.py`의 worktree 회귀 테스트).
 - worktree는 Worker 브랜치에만 만든다(출처 R9). 경로는 `~/.adw/worktrees/<project>/<branch 치환>`이다.
 - run이 끝나거나(`DirectorAgent.finalize`) 취소되면(`/adw cancel` → CANCEL) `Runtime.cleanup_run`이 그 run의 worktree를 모두 제거한다. 오류로 멈춘 run은 취소하여 정리한다. `git.keep_branches: false`이면 작업용 브랜치에 이미 병합된 중간 브랜치(Department·Team·Worker)만 삭제한다(`merge-base --is-ancestor`로 확인). 취소된 run처럼 병합되지 않은 브랜치는 커밋 유실을 막기 위해 남긴다. 작업용 브랜치(`adw/<run>/_base`)는 PR의 head이므로 항상 남긴다.
 

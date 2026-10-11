@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
+LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
 
 
 class GitError(RuntimeError):
@@ -143,6 +144,20 @@ class GitService:
         """Branch name -> checkout path for every worktree git tracks; waits for a checkout in progress."""
         async with self._worktree_lock:
             return await self._list_worktrees()
+
+    async def worktrees_snapshot(self) -> dict[str, Path]:
+        """A read-only listing that never waits for a checkout (the dashboard's branch table, polled every few
+        seconds). Without the lock it can meet the few milliseconds in which git has written only part of a new
+        entry and fails with "failed to read .git/worktrees/<id>/commondir"; that failure is retried, any other
+        GitError is raised at once."""
+        for attempt in range(LIST_RETRIES):
+            try:
+                return await self._list_worktrees()
+            except GitError as exc:
+                if "/worktrees/" not in str(exc) or attempt == LIST_RETRIES - 1:
+                    raise
+                await asyncio.sleep(0.05 * (attempt + 1))
+        raise AssertionError("unreachable")  # the loop returns or raises
 
     async def worktree_of(self, branch: str) -> Path | None:
         return (await self.worktrees()).get(branch)

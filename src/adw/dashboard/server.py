@@ -311,7 +311,7 @@ class DashboardServer:
         run = await self._existing(request)
         view = await self.rt.loaded_view(run)
         git = self.rt.git
-        with_worktree = set(await git.worktrees())
+        with_worktree = set(await git.worktrees_snapshot())  # read-only: never waits for a checkout in progress
         branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
         org = self.rt.org_of(run)
         if org is None and view.directive is not None:
