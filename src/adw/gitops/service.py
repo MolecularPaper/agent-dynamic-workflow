@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
+LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
 
 
 class GitError(RuntimeError):
@@ -42,6 +43,12 @@ class GitService:
         self.worktree_root = worktree_root
         self.lock = asyncio.Lock()
         self._branch_locks: dict[str, asyncio.Lock] = {}
+        # `worktree add|remove|prune` against `worktree list`: git writes a new entry's files one after another
+        # (.git/worktrees/<id>/commondir, gitdir, HEAD), and a listing that runs meanwhile fails with "failed
+        # to read .git/worktrees/<id>/commondir". A checkout is slow (seconds on a large tree), so this lock is
+        # always taken BEFORE the ref lock and never while holding it: a task waiting for a checkout waits
+        # without the ref lock, and the commits and merges of other branches go on meanwhile.
+        self._worktree_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -87,16 +94,26 @@ class GitService:
             return await self.rev(branch)
 
     async def reset_branch(self, branch: str, to: str) -> None:
-        """Point ``branch`` at ``to``; resets its worktree when it has one."""
-        async with self.lock:
-            target = await self.rev(to)
-            wt = await self.worktree_of(branch)
-            if wt is not None:
-                await self.run("merge", "--abort", cwd=wt, check=False)
-                await self.run("reset", "--hard", target, cwd=wt)
-                await self.run("clean", "-fd", cwd=wt)
-            else:
-                await self.run("update-ref", f"refs/heads/{branch}", target)
+        """Point ``branch`` at ``to``; resets its worktree when it has one.
+
+        Integration branches (the usual callers' targets) never have a worktree. Under the branch lock no
+        checkout or removal of this branch can run meanwhile, so a missing checkout directory means there is
+        nothing to reset: the update-ref takes the ref lock only and never waits for another branch's
+        checkout (the worktree lock, held for the whole `worktree add`). Lock order: branch -> worktree -> ref."""
+        async with self._branch_locks.setdefault(branch, asyncio.Lock()):
+            if not self.worktree_path(branch).exists():
+                async with self.lock:
+                    await self.run("update-ref", f"refs/heads/{branch}", await self.rev(to))
+                return
+            async with self._worktree_lock, self.lock:
+                target = await self.rev(to)
+                wt = (await self._list_worktrees()).get(branch)
+                if wt is not None:
+                    await self.run("merge", "--abort", cwd=wt, check=False)
+                    await self.run("reset", "--hard", target, cwd=wt)
+                    await self.run("clean", "-fd", cwd=wt)
+                else:
+                    await self.run("update-ref", f"refs/heads/{branch}", target)
 
     async def delete_branch(self, branch: str) -> None:
         async with self.lock:
@@ -110,9 +127,11 @@ class GitService:
     def worktree_path(self, branch: str) -> Path:
         return self.worktree_root / branch.replace("/", "__")
 
-    async def worktrees(self) -> dict[str, Path]:
-        """Branch name -> checkout path for every worktree git tracks (``worktree list --porcelain``: a
-        ``worktree <path>`` line followed by its ``branch refs/heads/<name>`` line; detached ones have none)."""
+    async def _list_worktrees(self) -> dict[str, Path]:
+        """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
+        refs/heads/<name>`` line; detached ones have none). Every caller holds the worktree lock (see
+        ``__init__``) except ``worktrees_snapshot``, which lists without it and retries the write window
+        instead; a new caller must do one or the other."""
         text = await self.out("worktree", "list", "--porcelain")
         paths: dict[str, Path] = {}
         current: Path | None = None
@@ -123,17 +142,41 @@ class GitService:
                 paths[line[len("branch refs/heads/"):]] = current
         return paths
 
+    async def worktrees(self) -> dict[str, Path]:
+        """Branch name -> checkout path for every worktree git tracks; waits for a checkout in progress."""
+        async with self._worktree_lock:
+            return await self._list_worktrees()
+
+    async def worktrees_snapshot(self) -> dict[str, Path]:
+        """A read-only listing that never waits for a checkout (the dashboard's branch table, polled every few
+        seconds). Without the lock it can meet the few milliseconds in which git has written only part of a new
+        entry and fails with "failed to read .git/worktrees/<id>/commondir"; that failure is retried, any other
+        GitError is raised at once."""
+        for attempt in range(LIST_RETRIES):
+            try:
+                return await self._list_worktrees()
+            except GitError as exc:
+                if "/worktrees/" not in str(exc) or attempt == LIST_RETRIES - 1:
+                    raise
+                await asyncio.sleep(0.05 * (attempt + 1))
+        raise AssertionError("unreachable")  # the loop returns or raises
+
     async def worktree_of(self, branch: str) -> Path | None:
         return (await self.worktrees()).get(branch)
 
+    async def worktree_run(self, *args: str, check: bool = True) -> tuple[int, str, str]:
+        """``git worktree <args>`` (add, remove, prune) under the worktree lock, so it never overlaps a listing."""
+        async with self._worktree_lock:
+            return await self.run("worktree", *args, check=check)
+
     async def ensure_worktree(self, branch: str) -> Path:
         """The worktree of ``branch``, created when missing. The checkout (``worktree add``, seconds on a
-        large tree) runs outside the ref lock under a per-branch lock: git protects a worktree being
-        created from ``prune`` with its ``locked`` marker, and other branches' commits and merges are
-        not held up meanwhile."""
-        async with self._branch_locks.setdefault(branch, asyncio.Lock()):
+        large tree) runs outside the ref lock under the per-branch and worktree locks: git protects a worktree
+        being created from ``prune`` with its ``locked`` marker, other checkouts and listings wait for it,
+        and other branches' commits and merges are not held up meanwhile."""
+        async with self._branch_locks.setdefault(branch, asyncio.Lock()), self._worktree_lock:
             async with self.lock:
-                existing = await self.worktree_of(branch)
+                existing = (await self._list_worktrees()).get(branch)
                 if existing is not None and existing.exists():
                     return existing
                 await self.run("worktree", "prune")
@@ -141,22 +184,22 @@ class GitService:
                 if path.exists():
                     await asyncio.to_thread(shutil.rmtree, path)
                 path.parent.mkdir(parents=True, exist_ok=True)
-            await self.run("worktree", "add", str(path), branch)
+            await self.run("worktree", "add", str(path), branch)  # ref lock released, worktree lock kept
             return path
 
     async def remove_worktrees(self, branches: list[str]) -> None:
         """``remove_worktree`` for many branches with one ``worktree list`` (the run's cleanup).
 
-        Each branch is removed under its own lock, taken before the ref lock like ``ensure_worktree`` does, so
-        a checkout still in progress (``worktree add`` outside the ref lock, during a run's cancellation) is
-        never deleted from under git; the listing is refreshed for a branch whose checkout appeared meanwhile."""
-        async with self.lock:
-            paths = await self.worktrees()
+        Each branch is removed under its own lock and the worktree lock, taken before the ref lock like
+        ``ensure_worktree`` does, so a checkout still in progress (``worktree add`` outside the ref lock, during
+        a run's cancellation) is never deleted from under git; the listing is refreshed for a branch whose
+        checkout appeared meanwhile."""
+        paths = await self.worktrees()
         for branch in branches:
-            async with self._branch_locks.setdefault(branch, asyncio.Lock()), self.lock:
+            async with self._branch_locks.setdefault(branch, asyncio.Lock()), self._worktree_lock, self.lock:
                 wt = paths.get(branch)
                 if wt is None and self.worktree_path(branch).exists():
-                    wt = await self.worktree_of(branch)
+                    wt = (await self._list_worktrees()).get(branch)
                 if wt is not None:
                     await self.run("worktree", "remove", "--force", str(wt), check=False)
                 await asyncio.to_thread(shutil.rmtree, self.worktree_path(branch), ignore_errors=True)

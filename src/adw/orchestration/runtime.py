@@ -466,14 +466,14 @@ class Runtime:
         results: list[CheckResult] = []
         runner = command_runner(self.cfg.tools.sandbox)  # the checks run where the Workers' commands run
         try:
-            await self.git.run("worktree", "add", "--detach", str(path), ref)
+            await self.git.worktree_run("add", "--detach", str(path), ref)
             for cmd in commands:
                 code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
                 results.append({"command": cmd, "exit_code": code, "output": output[-CHECK_OUTPUT_CHARS:]})
         finally:
             # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the
             # empty mkdtemp directory behind, a failed `remove` the checkout).
-            await self.git.run("worktree", "remove", "--force", str(path), check=False)
+            await self.git.worktree_run("remove", "--force", str(path), check=False)
             await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
         return results
 
@@ -498,7 +498,7 @@ class Runtime:
         a cancelled run) and the run branch itself are always kept."""
         branches = await self.git.list_branches(naming.run_prefix(ctx.run))
         await self.git.remove_worktrees(branches)
-        await self.git.run("worktree", "prune", check=False)
+        await self.git.worktree_run("prune", check=False)
         if not self.cfg.git.keep_branches:
             for branch in branches:
                 if branch != ctx.work_branch and await self.git.is_ancestor(branch, ctx.work_branch):

@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 import yaml
 
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.work import RunView
 from adw.gitops import naming
-from adw.gitops.service import GitService, MergeResult
+from adw.gitops.service import GitError, GitService, MergeResult
 from adw.secrets import SecretStore
 from tests.conftest import build_runtime
 
@@ -128,6 +129,129 @@ async def test_removing_a_worktree_never_races_its_creation(repo):
         assert (wt / ".git").exists()
         await git.remove_worktrees([branch])
         assert await git.worktree_of(branch) is None and not git.worktree_path(branch).exists()
+
+
+class _ObservedGit(GitService):
+    """Counts the `worktree list` calls that run while a `worktree add` is in flight."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.adding = False
+        self.overlaps = 0
+
+    async def run(self, *args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            self.adding = True
+            try:
+                await asyncio.sleep(0.05)  # widen the window in which git has written only part of the entry
+                return await super().run(*args, **kwargs)
+            finally:
+                self.adding = False
+        if args[:2] == ("worktree", "list") and self.adding:
+            self.overlaps += 1
+        return await super().run(*args, **kwargs)
+
+
+async def test_a_listing_never_runs_while_a_worktree_is_being_added(repo):
+    """git writes a new entry's files one after another (.git/worktrees/<id>/commondir, gitdir, HEAD); a
+    `worktree list` that runs meanwhile fails with "failed to read .git/worktrees/<id>/commondir" (seen on CI,
+    2026-10-11, in the cleanup's listing while a checkout was in progress). Listings wait for the add."""
+    git = _ObservedGit(repo, repo.parent / "worktrees")
+    branch = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(branch, "main")
+    for _ in range(5):
+        await asyncio.gather(git.ensure_worktree(branch), git.remove_worktrees([branch]), git.worktrees(),
+                             git.worktree_of(branch))
+        await git.remove_worktrees([branch])
+    assert git.overlaps == 0
+
+
+class _SlowAddGit(GitService):
+    """`worktree add` takes a while (a large tree); records when one is running and how many finished."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.adding = False
+        self.adds_done = 0
+
+    async def run(self, *args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            self.adding = True
+            await asyncio.sleep(0.4)
+            result = await super().run(*args, **kwargs)
+            self.adds_done += 1
+            return result
+        return await super().run(*args, **kwargs)
+
+
+async def test_a_checkout_in_progress_never_holds_up_other_branches_ref_operations(repo):
+    """Two workers start at once: the second waits for the first checkout (listings and checkouts are serialized),
+    but it must wait without the ref lock, so a branch creation or commit of a third branch goes through
+    meanwhile instead of queueing behind every checkout (PR #9 review)."""
+    git = _SlowAddGit(repo, repo.parent / "worktrees")
+    a, b, c = "adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1", "adw/r1/d.w1/t/c.k1"
+    dept = "adw/r1/d.w1/_dept"  # an integration branch: never has a worktree, reset before every dispatch
+    await git.create_branch(a, "main")
+    await git.create_branch(b, "main")
+    await git.create_branch(dept, "main")
+    adds_done_when_the_ref_operations_finished: int | None = None
+
+    async def ref_operations():
+        nonlocal adds_done_when_the_ref_operations_finished
+        while not git.adding:  # the first checkout is running and the second is waiting for it
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        await git.create_branch(c, "main")  # the ref lock only
+        await git.reset_branch(dept, "main")  # the ref lock only: no worktree to reset
+        adds_done_when_the_ref_operations_finished = git.adds_done
+
+    await asyncio.gather(git.ensure_worktree(a), git.ensure_worktree(b), ref_operations())
+    assert adds_done_when_the_ref_operations_finished == 0  # finished while the first checkout was still running
+    await git.remove_worktrees([a, b])
+
+
+async def test_the_dashboards_listing_never_waits_for_a_checkout_and_retries_the_write_window(repo):
+    """`worktrees_snapshot()` (the dashboard's branch table, polled every few seconds) lists without the worktree
+    lock, so it answers while checkouts run; the only failure a lock-free listing can meet, the few milliseconds
+    in which git has written part of a new entry, is retried, while any other git error is raised at once."""
+    git = _SlowAddGit(repo, repo.parent / "worktrees")
+    a = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(a, "main")
+    adds_done_when_listed: int | None = None
+
+    async def dashboard_poll():
+        nonlocal adds_done_when_listed
+        while not git.adding:
+            await asyncio.sleep(0.01)
+        await git.worktrees_snapshot()
+        adds_done_when_listed = git.adds_done
+
+    await asyncio.gather(git.ensure_worktree(a), dashboard_poll())
+    assert adds_done_when_listed == 0  # answered while the checkout was still running
+    assert a in await git.worktrees_snapshot()
+    await git.remove_worktrees([a])
+
+    calls = 0
+    real = git._list_worktrees
+
+    async def half_written_entry_twice():
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise GitError("git worktree list --porcelain failed (128): fatal: failed to read "
+                           ".git/worktrees/adw__r1__d.w1__t__a.k1/commondir: Success")
+        return await real()
+
+    git._list_worktrees = half_written_entry_twice  # type: ignore[method-assign]
+    listed = await git.worktrees_snapshot()  # retried through the write window
+    assert calls == 3 and a not in listed and "main" in listed  # the main checkout is a worktree too
+
+    async def something_else():
+        raise GitError("git worktree list --porcelain failed (128): fatal: not a git repository")
+
+    git._list_worktrees = something_else  # type: ignore[method-assign]
+    with pytest.raises(GitError, match="not a git repository"):
+        await git.worktrees_snapshot()
 
 
 async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(repo):

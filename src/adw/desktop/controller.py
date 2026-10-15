@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from adw.config import AdwConfig, SetupError
+from adw.llm.optional import installed_sdks
 from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore, adw_home
 
@@ -45,6 +46,11 @@ class AppController:
         self.created: list[str] = []  # files init_project created for the current project
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        # Which optional provider SDKs this process (in an executable: this file) really imports, with their
+        # dependencies. Probed once here, before the event loop runs: the import takes close to a second (more
+        # from a one-file bundle) and the answer never changes for the life of the process. The release smoke
+        # test reads it from the status, so a build that dropped an SDK fails there, not at the user's start.
+        self.optional_sdks = installed_sdks()
 
     # ------------------------------------------------------------------ persistence
     def load_state(self) -> None:
@@ -90,6 +96,7 @@ class AppController:
             "state_path": str(self.state_path),
             "home": str(Path.home()),
             "frozen": bool(getattr(sys, "frozen", False)),
+            "optional_sdks": self.optional_sdks,
         }
 
     def export_secrets(self) -> None:

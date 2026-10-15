@@ -1,0 +1,166 @@
+"""The one-file build and the release workflow must carry the optional provider SDKs the executable advertises.
+
+Found on the first `desktop-build.yml` run (2026-10-10): the workflow installed only the desktop and build extras,
+so the executables refused ``models.providers.<name>.kind: claude_code`` at runtime start ("provider kind claude_code
+needs claude-agent-sdk"), although the operations document presents the Claude Code login as supported by the
+executable. Three gates now cover the path: the build script collects the installed SDKs and fails on ``--require``
+when one is missing (the build machine), the desktop status reports ``optional_sdks`` by really importing each SDK
+inside the process (the executable itself, dependencies included), and the workflow's smoke test reads that field
+from the built file.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from adw.desktop.controller import AppController
+from adw.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
+from adw.secrets import SecretStore
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _build_script():
+    spec = importlib.util.spec_from_file_location("build_desktop", ROOT / "scripts/build_desktop.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _nothing(_name: str) -> None:
+    return None
+
+
+def _everything(name: str) -> object:
+    if name == "google.genai":  # find_spec raises for a dotted name whose parent is absent: must count as missing
+        raise ModuleNotFoundError("No module named 'google'")
+    return object()
+
+
+def _collected(cmd: list[str], option: str) -> list[str]:
+    return [cmd[i + 1] for i, arg in enumerate(cmd) if arg == option]
+
+
+def test_plan_names_the_optional_sdks_the_executable_leaves_out():
+    build = _build_script()
+    cmd, notes, missing = build.plan(build.parse_args([]), platform="linux", find_spec=_nothing)
+    assert _collected(cmd, "--collect-submodules") == ["adw"] and "--windowed" not in cmd
+    assert "--collect-all" not in cmd
+    assert [n for n in notes if "claude_agent_sdk" in n and "--extra claude-code" in n and "kind: claude_code" in n]
+    assert [n for n in notes if "google.genai" in n and "--extra gemini" in n and "kind: gemini" in n]
+    assert missing == []  # nothing required: notes only
+
+
+def test_plan_collects_an_installed_sdk_as_modules_only():
+    build = _build_script()
+    cmd, notes, missing = build.plan(build.parse_args(["--require", "claude_agent_sdk"]), platform="darwin",
+                                     find_spec=_everything)
+    assert "--windowed" in cmd and _collected(cmd, "--collect-all") == ["webview"]
+    assert _collected(cmd, "--collect-submodules") == ["adw", "claude_agent_sdk"]  # explicit, not left to analysis
+    # never --collect-all / --collect-data for the SDK: its _bundled/ directory is a 230 MB copy of the claude CLI
+    assert "claude_agent_sdk" not in _collected(cmd, "--collect-all") + _collected(cmd, "--collect-data")
+    assert len(notes) == 1 and "google.genai" in notes[0]  # only the genuinely absent package
+    assert missing == []
+
+
+def test_require_fails_the_build_before_pyinstaller_runs(capsys):
+    build = _build_script()
+    rc = build.main(["--require", "claude_agent_sdk"], find_spec=_nothing)
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "required module(s) not installed: claude_agent_sdk" in captured.err
+    assert "pyinstaller" not in captured.out  # main() returned before printing/running the PyInstaller command
+
+
+def test_installed_treats_a_missing_parent_package_as_absent():
+    assert installed("google.genai", _everything) is False and installed("claude_agent_sdk", _everything) is True
+    assert installed_sdks(lambda module: False) == {module: False for module, _, _ in OPTIONAL_SDKS}
+    assert installed_sdks(lambda module: module == "claude_agent_sdk") == {"claude_agent_sdk": True,
+                                                                           "google.genai": False}
+
+
+def test_importable_fails_where_find_spec_passes_when_a_dependency_is_missing(tmp_path, monkeypatch):
+    """A bundle that carries the SDK module but dropped one of its dependencies: find_spec finds the module,
+    the import raises. The status must report the import, which is what the provider does at runtime start."""
+    (tmp_path / "half_bundled_sdk.py").write_text("import a_dependency_the_bundle_dropped\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "half_bundled_sdk", raising=False)
+    assert installed("half_bundled_sdk") is True
+    assert importable("half_bundled_sdk") is False
+    assert importable("adw.llm.optional") is True
+    assert importable("no_such_sdk_anywhere") is False
+
+
+def test_importable_reports_false_for_any_failure_of_the_module_itself(tmp_path, monkeypatch, caplog):
+    """The dependency tree runs third-party top-level code; a bundle that dropped a data file it reads fails
+    with FileNotFoundError, not ImportError. The status reports False instead of answering 500, and the
+    exception (the only clue to what the bundle dropped) is a warning, not a debug record the smoke test
+    never sees; a module that is simply not installed stays quiet."""
+    (tmp_path / "sdk_missing_its_data.py").write_text(
+        "from pathlib import Path\nPath('/nonexistent/schemas').iterdir().__next__()\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sdk_missing_its_data", raising=False)
+    assert installed("sdk_missing_its_data") is True
+    with caplog.at_level("INFO", logger="adw.llm.optional"):
+        assert importable("sdk_missing_its_data") is False
+        assert importable("no_such_sdk_anywhere") is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "sdk_missing_its_data" in warnings[0].getMessage()
+    assert "nonexistent/schemas" in warnings[0].getMessage()  # the exception text names what is missing
+    assert installed_sdks(importable)  # the probe itself never raises into the status
+
+
+def test_a_parent_package_that_fails_to_import_never_raises_out_of_the_probes(tmp_path, monkeypatch, caplog):
+    """`find_spec("a.b")` imports the parent package `a`; when the parent's own top-level code fails with
+    something other than ImportError (a dropped data file, as the shape of `google.genai` would allow),
+    both probes report False instead of raising into AppController.__init__, and the failure is a warning."""
+    pkg = tmp_path / "parentpkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from pathlib import Path\nPath('/nonexistent/parent-data').iterdir().__next__()\n", encoding="utf-8")
+    (pkg / "child.py").write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in ("parentpkg", "parentpkg.child"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    assert installed("parentpkg.child") is False  # the parent's failure is swallowed, not re-raised
+    with caplog.at_level("INFO", logger="adw.llm.optional"):
+        assert importable("parentpkg.child") is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "parent-data" in warnings[0].getMessage()  # present-but-broken: warned, not debug
+    ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+    assert isinstance(ctl.status()["optional_sdks"], dict)  # the app still starts
+
+
+def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_path, monkeypatch):
+    ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+    # probed once at construction (before the event loop runs), never per status request: the import takes
+    # close to a second and would stall every other request of the app and the runtime sharing its loop
+    monkeypatch.setattr("adw.desktop.controller.installed_sdks", lambda *_: pytest.fail("probed per request"))
+    sdks = ctl.status()["optional_sdks"]
+    assert set(sdks) == {module for module, _, _ in OPTIONAL_SDKS}
+    assert all(isinstance(v, bool) for v in sdks.values())
+    assert sdks == installed_sdks(importable) == {module: importable(module) for module, _, _ in OPTIONAL_SDKS}
+    assert sdks["claude_agent_sdk"] is True  # the dev environment installs the claude-code extra
+
+
+def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/desktop-build.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build"]["steps"]
+    runs = [s["run"] for s in steps if isinstance(s.get("run"), str)]
+    sync = [run for run in runs if run.startswith("uv sync")]
+    build = [run for run in runs if "build_desktop.py" in run]
+    smoke = [run for run in runs if "/api/app/status" in run]
+    assert sync and all("--extra claude-code" in run and "--extra desktop" in run for run in sync)
+    assert build and all("--require claude_agent_sdk" in run for run in build)
+    # the built file, not the build machine, must report the SDK (the field the controller adds to the status),
+    # and a failed check prints app.log, where importable() left the import error
+    assert smoke and all('"claude_agent_sdk": *true' in run and '"frozen": *true' in run for run in smoke)
+    for run in smoke:
+        failure_branch = run.split('"claude_agent_sdk": *true', 1)[1].splitlines()[0]
+        assert "||" in failure_branch and "cat app.log" in failure_branch and "exit 1" in failure_branch

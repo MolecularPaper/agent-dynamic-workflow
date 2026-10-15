@@ -16,7 +16,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - 통합 브랜치는 `git merge-tree` 기반으로 worktree 없이 병합한다.
   - 충돌은 Worker가 해결한다.
 - **관리자 대시보드**: `adw dashboard`로 로컬 웹 페이지(기본 `http://127.0.0.1:8765/`)에서 run 현황·작업 항목·비용·조직·모델을 보고, run 시작·질문 답변·취소를 할 수 있다. 조치는 slash command와 같은 메신저 메시지로 게시된다. 설정(`.adw/config.yaml`)과 API 키·토큰도 같은 화면에서 관리한다.
-- **데스크톱 프로그램**: `adw desktop`(또는 PyInstaller로 만든 단일 실행 파일)은 대시보드를 창으로 띄우고, 프로젝트 선택·설정·API 키 입력·런타임 시작을 모두 화면에서 처리한다. 실행 파일은 Python 설치를 요구하지 않는다(호스트의 `git`은 필요하며, Claude Code 로그인과 Docker 샌드박스는 각각 `claude` CLI와 Docker가 필요하다. [운영 문서 1절·8절](docs/design/09-operations.md)).
+- **데스크톱 프로그램**: `adw desktop`(또는 PyInstaller로 만든 단일 실행 파일)은 대시보드를 창으로 띄우고, 프로젝트 선택·설정·API 키 입력·런타임 시작을 모두 화면에서 처리한다. 실행 파일은 Python 설치를 요구하지 않는다(호스트의 `git`은 필요하며, Claude Code 로그인과 Docker 샌드박스는 각각 `claude` CLI(실행 파일은 `claude-code` extra를 포함해 빌드한 것이어야 한다)와 Docker가 필요하다. [운영 문서 1절·8절](docs/design/09-operations.md)).
 - **안전장치**
   - 파일 쓰기는 Worker만 할 수 있고, 자기 worktree 샌드박스로 제한된다.
   - 명령은 허용목록 방식으로만 실행된다.

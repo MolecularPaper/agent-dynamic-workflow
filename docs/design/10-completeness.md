@@ -46,7 +46,7 @@
 | 데스크톱 프로그램·단일 실행 파일(2026-09-27 사용자 요청 1) | `desktop/controller.py`(프로젝트 선택·초기화, 런타임 시작/중지), `desktop/app.py`(pywebview 창 또는 브라우저), `adw desktop`, `scripts/build_desktop.py`(PyInstaller onefile) | `tests/unit/test_desktop.py`(런타임 시작·중지·실패 보고), `tests/browser/test_desktop_page.py`(페이지 흐름), Linux 빌드 `dist/adw-desktop` 실행 검증(09 문서 8절) |
 
 ## 3. 이 환경에서 검증하지 못한 항목
-- 실제 LLM 호출(API 키 없음)과 Discord 게이트웨이 연동(discord.com 차단): 프로바이더와 전송 계층은 모의 객체로만 검증했다. 실연동 절차는 `09-operations.md` 2~3절에 있다.
+- Discord 게이트웨이 연동(discord.com 차단): 전송 계층은 모의 객체로만 검증했다. 실연동 절차는 `09-operations.md` 2~3절에 있다. 실제 LLM 호출은 2026-10-10~11에 `claude_code` 프로바이더(Claude Code 로그인, API 키 없음)로 데모 저장소 run 2건을 끝까지 수행해 검증했다(09 문서 8절의 run 표). `anthropic`·`openai_compat`·`gemini` 프로바이더의 실제 호출은 여전히 미검증이다.
 - Docker 데몬 실행: `tests/unit/test_sandbox.py`는 가짜 docker 스크립트로 CLI 호출 인자와 정리 경로만 검증한다.
 
 ## 4. 적대적 검증(2026-09-30) 후속 과제

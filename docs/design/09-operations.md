@@ -19,7 +19,7 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 | extra | 용도 | 필요한 경우 |
 |---|---|---|
 | `gemini` | `google-genai` | Gemini 프로바이더 사용 시 |
-| `claude-code` | `claude-agent-sdk` | Claude Code 로그인(구독)으로 Management 실행 시(08 문서 5절) |
+| `claude-code` | `claude-agent-sdk` | Claude Code 로그인(구독)으로 Management 실행 시(08 문서 5절). 단일 실행 파일에서 쓰려면 빌드 환경에도 설치해야 한다(8절) |
 | `desktop` | `pywebview` | `adw desktop`을 창으로 띄울 때(없으면 시스템 브라우저) |
 | `build` | `pyinstaller` | 단일 실행 파일 빌드(8절) |
 | `dev` | pytest, ruff, pyright | 개발·테스트 |
@@ -130,13 +130,13 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 | 진입점 | `src/adw/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
 | 앱 컨트롤러 | `src/adw/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
 | 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/server.py`의 `/api/app/*`, `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
-| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다 |
+| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `adw/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다 |
 
 ### 실행 방식
 | 방식 | 명령 | 조건 |
 |---|---|---|
 | 개발 환경 | `uv sync --extra desktop && uv run adw desktop [--project <repo>] [--port 8765] [--browser]` | Python 3.11+, uv |
-| 단일 실행 파일 | `uv sync --extra desktop --extra build && uv run python scripts/build_desktop.py` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다 |
+| 단일 실행 파일 | `uv sync --extra desktop --extra build --extra claude-code && uv run python scripts/build_desktop.py --require claude_agent_sdk` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다. `claude-code` extra 없이 빌드한 파일은 `claude_code` 프로바이더를 거부한다(런타임 시작 시 "provider kind claude_code needs claude-agent-sdk") |
 
 첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 id·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 앱 패널에서 런타임 시작(에이전트 실행 또는 관찰 전용). 이후 실행부터는 마지막 프로젝트로 자동 시작한다. 포트 8765가 사용 중이면 빈 포트를 고른다.
 
@@ -146,11 +146,39 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 - 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
 
+### 검증(워크플로 빌드와 실행 파일 run, 2026-10-10~11)
+2026-10-10 사용자 요청: "Desktop build 워크플로 수동 실행해서 Windows·macOS 빌드 확인", "빌드된 파일을 직접 실행하고 작업 명령을 내려 소요 시간·토큰·모델을 보고".
+
+워크플로 `desktop-build.yml`의 첫 `workflow_dispatch` 실행(run 38094719637, main 9cfc1a1). 세 OS 모두 빌드·스모크 테스트(`frozen: true`)·아티팩트 업로드에 성공했다(출처: 해당 run의 job 로그).
+
+| 러너 | Python | 빌드 단계 | 산출물 | job 소요 | 아티팩트 id |
+|---|---|---|---|---|---|
+| ubuntu-22.04 (glibc 2.35) | 3.12.15 x64 | 46초 | `adw-desktop-linux.tar.gz` 43,110,264 B | 61초 | 11685302681 |
+| windows-latest | 3.12.10 x64 | 46초 | `adw-desktop.exe` 29,085,226 B(`--windowed`, 콘솔 없음) | 89초 | 11685851504 |
+| macos-latest | 3.12.10 arm64 | 24초 | `adw-desktop-macos.tar.gz` 26,439,511 B | 36초 | 11685047958 |
+
+- macOS 산출물은 arm64 전용이다(`macos-latest` 러너가 Apple Silicon). Intel Mac용은 별도 러너(`macos-13` 등)가 필요하다. PyInstaller는 macOS에서 `--onefile`과 `--windowed`(`.app` 번들)의 조합을 v7.0부터 오류로 바꿀 예정이라고 경고한다(DEPRECATION 로그).
+- 이 환경에서는 아티팩트를 내려받을 수 없었다(GitHub가 `*.blob.core.windows.net`으로 리다이렉트하며 프록시가 그 호스트를 403으로 차단). 대신 같은 커밋·같은 명령으로 로컬 빌드해 비교했다: `desktop`·`build` extra만으로 빌드한 파일(30,196,688 B)은 런타임 시작 시 `provider kind claude_code needs claude-agent-sdk`로 실패했고, `claude-code` extra를 포함한 파일(37,128,736 B)은 런타임이 기동됐다. 이 차이가 위 "구성" 표와 워크플로의 `--extra claude-code`·`--require claude_agent_sdk`·`optional_sdks` 스모크 검사로 이어졌다.
+
+`claude-code` extra를 포함한 Linux 실행 파일로 데모 저장소(`calc-demo`: 함수 4개·테스트 5개, `messenger.type: memory`(discord.com 차단), `anthropic.kind: claude_code`(API 키 없음, `claude` CLI 로그인), `management_model: claude-opus-5-5`, `budget_usd: 15`, `push: false`)에 `POST /api/runs`로 작업 명령 3건을 순서대로 내렸다. 수치는 `/api/runs/<run>`의 `input_tokens`·`output_tokens`·`cost_usd`(Claude Code가 보고한 정가 추정)·`usage_by_agent`에서 읽었다.
+
+| run | 지시 | 결과 | 소요 | 메시지/LLM 턴 | 토큰(입력/출력) | 비용 | 모델(턴 수) |
+|---|---|---|---|---|---|---|---|
+| 1 | `power(base, exponent)` 추가, 테스트 작성 | finished, 작업 항목 15/15 승인, 에스컬레이션 2 | 2,583초(43분) | 135 / 71 | 4,629,571 / 233,774 | 5.65 USD | opus-5-5 18, sonnet-5 12, sonnet-4-6 5, haiku-4-5 36 |
+| 2 | `divide()`의 0 나누기를 `ValueError`로, 테스트·README 갱신 | finished, 20/20 승인, 에스컬레이션 2 | 2,188초(36분) | 200 / 105 | 3,456,375 / 266,746 | 5.80 USD | opus-5-5 24, sonnet-5 26, sonnet-4-6 4, haiku-4-5 51 |
+| 3 | README에 사용 예시 절 추가(코드 변경 금지) | paused_usage_limit(90초 뒤 Claude 사용 한도 도달, 04:00 UTC 재개 예정) | 90초 | 11 / 6 | 63,850 / 8,113 | 0.26 USD | opus-5-5 4, haiku-4-5 1 |
+
+- 모델 배치: Director·HR·Division은 `claude-opus-5-5`, Manager는 `claude-sonnet-5`, Develop·QA Worker는 `claude-sonnet-4-6`, Leader·Planner·Document/QA Worker는 `claude-haiku-4-5`로 라우터가 선택했다(성능 서열 Management > Department > Team 준수). 비용 상위는 run 1의 Engineering Division 1.19 USD·QA Worker 1.07 USD·QA Manager 1.03 USD, run 2의 Document Manager 0.91 USD·Document Leader 0.88 USD였다.
+- 산출물: run 1은 `calc/core.py`에 `power` 추가, `calc/__init__.py` export, 테스트 6건 추가(11 passed), QA 보고서 `reports/W1-verification-report.md`; run 2는 `divide` 예외 변경, 테스트 갱신, README `## Notes` 추가(5 passed). Director의 최종 보고는 두 run 모두 코드 요구사항 충족을 확인했다.
+- 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
+- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다. Discord 메신저에서는 이력이 서버에 남아 `adw resume`으로 이어진다(06 문서).
+- 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
+
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
-- Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
+- Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
 - Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다. 워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`(glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
-- `claude_code` 프로바이더(구독 로그인)는 실행 파일 밖의 `claude` CLI가 필요하다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
+- `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처 R12) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
 - 비밀값 파일은 평문이다(08 문서 4절).
