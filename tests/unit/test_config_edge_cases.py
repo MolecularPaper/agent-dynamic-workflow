@@ -95,3 +95,44 @@ def test_secret_values_must_be_strings(tmp_path, caplog):
 
 def test_git_helper_is_available(tmp_path: Path):
     sh("git", "--version", cwd=tmp_path)
+
+
+def test_unattended_operation_settings_are_validated():
+    for bad in ({"workflow": {"retry_backoff_minutes": [0]}}, {"workflow": {"retry_backoff_minutes": [1, -1]}},
+                {"workflow": {"retry_backoff_minutes": [float("inf")]}}, {"workflow": {"retry_backoff_minutes": ["x"]}},
+                {"messenger": {"type": "slack"}}, {"messenger": {"file": {"mirror": {"interval_seconds": 5}}}},
+                {"messenger": {"file": {"mirror": {"branch": "ledger"}}}},  # not under adw/
+                {"messenger": {"file": {"mirror": {"branch": "adw/r20261016-104925-a6fd"}}}},  # a run id: a run's prefix
+                {"messenger": {"file": {"mirror": {"branch": "adw/../main"}}}}, {"messenger": {"file": {"mirror": {"branch": "adw/"}}}},
+                {"logging": {"level": "TRACE"}}):
+        with pytest.raises(ValidationError):
+            AdwConfig.model_validate(bad)
+    cfg = AdwConfig.model_validate({"workflow": {"retry_backoff_minutes": ["1.5", 30]}, "messenger": {
+        "type": "file", "file": {"mirror": {"enabled": True, "branch": "adw/ledger-2", "interval_seconds": 10}}}})
+    assert cfg.workflow.retry_backoff_minutes == [1.5, 30.0] and cfg.workflow.auto_resume
+    assert cfg.messenger.file.mirror.branch == "adw/ledger-2" and cfg.messenger.file.fsync
+    assert AdwConfig.model_validate({"workflow": {"retry_backoff_minutes": []}}).workflow.retry_backoff_minutes == []
+    defaults = AdwConfig()
+    assert defaults.workflow.retry_backoff_minutes == [1, 2, 4, 8, 16, 30] and defaults.messenger.type == "discord"
+    assert not defaults.messenger.file.mirror.enabled and defaults.logging.trace_dir is None and defaults.logging.file is None
+    assert unknown_keys(AdwConfig, {"messenger": {"file": {"mirror": {"interval": 1}}}, "logging": {"trace": "x"}}) \
+        == ["messenger.file.mirror.interval", "logging.trace"]
+
+
+def test_operator_paths_default_under_adw_home_and_resolve_relative_to_the_project(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)  # the process's working directory never decides where a relative path lands
+    cfg = AdwConfig(project="p")
+    assert cfg.ledger_dir(project) == tmp_path / "home" / "ledger" / "proj"
+    assert cfg.trace_dir(project) is None and cfg.log_file(project) is None
+    cfg = AdwConfig.model_validate({"messenger": {"file": {"dir": "../ledger"}},
+                                    "logging": {"trace_dir": "traces", "file": "~/adw.log"}})
+    with caplog.at_level("WARNING", logger="adw.config"):
+        assert cfg.ledger_dir(project) == (tmp_path / "ledger").resolve()
+        assert cfg.trace_dir(project) == (project / "traces").resolve()
+        assert cfg.log_file(project) == (tmp_path / "h" / "adw.log").resolve()
+    assert "logging.trace_dir" in caplog.text and "inside the repository" in caplog.text
+    assert "messenger.file.dir" not in caplog.text and "logging.file" not in caplog.text

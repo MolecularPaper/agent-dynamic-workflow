@@ -70,14 +70,27 @@ class PRMock:
 
 
 def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = None, budget: float = 1000.0,
-                  git: GitService | None = None) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
+                  git: GitService | None = None, *, retry_backoff: list[float] | None = None,
+                  extra_providers: dict[str, FakeProvider] | None = None, catalog: ModelCatalog | None = None,
+                  trace_dir: Path | None = None) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
+    """A runtime over FakeProvider(s). ``retry_backoff`` defaults to ``[]`` (a provider that keeps failing leaves
+    its message pending until ``resume``, as the older tests expect); ``extra_providers`` adds named fake
+    providers for the models of ``catalog`` that name them (multi-provider tests)."""
     cfg = AdwConfig(project="demo")
-    cfg.models.providers = {"fake": ProviderConfig(kind="fake")}
+    cfg.models.providers = {"fake": ProviderConfig(kind="fake"),
+                            **{name: ProviderConfig(kind="fake") for name in (extra_providers or {})}}
     cfg.workflow.budget_usd = budget
-    catalog = fake_catalog()
+    cfg.workflow.retry_backoff_minutes = retry_backoff or []
+    catalog = catalog or fake_catalog()
     provider = FakeProvider(responder)
-    executor = AgentExecutor({"fake": provider}, catalog, max_turns=10, retry_delays=(0,))
-    router = ModelRouter(catalog, {"fake"}, cfg.models.management_model)
+    providers = {"fake": provider, **(extra_providers or {})}
+    trace = None
+    if trace_dir is not None:
+        from adw.agents.trace import TraceWriter
+
+        trace = TraceWriter(trace_dir)
+    executor = AgentExecutor(providers, catalog, max_turns=10, retry_delays=(0,), trace=trace)
+    router = ModelRouter(catalog, set(providers), cfg.models.management_model)
     messenger = messenger or InMemoryMessenger()
     git = git or GitService(repo, repo.parent / "worktrees")
     pr = PRMock()

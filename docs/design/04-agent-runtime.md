@@ -13,7 +13,8 @@
   - Claude Opus 5.5와 Fable 5.1은 `tool_choice` any/tool에 400을 반환한다(출처 R1).
   - 모든 프로바이더를 `auto` + 프롬프트 지시 + 클라이언트 검증 방식으로 통일한다.
 - 스키마의 `$ref`/`$defs`는 인라인으로 풀어 전달한다(`inline_refs`). 프로바이더별 JSON Schema 지원 차이를 없애기 위함이다.
-- 일시 오류(`TransientLLMError`: 429, 5xx, 연결 오류)는 2·4·8·16초 백오프로 재시도한다. 프로바이더별 세마포어로 동시 호출 수를 제한한다.
+- 일시 오류(`TransientLLMError`: 429, 5xx, 연결 오류)는 2·4·8·16초 백오프로 재시도한다. 재시도를 모두 소진하면 `ProviderUnavailable`(프로바이더 이름 포함, `AgentError`의 하위)을 올리고, Runtime이 그 프로바이더를 `workflow.retry_backoff_minutes`만큼 쿨다운한 뒤 메시지를 다시 넣는다(06 문서 3절). 프로바이더별 세마포어로 동시 호출 수를 제한한다.
+- 트레이스: `logging.trace_dir`이 설정되면 `TraceWriter`(`agents/trace.py`)가 턴마다 `<trace_dir>/<run>/<주소>.jsonl`에 `turn_start`(모델·프로바이더·effort·system 프롬프트의 해시와 길이·프롬프트·도구 목록), `completion`(텍스트·도구 호출·사용량·지연), `tool_result`(인자·결과·오류 여부), `retry`, `turn_end`(결과·비용)와 쓰기 도구 호출의 `audit` 레코드를 남긴다. 환경 변수·요청 객체·system 프롬프트 원문은 쓰지 않고 비밀값은 치환한다(07 문서 1절).
 - 대화 맥락: 매 턴 메신저 이력에서 해당 work item의 관련 메시지를 모아 **새 대화**를 구성한다(`history_of`). 대화를 별도로 저장하지 않는다(사용자 결정).
 
 ## 2. 프로바이더 어댑터(`src/adw/llm/`)
@@ -26,7 +27,7 @@
 | `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |
 
 - Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처 R1).
-- **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 모든 run을 멈추고, 재설정 시각 + 30초에 미처리 메시지를 자동으로 다시 넣는다(재설정 시각을 알 수 없거나 이미 지난 경우에는 5분 뒤). 한 run의 재전달이 실패하면 그 run은 정지 목록(`health()`의 `paused_runs`)과 오류 목록에 남고 `/adw resume`으로 이어간다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측 2026-09-26, Claude Code 로그인: 5시간 창 사용률 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다. 한도에 걸리기 전에 `submit`이 이미 검증을 통과했다면 그 결과를 유지하고 정상 반환한다. 한도는 다음 턴에서 다시 드러나 그때 멈춘다(같은 턴을 재실행하면 비용이 중복되고, 멱등하지 않은 핸들러는 과제를 중복 발행한다).
+- **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 **그 프로바이더**의 에이전트만 멈춘다(`_pauses[provider]`; 수신 주소의 모델이 속한 프로바이더로 판정). 다른 프로바이더의 메일박스는 계속 처리되므로 Claude의 한도가 GPT·Gemini로 돌아가는 팀을 멈추지 않는다. 재설정 시각 + 30초에 보류된 run의 미처리 메시지를 자동으로 다시 넣는다(재설정 시각을 알 수 없거나 이미 지난 경우에는 5분 뒤). 정지는 `STATUS(kind=usage_limit, provider, resumes_at)`로 이력에 남아 재시작 후에도 복원되고(`_restore_pauses`), `health()`의 `pauses`(프로바이더·종류·해제 시각·대기 run)와 `paused_runs`(그 밖에 처리 중인 것이 없는 run)로 대시보드에 보인다. 한 run의 재전달이 실패하면 그 run은 오류 목록에 남고 `/adw resume`으로 이어간다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측 2026-09-26, Claude Code 로그인: 5시간 창 사용률 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다. 한도에 걸리기 전에 `submit`이 이미 검증을 통과했다면 그 결과를 유지하고 정상 반환한다. 한도는 다음 턴에서 다시 드러나 그때 멈춘다(같은 턴을 재실행하면 비용이 중복되고, 멱등하지 않은 핸들러는 과제를 중복 발행한다).
 - 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처 R1).
 
 ## 3. 모델 카탈로그와 라우터

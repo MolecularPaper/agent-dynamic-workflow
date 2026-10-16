@@ -7,13 +7,15 @@ never written to config files or messenger posts.
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from adw.errors import SetupError  # re-exported: most callers import it from here
 
@@ -21,6 +23,10 @@ log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 
+
+def adw_home() -> Path:
+    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): worktrees, secrets, ledger, traces."""
+    return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser()
 
 
 
@@ -68,6 +74,19 @@ class WorkflowConfig(BaseModel):
     max_agent_turns: int = Field(default=40, ge=1)
     budget_usd: float = Field(default=20.0, gt=0, allow_inf_nan=False)
     max_parallel_llm: int = Field(default=8, ge=1)  # 0 would block every LLM call for good (a semaphore of 0)
+    # On start, re-dispatch the pending messages of every unfinished run the messenger knows (after a restart).
+    auto_resume: bool = True
+    # When a provider keeps failing after the executor's own retries (seconds), its messages wait for a cooldown
+    # of the n-th entry in minutes (the last entry repeats) and are re-dispatched automatically; an empty list
+    # leaves them pending until `/adw resume`.
+    retry_backoff_minutes: list[float] = Field(default_factory=lambda: [1.0, 2.0, 4.0, 8.0, 16.0, 30.0])
+
+    @field_validator("retry_backoff_minutes")
+    @classmethod
+    def _positive_minutes(cls, value: list[float]) -> list[float]:
+        if any(not math.isfinite(v) or v <= 0 for v in value):
+            raise ValueError("retry_backoff_minutes entries must be positive numbers")
+        return value
 
 
 class GitConfig(BaseModel):
@@ -130,9 +149,49 @@ class DiscordConfig(BaseModel):
         return os.environ.get(self.token_env)
 
 
+MIRROR_BRANCH = re.compile(r"adw/[A-Za-z0-9][A-Za-z0-9._-]*")
+RUN_ID_LIKE = re.compile(r"r\d{8}-\d{6}(-[0-9a-f]+)?")  # the shape of new_run_id(): never a mirror branch name
+
+
+class LedgerMirrorConfig(BaseModel):
+    """Copy the file ledger to a branch of the project's remote and push the run branches with it, so a
+    machine that can be replaced (a cloud container) loses nothing: ``restore`` brings both back at start."""
+
+    enabled: bool = False
+    branch: str = "adw/ledger"  # orphan branch holding the ledger directory; under adw/ like the run branches
+    interval_seconds: int = Field(default=300, ge=10)
+    push_branches: bool = True  # also push every local adw/* branch (run, department, team, worker)
+
+    @field_validator("branch")
+    @classmethod
+    def _mirror_branch(cls, value: str) -> str:
+        if not MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value.split("/", 1)[1]):
+            raise ValueError("must be adw/<name> and <name> must not look like a run id")
+        return value
+
+
+class FileMessengerConfig(BaseModel):
+    """``messenger.type: file``: the in-memory transport with an append-only JSONL ledger per run, rebuilt
+    on restart (one serving process per ledger directory)."""
+
+    dir: str | None = None  # default $ADW_HOME/ledger/<project>; a relative path is relative to the project
+    fsync: bool = True  # fsync every record (a crash loses nothing acknowledged)
+    mirror: LedgerMirrorConfig = Field(default_factory=LedgerMirrorConfig)
+
+
 class MessengerConfig(BaseModel):
-    type: Literal["discord", "memory"] = "discord"
+    type: Literal["discord", "memory", "file"] = "discord"
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
+    file: FileMessengerConfig = Field(default_factory=FileMessengerConfig)
+
+
+class LoggingConfig(BaseModel):
+    """Optional files: a per-turn trace of every agent (prompts, completions, tool calls) and an ``adw.*``
+    log. Neither contains environment variables; values of secret-named variables are redacted."""
+
+    trace_dir: str | None = None  # None: no trace; a relative path is relative to the project
+    file: str | None = None  # None: log to stderr only
+    level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"  # level of the log file
 
 
 # Words a secret variable name must contain (the dashboard store accepts such names only) and that the shell tool
@@ -189,6 +248,7 @@ class AdwConfig(BaseModel):
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     checks: ChecksConfig = Field(default_factory=ChecksConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     @classmethod
     def load(cls, project_root: Path) -> AdwConfig:
@@ -213,15 +273,35 @@ class AdwConfig(BaseModel):
         cfg.models.providers = providers
         return cfg
 
+    @staticmethod
+    def _operator_path(value: str, project_root: Path, setting: str, what: str) -> Path:
+        """An operator directory or file named in the configuration: ``~`` expanded, a relative path relative to
+        the project (git resolved such paths against the repository while Python used the process's working
+        directory: the worktree landed in one place and the runtime looked in another)."""
+        path = Path(value).expanduser()
+        path = path.resolve() if path.is_absolute() else (project_root / path).resolve()
+        if path.is_relative_to(project_root.resolve()):
+            log.warning("%s %s is inside the repository: %s become untracked files there", setting, path, what)
+        return path
+
     def worktree_root(self, project_root: Path) -> Path:
-        """Where Worker worktrees are created. A relative ``git.worktree_root`` is relative to the project (git
-        resolved it against the repository while Python used the process's working directory: the worktree
-        landed in one place and the runtime looked in another)."""
+        """Where Worker worktrees are created (default ``$ADW_HOME/worktrees/<project>``)."""
         if self.git.worktree_root:
-            root = Path(self.git.worktree_root).expanduser()
-            root = root.resolve() if root.is_absolute() else (project_root / root).resolve()
-            if root.is_relative_to(project_root.resolve()):
-                log.warning("git.worktree_root %s is inside the repository: worktrees become untracked files there",
-                            root)
-            return root
-        return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser() / "worktrees" / project_root.name
+            return self._operator_path(self.git.worktree_root, project_root, "git.worktree_root", "worktrees")
+        return adw_home() / "worktrees" / project_root.name
+
+    def ledger_dir(self, project_root: Path) -> Path:
+        """Where the file messenger keeps its ledger (default ``$ADW_HOME/ledger/<project>``)."""
+        if self.messenger.file.dir:
+            return self._operator_path(self.messenger.file.dir, project_root, "messenger.file.dir", "ledger files")
+        return adw_home() / "ledger" / project_root.name
+
+    def trace_dir(self, project_root: Path) -> Path | None:
+        if not self.logging.trace_dir:
+            return None
+        return self._operator_path(self.logging.trace_dir, project_root, "logging.trace_dir", "trace files")
+
+    def log_file(self, project_root: Path) -> Path | None:
+        if not self.logging.file:
+            return None
+        return self._operator_path(self.logging.file, project_root, "logging.file", "log files")

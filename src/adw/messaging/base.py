@@ -33,6 +33,9 @@ class Messenger(ABC):
     #: The runtime serving user commands, when this transport exposes any (Discord slash commands). Set by the
     #: process that owns the runtime once it exists; transports without user commands simply ignore it.
     commands: CommandSink | None = None
+    #: Whether ``start`` may be called again after ``close`` on the same object (the desktop app then keeps the
+    #: transport, and its history, across runtime restarts). A Discord client cannot restart after closing.
+    reusable: bool = False
 
     @abstractmethod
     async def start(self, on_message: MessageHandler) -> None:

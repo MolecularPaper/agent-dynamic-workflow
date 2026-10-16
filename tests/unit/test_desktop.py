@@ -247,10 +247,13 @@ async def test_runtime_starts_and_stops_from_the_app_panel(tmp_path, monkeypatch
         # observe mode: the messenger is started with a no-op handler and the dashboard is not live
         res = await d.client.post("/api/app/runtime/start", json={"mode": "observe"})
         status = await d.wait_runtime("running")
-        assert status["live"] is False and len(d.messengers) == 2
+        # the memory transport is kept across stop/start of the same project: its history survives the restart
+        assert status["live"] is False and len(d.messengers) == 1
+        overview = (await d.client.get("/api/overview")).json()
+        assert [r["run"] for r in overview["runs"]] == [run]
         res = await d.client.post("/api/app/runtime/restart", json={})
         status = await d.wait_runtime("running")
-        assert len(d.messengers) == 3
+        assert len(d.messengers) == 1
 
 
 async def test_a_start_failure_is_reported_in_the_status_and_the_app_stays_up(tmp_path, monkeypatch, repo):

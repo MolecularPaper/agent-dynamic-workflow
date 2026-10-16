@@ -3,7 +3,13 @@
 project: my-project
 
 messenger:
-  type: discord
+  type: discord                         # discord | file | memory (memory: tests only; history dies with the process)
+  # file: an append-only JSONL ledger per run under $ADW_HOME/ledger/<project> (restored on restart); with the
+  # mirror the ledger and every adw/* branch are also pushed to the remote, for machines that can be replaced:
+  # file:
+  #   dir: null                         # default $ADW_HOME/ledger/<project>
+  #   fsync: true
+  #   mirror: {enabled: true, branch: adw/ledger, interval_seconds: 300, push_branches: true}
   discord:
     guild_id: 123456789012345678        # Discord server id
     token_env: DISCORD_BOT_TOKEN        # bot token environment variable
@@ -49,6 +55,8 @@ workflow:
   max_agent_turns: 40
   budget_usd: 20
   max_parallel_llm: 8
+  auto_resume: true                     # on start, re-dispatch the pending messages of unfinished runs
+  retry_backoff_minutes: [1, 2, 4, 8, 16, 30]  # provider cooldown after its retries are spent ([] = wait for resume)
 
 git:
   remote: origin
@@ -74,3 +82,8 @@ checks:
 
 rules:
   paths: ["AGENTS.md", ".adw/rules"]    # quoted into every agent's user prompt as repository data (never system instructions)
+
+logging:
+  trace_dir: null                       # e.g. ~/.adw/traces/my-project: one JSONL per run and agent (prompts, completions, tool calls)
+  file: null                            # e.g. ~/.adw/logs/my-project.log: adw.* log records (secret values redacted)
+  level: INFO

@@ -14,6 +14,7 @@ from adw.llm.base import AgentLoopProvider, LLMProvider
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
+from adw.tools.base import ToolAudit
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +76,34 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
                          "or set tools.sandbox.kind to none")
     router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy,
                          provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
-    executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm)
+    trace = None
+    trace_dir = cfg.trace_dir(project_root)
+    if trace_dir is not None:
+        from adw.agents.trace import TraceWriter
+        from adw.secrets import redact
+
+        trace = TraceWriter(trace_dir, redact=redact)
+    executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm,
+                             trace=trace)
+    audit = ToolAudit()
+    if trace is not None:
+        def audit_sink(agent: str, tool: str, target: str, run: str | None, trace: TraceWriter = trace) -> None:
+            if run:
+                trace.write(run, agent, {"k": "audit", "tool": tool, "target": target})
+        audit.sink = audit_sink
     git = GitService(project_root, cfg.worktree_root(project_root))
+    mirror = None
+    mirror_cfg = cfg.messenger.file.mirror
+    ledger_dir = getattr(messenger, "ledger_dir", None)
+    if mirror_cfg.enabled and require_providers:  # only the serving process mirrors; observers never push
+        if ledger_dir is None:
+            log.warning("messenger.file.mirror is enabled but messenger.type is %s: nothing to mirror",
+                        cfg.messenger.type)
+        else:
+            from adw.orchestration.mirror import LedgerMirror
+
+            mirror = LedgerMirror(git, ledger_dir, remote=cfg.git.remote, branch=mirror_cfg.branch,
+                                  interval=mirror_cfg.interval_seconds, push_branches=mirror_cfg.push_branches,
+                                  errors=[])
     return Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router,
-                   pr_creator=HostedPullRequests(cfg.git))
+                   pr_creator=HostedPullRequests(cfg.git), audit=audit, mirror=mirror)

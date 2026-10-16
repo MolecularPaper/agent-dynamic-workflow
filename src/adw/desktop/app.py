@@ -18,6 +18,7 @@ from pathlib import Path
 
 from adw.config import SetupError
 from adw.desktop.controller import AppController
+from adw.logging_setup import configure_stderr
 from adw.project import init_project
 
 DEFAULT_PORT = 8765
@@ -111,8 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    configure_stderr(args.verbose)
 
     controller = AppController()
     controller.load_state()

@@ -257,8 +257,10 @@ async def test_live_claude_code_turn():
 
 
 async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
+    from adw.orchestration.runtime import ProviderPause
+
     rt, messenger, provider, pr = build_runtime(repo, Scenario())
-    rt._limit_until = time.time() + 3600
+    rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time() + 3600)
     seen = []
 
     class Director:
@@ -266,11 +268,14 @@ async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
             seen.append(env.type)
 
     rt.handlers["director"] = Director()
-    rt.handlers["wkr"] = Director()
+    rt.handlers["mgr"] = Director()
     await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
-    task = await rt.send("r1", MsgType.TASK, "ldr:d/t", "wkr:d/t/w", work_item="W1/d/t/K1")
+    order = await rt.send("r1", MsgType.WORK_ORDER, "div:engineering", "mgr:develop", work_item="W1/develop")
+    history = {m.envelope.id: m for m in await messenger.history("r1")}
+    await rt._process(history[order.id])
+    assert seen == [] and rt._pauses["fake"].runs == {"r1"}  # the manager (on the paused provider) waits
+    assert rt.health()["paused_runs"] == ["r1"] and rt.health()["pauses"][0]["kind"] == "usage_limit"
     cancel = await rt.send("r1", MsgType.CANCEL, "user", "director")
     history = {m.envelope.id: m for m in await messenger.history("r1")}
-    await rt._process(history[task.id])
     await rt._process(history[cancel.id])
-    assert seen == [MsgType.CANCEL]  # the task waits for the reset, the cancel is handled now
+    assert seen == [MsgType.CANCEL]  # the cancel is handled now, during the pause

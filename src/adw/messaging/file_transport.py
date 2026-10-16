@@ -1,0 +1,232 @@
+"""File-backed messenger: the in-memory transport with an append-only JSONL ledger per run.
+
+Semantics are those of ``InMemoryMessenger`` (posts are delivered back asynchronously, acks are stored on the
+message), but every post and every ack is appended to ``<ledger_dir>/<run>.jsonl`` before it takes effect in
+memory, so a restarted process rebuilds a run's history from the file (``load_run``, ``history``, ``list_runs``).
+
+Records, one JSON object per line (UTF-8)::
+
+    {"v": 1, "k": "msg", "seq": 7, "ts": "2026-10-16T09:00:00+00:00", "env": {<envelope>}}
+    {"v": 1, "k": "ack", "ts": "2026-10-16T09:00:05+00:00", "env_id": "<envelope id>"}
+
+A file is never rewritten: an ack is a record of its own. ``message_id`` is the ordinal of the ``msg`` record in
+the file, stable across restarts. A truncated last line (a crash in the middle of a write) is dropped and the
+file cut back to its last complete record; a corrupt line elsewhere is skipped with a warning.
+
+One serving process per ledger: ``start`` takes ``<ledger_dir>/.lock`` (an exclusive advisory lock, where the
+platform has ``fcntl``). Unlike Discord, a second process's posts would never reach the serving runtime (there
+is no gateway echo), so an observe-only messenger (``adw status``, ``adw cancel``, the standalone dashboard) may
+read the ledger but its ``post`` is refused while a serving process holds the lock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from adw.domain.envelope import Envelope, StoredMessage
+from adw.errors import SetupError
+from adw.messaging.base import MessageHandler
+from adw.messaging.memory_transport import InMemoryMessenger
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: no advisory lock (documented)
+    fcntl = None  # type: ignore[assignment]
+
+log = logging.getLogger(__name__)
+
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # as the dashboard: a run id is also a file name here
+LOCK_NAME = ".lock"
+LEDGER_VERSION = 1
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def read_ledger(path: Path) -> tuple[list[StoredMessage], int, int]:
+    """Parse one run's ledger: ``(messages with acks applied, msg records, dropped lines)``. A broken last line
+    is dropped and the file truncated to its last complete record, so the next append starts a clean line."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return [], 0, 0
+    messages: list[StoredMessage] = []
+    by_id: dict[str, StoredMessage] = {}
+    count = dropped = 0
+    pos = good_end = 0
+    last_bad = False
+    for line in raw.splitlines(keepends=True):
+        pos += len(line)
+        if not line.endswith(b"\n"):  # partial last line: the write was cut short
+            dropped += 1
+            last_bad = True
+            break
+        text = line.strip()
+        if not text:
+            good_end = pos
+            continue
+        try:
+            record = json.loads(text)
+            if not isinstance(record, dict):
+                raise ValueError("not an object")
+            kind = record.get("k")
+            if kind == "msg":
+                msg = StoredMessage(envelope=Envelope.model_validate(record["env"]),
+                                    message_id=str(record.get("seq") or count + 1))
+                messages.append(msg)
+                by_id[msg.envelope.id] = msg
+                count += 1
+            elif kind == "ack":
+                target = by_id.get(str(record.get("env_id")))
+                if target is None:
+                    log.warning("%s: ack for an unknown message %s ignored", path, record.get("env_id"))
+                else:
+                    target.acked = True
+            else:
+                log.warning("%s: record kind %r ignored", path, kind)
+        except (ValueError, KeyError, TypeError) as exc:
+            dropped += 1
+            last_bad = pos == len(raw)
+            log.warning("%s: corrupt ledger line skipped (%s)", path, exc)
+            continue
+        good_end = pos
+        last_bad = False
+    if last_bad and good_end < len(raw):
+        log.warning("%s: truncating a broken last line (%d bytes)", path, len(raw) - good_end)
+        os.truncate(path, good_end)
+    return messages, count, dropped
+
+
+def _take_lock(directory: Path) -> int | None:
+    """Exclusive advisory lock on ``<directory>/.lock``; ``SetupError`` when another process holds it."""
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(directory / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    if fcntl is None:
+        return fd
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise SetupError(f"another ADW process serves the ledger {directory} ({LOCK_NAME} is held); stop it "
+                         "first, or use its dashboard and /adw commands") from exc
+    return fd
+
+
+def _locked_elsewhere(directory: Path) -> bool:
+    if fcntl is None or not (directory / LOCK_NAME).exists():
+        return False
+    fd = os.open(directory / LOCK_NAME, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+class FileMessenger(InMemoryMessenger):
+    def __init__(self, ledger_dir: Path, *, fsync: bool = True, exclusive: bool = True) -> None:
+        super().__init__()
+        self.ledger_dir = Path(ledger_dir)
+        self.fsync = fsync
+        self.exclusive = exclusive  # the serving process; False for observe-only readers
+        self._io = asyncio.Lock()  # serializes sequence numbers, appends and the in-memory lists
+        self._loaded: set[str] = set()
+        self._seq: dict[str, int] = {}
+        self._lock_fd: int | None = None
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, on_message: MessageHandler) -> None:
+        if self.exclusive and self._lock_fd is None:
+            self._lock_fd = _take_lock(self.ledger_dir)
+        await super().start(on_message)
+
+    async def close(self) -> None:
+        await super().close()
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)  # releases the advisory lock
+            self._lock_fd = None
+
+    # ------------------------------------------------------------------ ledger
+    def _path(self, run: str) -> Path:
+        if not RUN_ID.fullmatch(run):
+            raise ValueError(f"invalid run id {run!r}")
+        return self.ledger_dir / f"{run}.jsonl"
+
+    async def _load_locked(self, run: str) -> None:
+        """Read a run's file once per process; the caller holds ``_io``."""
+        if run in self._loaded:
+            return
+        path = self._path(run)
+        messages, count, dropped = await asyncio.to_thread(read_ledger, path)
+        if dropped:
+            log.warning("%s: %d unreadable line(s) dropped", path, dropped)
+        if messages:
+            self._runs[run] = messages + self._runs.get(run, [])
+        self._seq[run] = count
+        self._loaded.add(run)
+
+    async def _ensure_run(self, run: str) -> None:
+        if run in self._loaded:
+            return
+        async with self._io:
+            await self._load_locked(run)
+
+    def _append(self, path: Path, record: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            f.flush()
+            if self.fsync:
+                os.fsync(f.fileno())
+
+    async def _store(self, msg: StoredMessage) -> None:
+        run = msg.envelope.run
+        async with self._io:
+            await self._load_locked(run)
+            if not self.exclusive and self._lock_fd is None and _locked_elsewhere(self.ledger_dir):
+                raise SetupError("adw serve is running on this ledger: post through its dashboard or /adw commands")
+            seq = self._seq.get(run, 0) + 1
+            msg.message_id = str(seq)
+            record = {"v": LEDGER_VERSION, "k": "msg", "seq": seq, "ts": _now(),
+                      "env": msg.envelope.model_dump(mode="json")}
+            await asyncio.to_thread(self._append, self._path(run), record)
+            self._seq[run] = seq
+            await super()._store(msg)
+
+    async def ack(self, run: str, env_id: str) -> None:
+        await self._ensure_run(run)
+        for msg in self._runs.get(run, []):
+            if msg.envelope.id != env_id:
+                continue
+            if not msg.acked:
+                async with self._io:
+                    if not msg.acked:  # the record first: a failed write leaves the message unacked
+                        record = {"v": LEDGER_VERSION, "k": "ack", "ts": _now(), "env_id": env_id}
+                        await asyncio.to_thread(self._append, self._path(run), record)
+                        msg.acked = True
+            return
+
+    async def history(self, run: str) -> list[StoredMessage]:
+        await self._ensure_run(run)
+        return await super().history(run)
+
+    async def load_run(self, run: str) -> None:
+        await self._ensure_run(run)
+
+    async def list_runs(self) -> list[str]:
+        names = set(self._runs)
+        if self.ledger_dir.is_dir():
+            names |= {p.stem for p in self.ledger_dir.glob("*.jsonl") if RUN_ID.fullmatch(p.stem)}
+        return sorted(names)  # run ids sort chronologically (rYYYYMMDD-HHMMSS-xxxx)

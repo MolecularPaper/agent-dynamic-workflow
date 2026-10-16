@@ -40,6 +40,11 @@ class AppController:
         self.window: Any = None  # pywebview window, for the native folder dialog
         self.runtime: Any = None
         self.messenger: Any = None
+        # A reusable transport (memory, file) kept across runtime stop/start of the same project and messenger
+        # settings, so its history survives a restart from the panel; (key, messenger).
+        self._kept: tuple[str, Any] | None = None
+        self._messenger_key: str | None = None
+        self._log_handler: Any = None
         self.state = "stopped"  # stopped | starting | running | stopping | error
         self.error: str | None = None
         self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
@@ -119,6 +124,7 @@ class AppController:
             raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
         if self.runtime is not None or self.state == "starting":
             await self.stop_runtime()
+        await self._drop_kept()
         self.project = root
         self.created = init_project(root)
         self.error = None
@@ -132,7 +138,12 @@ class AppController:
         """Default messenger factory: the transport named by ``messenger.type`` (Discord in production)."""
         from adw.messaging.factory import build_messenger
 
-        return build_messenger(cfg, observe_only=mode != "serve")
+        return build_messenger(cfg, observe_only=mode != "serve", project_root=self.project)
+
+    async def _drop_kept(self) -> None:
+        kept, self._kept = self._kept, None
+        if kept is not None:
+            await self._close_quietly(kept[1])
 
     async def start_runtime(self, mode: str | None = None) -> dict[str, Any]:
         """Start the runtime in the background; the page polls ``status()`` until it is running or
@@ -158,12 +169,24 @@ class AppController:
         try:
             cfg = AdwConfig.load(self.project)
             self.secrets.export()  # a SetupError here ends the start like any other (shown as the runtime error)
-            messenger = self._messenger_factory(cfg, self.mode)
+            from adw.logging_setup import disable_file, enable_file
+
+            disable_file(self._log_handler)
+            self._log_handler = enable_file(cfg.log_file(self.project), cfg.logging.level)
+            key = f"{self.project}|{cfg.messenger.model_dump_json()}"
+            kept = self._kept
+            if kept is not None and kept[0] == key and getattr(kept[1], "reusable", False):
+                messenger = kept[1]  # same project and messenger settings: keep the transport and its history
+            else:
+                await self._drop_kept()
+                messenger = self._messenger_factory(cfg, self.mode)
+            self._kept, self._messenger_key = None, key
             runtime = build_runtime(self.project, messenger, cfg, require_providers=self.mode == "serve")
             if self.mode == "serve":
                 messenger.commands = runtime
                 await runtime.start()
             else:
+                messenger.commands = None  # no serving runtime behind this transport any more
                 await messenger.observe()
         except asyncio.CancelledError:  # stop_runtime() during a slow Discord login: no client task left behind
             await self._close_quietly(messenger)
@@ -208,6 +231,8 @@ class AppController:
                     await messenger.close()
                 except Exception as exc:  # noqa: BLE001
                     log.warning("runtime stop: %s", exc)
+                if getattr(messenger, "reusable", False) and self._messenger_key is not None:
+                    self._kept = (self._messenger_key, messenger)
             self.state, self.error = "stopped", None
         return self.status()
 
@@ -218,6 +243,7 @@ class AppController:
     async def shutdown(self) -> None:
         self.auto_start = self.runtime is not None or self.state == "starting"
         await self.stop_runtime()
+        await self._drop_kept()
         self.save_state()
 
     # ------------------------------------------------------------------ folders

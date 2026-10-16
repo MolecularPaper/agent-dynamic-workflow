@@ -80,9 +80,12 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
 
 
-def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False,
-                items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """One row of the runs table. A run this process has not loaded has only ``loaded: false``."""
+def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
+                paused_kind: str = "usage_limit", items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
+
+    ``paused_for_limit`` says the run only waits for a provider: a plan's usage limit (``paused_usage_limit``)
+    or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``)."""
     directive = view.directive
     if directive is None:
         return {"run": run, "loaded": False, "state": "unknown", "messages": len(view.envelopes)}
@@ -90,8 +93,13 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False,
     items = work_items(view) if items is None else items
     report = view.last(MsgType.FINAL_REPORT)
     questions = open_questions(view)
+    state = run_state(view, paused_for_limit)
+    if state == "paused_usage_limit" and paused_kind == "retry":
+        state = "paused_provider_retry"
     return {
-        "run": run, "loaded": True, "state": run_state(view, paused_for_limit),
+        "run": run, "loaded": True, "state": state,
+        # named only while the pause is what the run waits for (an open question outranks it in run_state)
+        "paused_provider": paused_provider if state in ("paused_usage_limit", "paused_provider_retry") else None,
         "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
         "requested_by": directive.payload.get("requested_by"),
@@ -109,9 +117,11 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False,
 
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
-               paused_for_limit: bool = False, message_limit: int = 200) -> dict[str, Any]:
+               paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = "usage_limit",
+               message_limit: int = 200) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
-    detail = run_summary(run, view, paused_for_limit=paused_for_limit, items=items)
+    detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
+                         paused_kind=paused_kind, items=items)
     if not detail["loaded"]:
         return detail
     report = view.last(MsgType.FINAL_REPORT)

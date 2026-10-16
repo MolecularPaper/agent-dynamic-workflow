@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 
 import pytest
@@ -115,3 +116,27 @@ async def test_the_next_question_gets_an_empty_form(page, live):
                                        summary="second question", payload={"kind": "clarification"}))
     await page.wait_for_selector("section.panel pre:has-text('second question')", timeout=20000)
     assert await _draft(page) == ("", "")  # the draft belonged to the answered question
+
+
+async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
+    question = next(m.envelope for m in await live.messenger.history(B) if m.envelope.type == MsgType.QUESTION)
+    await live.messenger.post(Envelope(run=B, type=MsgType.ANSWER, sender="user", to="director", summary="ok",
+                                       reply_to=question.id, payload={"kind": "budget", "approved_usd": 5}))
+    live.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, B)  # B now only waits for openai
+    live.rt._pause_at("xai", time.time() + 600, "retry", 3, A)
+    try:
+        await page.goto(f"{live.url}#/")
+        await page.wait_for_selector(f"tr.row[data-run='{B}'] .chip.warn")
+        assert await page.inner_text(f"tr.row[data-run='{B}'] .chip") == "사용량 한도 정지 (openai)"
+        # A still waits for its budget answer: that, not xai's cooldown, is its state
+        assert await page.inner_text(f"tr.row[data-run='{A}'] .chip") == "예산 승인 대기"
+        panel = await page.inner_text("section.panel:has(> h2:text-is('런타임')) dl")
+        assert "openai 사용량 한도" in panel and "xai 재시도 3회차" in panel and B in panel
+        del live.rt._pauses["openai"]  # the provider's reset: the next poll shows B in progress again
+        await page.click(f"tr.row[data-run='{B}']")
+        await page.wait_for_selector(f"button[data-action='resume'][data-run='{B}']")
+        await page.evaluate("() => { location.hash = '#/'; }")
+        await page.wait_for_selector(f"tr.row[data-run='{B}'] .chip.ok")
+        assert await page.inner_text(f"tr.row[data-run='{B}'] .chip") == "진행 중"
+    finally:
+        await live.rt.stop()

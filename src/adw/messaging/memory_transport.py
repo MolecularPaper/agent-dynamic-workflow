@@ -17,6 +17,8 @@ from adw.messaging.envelope_codec import decode, encode
 
 
 class InMemoryMessenger(Messenger):
+    reusable = True  # close() only detaches: start() may be called again on the same object
+
     def __init__(self) -> None:
         self._runs: dict[str, list[StoredMessage]] = {}
         self._ids = itertools.count(1)
@@ -49,13 +51,17 @@ class InMemoryMessenger(Messenger):
         decoded = decode(wire.content, wire.attachments)
         assert decoded is not None and decoded.id == env.id
         msg = StoredMessage(envelope=decoded, message_id=str(next(self._ids)))
-        self._runs.setdefault(env.run, []).append(msg)
+        await self._store(msg)
         if self.deliver:
             await self._queue.put(msg)
         if self.pause_after is not None and self.pause_after(decoded):
             self.deliver = False
             self.pause_after = None
         return msg.message_id
+
+    async def _store(self, msg: StoredMessage) -> None:
+        """Keep a posted message; the file transport persists it here before it is delivered."""
+        self._runs.setdefault(msg.envelope.run, []).append(msg)
 
     async def ack(self, run: str, env_id: str) -> None:
         for msg in self._runs.get(run, []):

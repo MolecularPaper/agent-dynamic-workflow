@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,13 +47,23 @@ def _root(project: Path) -> Path:
 def _serving(root: Path):
     """Runtime plus the configured messenger serving user commands (``adw serve``, ``adw run``)."""
     from adw.agents.factory import build_runtime
+    from adw.logging_setup import enable_file
     from adw.messaging.factory import build_messenger
 
     cfg = _config(root)
-    messenger = build_messenger(cfg)
+    enable_file(cfg.log_file(root), cfg.logging.level)
+    messenger = build_messenger(cfg, project_root=root)
     runtime = build_runtime(root, messenger, cfg)
     messenger.commands = runtime
     return runtime, messenger
+
+
+async def _shutdown(runtime) -> None:
+    """Stop a serving runtime (final ledger sync, pause timers) and close its messenger."""
+    try:
+        await runtime.stop()
+    finally:
+        await runtime.messenger.close()
 
 
 def _messenger(root: Path):
@@ -62,7 +71,7 @@ def _messenger(root: Path):
     working when no LLM key is configured (e.g. to inspect or cancel a run after a key was revoked)."""
     from adw.messaging.factory import build_messenger
 
-    return build_messenger(_config(root), observe_only=True)
+    return build_messenger(_config(root), observe_only=True, project_root=root)
 
 
 @contextlib.asynccontextmanager
@@ -126,8 +135,9 @@ def _run(coro) -> None:
 
 @app.callback()
 def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
-    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from adw.logging_setup import configure_stderr
+
+    configure_stderr(verbose)
 
 
 @app.command()
@@ -149,12 +159,13 @@ def serve(project: Path = ProjectOpt,
         runtime, _ = _serving(root)
         await runtime.start()
         server = await _start_dashboard(runtime, None, None, live=True) if dashboard or runtime.cfg.dashboard.enabled else None
-        typer.echo("ADW is listening on Discord (Ctrl+C to stop)")
+        typer.echo(f"ADW is listening on the {runtime.cfg.messenger.type} messenger (Ctrl+C to stop)")
         try:
             await _wait_forever()
         finally:
             if server is not None:
                 await server.stop()
+            await _shutdown(runtime)
 
     _run(go())
 
@@ -233,7 +244,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
         finally:
             if server is not None:
                 await server.stop()
-            await runtime.messenger.close()
+            await _shutdown(runtime)
 
     _run(go())
 
@@ -265,7 +276,7 @@ def resume(run_id: str,
                     typer.echo(f"still running after {timeout:g}s; `adw serve` continues it")
             typer.echo(await runtime.status(run_id))
         finally:
-            await runtime.messenger.close()
+            await _shutdown(runtime)
 
     _run(go())
 

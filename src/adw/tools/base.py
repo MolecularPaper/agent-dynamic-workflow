@@ -38,21 +38,29 @@ def truncate(text: str, limit: int = MAX_TOOL_OUTPUT) -> str:
     return text[:limit] + f"\n…[truncated {len(text) - limit} characters]"
 
 
+AuditSink = Callable[[str, str, str, str | None], None]  # (agent, tool, target, run)
+
+
 @dataclass
 class ToolAudit:
-    """Records every write-capable tool call (used to prove only Workers write files)."""
+    """Records every write-capable tool call (used to prove only Workers write files). ``sink`` also receives
+    each call with its run, for the trace files."""
 
     entries: list[tuple[str, str, str]] = field(default_factory=list)  # (agent, tool, target)
+    sink: AuditSink | None = None
 
-    def record(self, agent: str, tool: str, target: str) -> None:
+    def record(self, agent: str, tool: str, target: str, run: str | None = None) -> None:
         self.entries.append((agent, tool, target))
+        if self.sink is not None:
+            self.sink(agent, tool, target, run)
 
 
 class ToolBox:
-    def __init__(self, agent: str, tools: list[Tool], audit: ToolAudit | None = None):
+    def __init__(self, agent: str, tools: list[Tool], audit: ToolAudit | None = None, run: str | None = None):
         self.agent = agent
         self._tools = {t.name: t for t in tools}
         self.audit = audit
+        self.run = run
 
     def specs(self) -> list[ToolSpec]:
         return [t.spec() for t in self._tools.values()]
@@ -67,5 +75,5 @@ class ToolBox:
         if not isinstance(args, dict):  # a provider returned a JSON array or string as the arguments
             raise ValueError(f"tool {name!r} arguments must be a JSON object, not {type(args).__name__}")
         if tool.writes and self.audit is not None:
-            self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))))
+            self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))), self.run)
         return truncate(await tool.func(**args))
