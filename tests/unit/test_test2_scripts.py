@@ -159,6 +159,28 @@ def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_
     assert wd.main() == 1
     assert runs == [{"cmd": ["bash", "bootstrap.sh"], "force": "1"}]  # the third failing tick restarts by force
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    assert state["restarts"] == 1 and state["api_errors"] == 0
+    assert state["restarts"] == 0 and state["api_errors"] == 0  # the restart did not bring it back: not counted
     summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
     assert summary["status"] == "error"  # the day is never silent, even when the tick gives up
+
+
+def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tick(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    runs: list[str | None] = []
+    probes = iter(["down", "down", "ok", "ok"])  # down; still down after the plain bootstrap; back after the forced one
+    monkeypatch.setattr(wd, "probe", lambda: next(probes))
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: runs.append(kw["env"].get("FORCE_RESTART")))
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh", "--dry-run"])
+    assert wd.main() == 1 and runs == []  # a rehearsal neither restarts nor records
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
+    probes = iter(["down", "down", "ok", "ok"])
+    assert wd.main() == 0
+    assert runs == [None, "1"]  # plain bootstrap declined (a live pid), then the forced restart
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1

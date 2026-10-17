@@ -16,8 +16,10 @@ LOGS=$ADW_HOME/logs
 PIDFILE=$TEST2_HOME/serve.pid
 mkdir -p "$TEST2_HOME" "$LOGS"
 
-pid_is_adw() {  # a pid from the file that now belongs to another program (pid reuse) is not our process
-  [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' <"/proc/$1/cmdline" | grep -q 'adw'
+pid_is_adw() {  # a pid from the file that now belongs to another program (pid reuse) is not our process.
+  # Match the serve command line itself: every path of this test ($TEST2_HOME, $ADW_HOME, the game repository)
+  # contains "adw", so a bare substring would also accept the Workers' pytest, git and collect.py.
+  [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' <"/proc/$1/cmdline" | grep -q 'bin/adw serve'
 }
 if [ -f "$PIDFILE" ]; then
   PID=$(cat "$PIDFILE")

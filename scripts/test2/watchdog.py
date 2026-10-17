@@ -193,19 +193,28 @@ def main() -> int:
 
     status = probe()
     if status == "down":
+        # "down" covers a closed port and a 60 s timeout alike (TimeoutError is an OSError), so the process may be
+        # alive and wedged: when the plain bootstrap declines ("already running") the dashboard is still down and
+        # the same tick stops that process and starts a new one. Only a restart that brought it back is counted.
         log("dashboard unreachable: running bootstrap")
         if not args.dry_run:
             bootstrap(args.bootstrap, force=False)
-            state["restarts"] += 1
-        status = probe()
+            status = probe()
+            if status != "ok":
+                log("bootstrap did not bring the dashboard back: forcing a restart")
+                bootstrap(args.bootstrap, force=True)
+                status = probe()
+            if status == "ok":
+                state["restarts"] += 1
     elif status == "error":
         state["api_errors"] = state.get("api_errors", 0) + 1
         if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
             log(f"dashboard failed {state['api_errors']} ticks in a row: forcing a restart")
             bootstrap(args.bootstrap, force=True)
-            state["restarts"] += 1
             state["api_errors"] = 0
             status = probe()
+            if status == "ok":
+                state["restarts"] += 1
     if status != "ok":
         log(f"dashboard {status}; giving up this tick")
         write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
