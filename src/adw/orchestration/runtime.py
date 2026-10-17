@@ -59,6 +59,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
 AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
+RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
 PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
 
 
@@ -130,13 +131,19 @@ class Runtime:
         self._retry_attempts: dict[str, int] = {}  # provider -> consecutive cooldowns (reset by a successful turn)
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self) -> None:
+    async def start(self, *, auto_resume: bool | None = None) -> None:
+        """``auto_resume`` (default: ``workflow.auto_resume`` and a transport with a local history) re-dispatches
+        the pending messages of unfinished runs. One-shot commands (``adw run``, ``adw resume <run>``) pass
+        ``False``: they work on their own run only. On Discord a run's history is a scan of the whole guild, so
+        a serving process there starts without it and the operator resumes a run with ``/adw resume``."""
         if self.mirror is not None:
             await self.mirror.restore()
         await self.messenger.start(self.on_message)
         if self.mirror is not None:
             await self.mirror.start()
-        if self.cfg.workflow.auto_resume:
+        if auto_resume is None:
+            auto_resume = self.cfg.workflow.auto_resume and self.messenger.local_history
+        if auto_resume:
             await self._auto_resume()
 
     async def stop(self) -> None:
@@ -252,6 +259,9 @@ class Runtime:
         if self._pauses and env.type != MsgType.CANCEL:
             provider = await self._provider_of(env)
             pause = self._pauses.get(provider) if provider else None
+            if pause is not None and pause.timer is None and pause.until <= time.time():
+                del self._pauses[pause.provider]  # expired with nothing armed to lift it: never a permanent hold
+                pause = None
             if pause is not None:  # this agent's provider is paused: wait; other providers' mailboxes go on
                 pause.runs.add(env.run)
                 return  # left unacked; re-dispatched by _resume_provider
@@ -386,10 +396,9 @@ class Runtime:
                     kept.timer.cancel()
                 raise
             except Exception as exc:  # noqa: BLE001 - one run's failure must not lose the others' resume
-                # The run stays listed as paused (health()) and its messages unacked: /adw resume finishes it.
-                kept = self._pauses.get(provider) or self._pauses.setdefault(
-                    provider, ProviderPause(provider=provider, kind=pause.kind, until=time.time(), attempt=pause.attempt))
-                kept.runs.add(run)
+                # The run stays paused (health()) with its messages unacked, and the provider is re-armed with a
+                # timer so the re-dispatch is tried again shortly; /adw resume lifts a cooldown at once.
+                self._pause_at(provider, time.time() + RESUME_RETRY_SECONDS, pause.kind, pause.attempt, run)
                 self.errors.append(f"{run}: re-dispatch after the {provider} pause failed: {exc}")
                 log.exception("provider %s resumed: re-dispatch of run %s failed", provider, run)
                 continue
@@ -417,10 +426,14 @@ class Runtime:
 
     def _restore_pauses(self, run: str, view: RunView) -> None:
         """Re-arm the provider pauses a run's history records (``STATUS`` of kind usage_limit or retry) whose
-        resume time is still ahead, so a restart does not retry a limited provider at once."""
+        resume time is still ahead, so a restart does not retry a limited provider at once. A ``retry`` record
+        whose message was acked since (the cooldown ended, or the operator lifted it) is spent: not re-armed."""
         now = time.time()
+        acked = {m.envelope.id for m in view.messages if m.acked}
         for env in view.of_type(MsgType.STATUS):
             if env.sender != "runtime" or env.payload.get("kind") not in PAUSE_KINDS:
+                continue
+            if env.payload["kind"] == "retry" and str(env.payload.get("message_id")) in acked:
                 continue
             try:
                 until = datetime.fromisoformat(str(env.payload.get("resumes_at"))).timestamp()

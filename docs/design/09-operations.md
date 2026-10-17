@@ -188,7 +188,7 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 2026-10-16에 추가된 장치(파일 원장, 원장 미러, 자동 재개, 프로바이더별 정지, 트레이스)를 쓰는 구성이다. 근거: 1차 테스트 run 3(8절)이 컨테이너 재시작으로 유실된 사례.
 
 1. 설정(`.adw/config.yaml`): `messenger.type: file`, `messenger.file.mirror.enabled: true`(디스크가 사라질 수 있는 기기), `workflow.auto_resume: true`, `workflow.retry_backoff_minutes`(기본값 유지), `logging.trace_dir`·`logging.file`(저장소 밖 경로, 예 `~/.adw/traces/<project>`·`~/.adw/logs/<project>.log`), `dashboard.enabled: true`.
-2. 기동: 저장소 밖의 작업 디렉터리에서 `adw serve -C <저장소>`를 프로세스 감시자(systemd, 컨테이너 재시작 정책, cron 기반 watchdog) 아래 띄운다. 시작 로그에서 `ledger mirror: restored N run file(s)`(교체된 기기) 또는 `auto-resume: N pending message(s)`(재시작)를 확인한다.
+2. 기동: 저장소 밖의 작업 디렉터리에서 `adw serve -C <저장소>`를 프로세스 감시자(systemd, 컨테이너 재시작 정책, cron 기반 watchdog) 아래 띄운다. 자동 재개는 이 서빙 프로세스에서만 일어난다(`adw run`·`adw resume <run>`은 자기 run만 다룬다). 시작 로그에서 `ledger mirror: restored N run file(s)`(교체된 기기) 또는 `auto-resume: N pending message(s)`(재시작)를 확인한다.
 3. run 시작·질문 응답·취소는 대시보드 API(`POST /api/runs`, `/api/runs/<run>/answer`, `/api/runs/<run>/cancel`, 7절)로 한다. 파일 원장에는 slash command가 없다. 예산 질문(`QUESTION(kind=budget)`)은 `answer`의 `budget_usd`로 늘린다.
 4. 감시 항목(`GET /api/overview`의 `health`): `pauses`(프로바이더·종류·해제 시각·대기 run), `paused_runs`, `errors`, `ledger_mirror.last_sync_at`·`last_error`, `mailboxes`. 정지는 저절로 풀리므로 조치 대상은 `errors`와 `ledger_mirror.last_error`(push 실패: 자격 증명·네트워크), 그리고 `retryable: false`인 ERROR 메시지다.
 5. 재시작·교체 시험(운영 전 1회): 서빙 프로세스를 강제 종료한 뒤 다시 띄워 수동 재개 없이 run이 이어지는지, 원장 디렉터리를 비운 뒤 띄워 원격 `adw/ledger`에서 복원되는지 확인한다(`tests/integration/test_unattended.py`가 같은 시나리오를 자동으로 검증한다).

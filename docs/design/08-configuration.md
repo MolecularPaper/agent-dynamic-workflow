@@ -37,7 +37,7 @@
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
-| `workflow.auto_resume` | true | 런타임 시작 시 끝나지 않은 run의 미처리 메시지를 자동으로 다시 넣는다(06 문서 3절) |
+| `workflow.auto_resume` | true | 상시 서빙 프로세스가 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 넣는다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고, Discord와 1회성 명령(`adw run`·`adw resume`)에는 적용되지 않는다(06 문서 3절) |
 | `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
 | `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 원장에 기록하고 전달 전에 대조한다(07 문서 1절) |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |

@@ -7,14 +7,16 @@ import asyncio
 import time
 from datetime import UTC, datetime
 
+import adw.orchestration.runtime as runtime_module
 from adw.agents.executor import ProviderUnavailable, UsageLimitReached
 from adw.domain.envelope import MsgType
 from adw.domain.work import RunView
 from adw.llm.base import TransientLLMError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FakeProvider
+from adw.messaging.memory_transport import InMemoryMessenger
 from adw.orchestration.runtime import ProviderPause
-from tests.conftest import build_runtime
+from tests.conftest import ColdCacheMessenger, build_runtime
 
 
 def two_provider_catalog() -> ModelCatalog:
@@ -235,3 +237,104 @@ async def test_stop_cancels_the_pause_timers(repo):
     assert pause.timer is not None and not pause.timer.cancelled()
     await rt.stop()
     assert pause.timer.cancelled()
+
+
+async def test_a_spent_retry_record_is_not_re_armed_but_a_live_one_is(repo):
+    rt, messenger, _, _ = two_providers(repo)
+    messenger.deliver = False
+    ahead = datetime.fromtimestamp(time.time() + 600, UTC).isoformat()
+    for run in ("r1", "r2"):
+        await _start_run(rt, run)
+        plan = await rt.send(run, MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+        await rt.send(run, MsgType.STATUS, "runtime", "log", summary="retry", payload={
+            "kind": "retry", "provider": "gpt", "attempt": 3, "resumes_at": ahead, "message_id": plan.id})
+        if run == "r1":
+            await messenger.ack(run, plan.id)  # the operator resumed and the turn succeeded before the restart
+    rt2, _, _, _ = two_providers(repo, messenger=messenger)
+    stub = Stub()
+    rt2.handlers["pln"] = stub
+    await rt2.start()
+    await rt2.idle()
+    # r1's record is spent (its message is acked): no pause from it; r2's message is still pending: gpt waits
+    assert list(rt2._pauses) == ["gpt"] and rt2._pauses["gpt"].runs == {"r2"} and rt2._pauses["gpt"].attempt == 3
+    assert stub.seen == []
+    await rt2.stop()
+
+
+async def test_a_failed_re_dispatch_is_retried_by_a_new_timer(repo, monkeypatch):
+    monkeypatch.setattr(runtime_module, "RESUME_RETRY_SECONDS", 0.1)
+    rt, messenger, _, _ = two_providers(repo)
+    stub = Stub()
+    rt.handlers["pln"] = stub
+    original = rt.resume_pending
+    failures = {"n": 0}
+
+    async def flaky(run: str) -> int:
+        if failures["n"] == 0:
+            failures["n"] += 1
+            raise RuntimeError("ledger read failed")  # the transient failure unattended operation must survive
+        return await original(run)
+
+    monkeypatch.setattr(rt, "resume_pending", flaky)
+    await rt.start()
+    await _start_run(rt)
+    rt._pause_at("gpt", time.time() + 0.4, "usage_limit", 0, "r1")
+    await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+    await rt.idle()
+    assert stub.seen == [] and failures["n"] == 0  # held by the pause, whose timer has not fired yet
+    for _ in range(80):
+        await asyncio.sleep(0.05)
+        if stub.seen:
+            break
+    await rt.stop()
+    assert stub.seen == ["pln:develop"] and failures["n"] == 1  # re-armed with a timer, retried, delivered
+    assert any("re-dispatch after the gpt pause failed" in e for e in rt.errors) and rt.health()["pauses"] == []
+
+
+async def test_an_expired_pause_without_a_timer_does_not_hold_messages(repo):
+    rt, messenger, _, _ = two_providers(repo)
+    stub = Stub()
+    rt.handlers["pln"] = stub
+    rt._pauses["gpt"] = ProviderPause(provider="gpt", kind="usage_limit", until=time.time() - 1)
+    await _start_run(rt)
+    plan = await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+    await rt._process((await _history(messenger, "r1"))[plan.id])
+    assert stub.seen == ["pln:develop"] and rt._pauses == {}  # dropped on sight, never a permanent hold
+
+
+async def test_auto_resume_is_for_local_histories_and_serving_processes_only(repo):
+    class GuildScan(ColdCacheMessenger):  # Discord-like: loading a run's history scans the whole server
+        local_history = False
+
+    messenger = GuildScan()
+    messenger.deliver = False
+    rt, _, _, _ = two_providers(repo, messenger=messenger)
+    await _start_run(rt)
+    await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+    rt2, _, _, _ = two_providers(repo, messenger=messenger)
+    stub2 = Stub()
+    rt2.handlers["pln"] = stub2
+    await rt2.start()  # workflow.auto_resume is true, but the history is remote: nothing is loaded
+    await rt2.idle()
+    assert messenger.loaded == [] and stub2.seen == []
+    await rt2.stop()
+    rt3, _, _, _ = two_providers(repo, messenger=messenger)
+    stub3 = Stub()
+    rt3.handlers["pln"] = stub3
+    await rt3.start(auto_resume=True)  # asked for explicitly
+    await rt3.idle()
+    assert "r1" in messenger.loaded and stub3.seen == ["pln:develop"]
+    await rt3.stop()
+
+    local = InMemoryMessenger()  # a local history, but a one-shot command (adw run, adw resume <run>)
+    local.deliver = False
+    rt4, _, _, _ = two_providers(repo, messenger=local)
+    await _start_run(rt4)
+    await rt4.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+    rt5, _, _, _ = two_providers(repo, messenger=local)
+    stub5 = Stub()
+    rt5.handlers["pln"] = stub5
+    await rt5.start(auto_resume=False)
+    await rt5.idle()
+    assert stub5.seen == []  # other runs are left alone
+    await rt5.stop()

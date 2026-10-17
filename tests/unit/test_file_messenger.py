@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -148,3 +149,61 @@ async def test_one_serving_process_per_ledger(tmp_path):
     await observer.close()
     await second.observe()  # the lock was released by close()
     await second.close()
+
+
+async def test_a_reader_beside_the_serving_process_never_truncates_and_sees_new_records(tmp_path):
+    ledger = tmp_path / "ledger"
+    serving = FileMessenger(ledger)
+    await serving.observe()  # holds the lock: the only process allowed to repair a file
+    a = env(summary="one")
+    await serving.post(a)
+    reader = FileMessenger(ledger, exclusive=False)  # adw status, the standalone dashboard
+    assert [x.envelope.id for x in await reader.history("r1")] == [a.id]
+    path = ledger / "r1.jsonl"
+    good = path.read_bytes()
+    with open(path, "ab") as f:  # an append in progress: the first part of a record is already on disk
+        f.write(b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')
+    partial = path.read_bytes()
+    assert [x.envelope.id for x in await reader.history("r1")] == [a.id]  # the partial line is ignored in memory
+    assert path.read_bytes() == partial  # and the file is left alone: truncating it would lose the record
+    path.write_bytes(good)
+    b = env(summary="two")
+    await serving.post(b)
+    await serving.ack("r1", a.id)
+    history = await reader.history("r1")  # the file grew: the reader re-reads it (there is no gateway echo)
+    assert [x.envelope.id for x in history] == [a.id, b.id] and history[0].acked and not history[1].acked
+    assert [x.message_id for x in history] == ["1", "2"]
+    assert len(await reader.history("r1")) == 2  # unchanged file: served from memory
+    await serving.close()
+    await reader.close()
+
+
+async def test_only_the_serving_process_repairs_a_broken_last_line(tmp_path):
+    ledger = tmp_path / "ledger"
+    m = FileMessenger(ledger, fsync=False)
+    await m.observe()
+    await m.post(env())
+    await m.close()
+    path = ledger / "r1.jsonl"
+    good = path.read_bytes()
+    path.write_bytes(good + b'{"v":1,"k":"msg","seq":2')
+    reader = FileMessenger(ledger)  # not started: holds no lock, so it only reads
+    assert len(await reader.history("r1")) == 1 and path.read_bytes() != good
+    serving = FileMessenger(ledger, fsync=False)
+    await serving.observe()
+    assert len(await serving.history("r1")) == 1 and path.read_bytes() == good  # cut back by the lock holder
+    await serving.close()
+
+
+def test_a_record_is_appended_with_a_single_write(tmp_path, monkeypatch):
+    sizes: list[int] = []
+    real_write = os.write
+
+    def counting(fd: int, data) -> int:
+        sizes.append(len(data))
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", counting)
+    m = FileMessenger(tmp_path / "ledger", fsync=False)
+    m._append(tmp_path / "ledger" / "r1.jsonl", {"k": "msg", "x": "y" * 50_000})  # far beyond an 8 KiB buffer
+    assert sizes == [len((tmp_path / "ledger" / "r1.jsonl").read_bytes())] and sizes[0] > 50_000

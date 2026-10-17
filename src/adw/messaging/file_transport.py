@@ -16,7 +16,9 @@ file cut back to its last complete record; a corrupt line elsewhere is skipped w
 One serving process per ledger: ``start`` takes ``<ledger_dir>/.lock`` (an exclusive advisory lock, where the
 platform has ``fcntl``). Unlike Discord, a second process's posts would never reach the serving runtime (there
 is no gateway echo), so an observe-only messenger (``adw status``, ``adw cancel``, the standalone dashboard) may
-read the ledger but its ``post`` is refused while a serving process holds the lock.
+read the ledger but its ``post`` is refused while a serving process holds the lock. Only the process holding the
+lock repairs a file; a reader beside it drops a partial last line in memory (it may be an append in progress)
+and re-reads a run whenever its file has grown, since nothing else tells it about new records.
 """
 
 from __future__ import annotations
@@ -51,9 +53,11 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def read_ledger(path: Path) -> tuple[list[StoredMessage], int, int]:
+def read_ledger(path: Path, *, repair: bool = True) -> tuple[list[StoredMessage], int, int]:
     """Parse one run's ledger: ``(messages with acks applied, msg records, dropped lines)``. A broken last line
-    is dropped and the file truncated to its last complete record, so the next append starts a clean line."""
+    is dropped; with ``repair`` (the serving process only) the file is also truncated to its last complete
+    record, so the next append starts a clean line. A reader beside the serving process must never truncate:
+    the partial line it sees may be an append still in progress."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -100,8 +104,11 @@ def read_ledger(path: Path) -> tuple[list[StoredMessage], int, int]:
         good_end = pos
         last_bad = False
     if last_bad and good_end < len(raw):
-        log.warning("%s: truncating a broken last line (%d bytes)", path, len(raw) - good_end)
-        os.truncate(path, good_end)
+        if repair:
+            log.warning("%s: truncating a broken last line (%d bytes)", path, len(raw) - good_end)
+            os.truncate(path, good_end)
+        else:
+            log.debug("%s: incomplete last line (%d bytes) ignored", path, len(raw) - good_end)
     return messages, count, dropped
 
 
@@ -144,6 +151,7 @@ class FileMessenger(InMemoryMessenger):
         self._io = asyncio.Lock()  # serializes sequence numbers, appends and the in-memory lists
         self._loaded: set[str] = set()
         self._seq: dict[str, int] = {}
+        self._sizes: dict[str, int] = {}  # file size at the last read (a reader re-reads a run that grew)
         self._lock_fd: int | None = None
 
     # ------------------------------------------------------------------ lifecycle
@@ -164,32 +172,56 @@ class FileMessenger(InMemoryMessenger):
             raise ValueError(f"invalid run id {run!r}")
         return self.ledger_dir / f"{run}.jsonl"
 
+    @property
+    def serving(self) -> bool:
+        """This process holds the ledger lock: its own posts keep memory current and it may repair a file."""
+        return self._lock_fd is not None
+
     async def _load_locked(self, run: str) -> None:
-        """Read a run's file once per process; the caller holds ``_io``."""
-        if run in self._loaded:
-            return
+        """Read a run's file; the caller holds ``_io``. The serving process reads once (its posts keep ``_runs``
+        current); a reader beside it has no other source of new records, so it reads again whenever the file
+        has grown (append-only: the whole file is re-parsed and replaces what it held)."""
         path = self._path(run)
-        messages, count, dropped = await asyncio.to_thread(read_ledger, path)
-        if dropped:
+        if run in self._loaded and (self.serving or self._sizes.get(run) == self._size(path)):
+            return
+        messages, count, dropped = await asyncio.to_thread(read_ledger, path, repair=self.serving)
+        if dropped and self.serving:
             log.warning("%s: %d unreadable line(s) dropped", path, dropped)
-        if messages:
+        if run in self._loaded:
+            self._runs[run] = messages  # a reader refreshing: the file is the truth
+        elif messages:
             self._runs[run] = messages + self._runs.get(run, [])
         self._seq[run] = count
+        self._sizes[run] = self._size(path)
         self._loaded.add(run)
 
+    @staticmethod
+    def _size(path: Path) -> int:
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return 0
+
     async def _ensure_run(self, run: str) -> None:
-        if run in self._loaded:
+        if run in self._loaded and (self.serving or self._sizes.get(run) == self._size(self._path(run))):
             return
         async with self._io:
             await self._load_locked(run)
 
     def _append(self, path: Path, record: dict[str, Any]) -> None:
+        """One ``write`` of the whole line on an ``O_APPEND`` descriptor: a text-mode file object would split a
+        record over its 8 KiB buffer into several writes, each visible to a concurrent reader as a partial line."""
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            f.flush()
+        data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            view = memoryview(data)
+            while view:  # a regular file takes it whole; the loop only guards against a short write
+                view = view[os.write(fd, view):]
             if self.fsync:
-                os.fsync(f.fileno())
+                os.fsync(fd)
+        finally:
+            os.close(fd)
 
     async def _store(self, msg: StoredMessage) -> None:
         run = msg.envelope.run

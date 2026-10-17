@@ -234,7 +234,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
             runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
         else:
             runtime, _ = _serving(root)
-        await runtime.start()
+        await runtime.start(auto_resume=False)  # this command's run only
         server = await _start_dashboard(runtime, None, None, live=True) if dashboard else None
         run_id = await runtime.start_run(base, instruction, "cli")
         typer.echo(f"run {run_id} started")
@@ -261,7 +261,7 @@ def resume(run_id: str,
 
     async def go() -> None:
         runtime, _ = _serving(root)
-        await runtime.start()
+        await runtime.start(auto_resume=False)  # the named run only
         try:
             await _known_run(runtime.messenger, run_id)
             count = await runtime.resume(run_id)

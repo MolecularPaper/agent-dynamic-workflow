@@ -18,6 +18,7 @@ from adw.messaging.envelope_codec import decode, encode
 
 class InMemoryMessenger(Messenger):
     reusable = True  # close() only detaches: start() may be called again on the same object
+    local_history = True
 
     def __init__(self) -> None:
         self._runs: dict[str, list[StoredMessage]] = {}

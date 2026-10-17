@@ -36,6 +36,9 @@ class Messenger(ABC):
     #: Whether ``start`` may be called again after ``close`` on the same object (the desktop app then keeps the
     #: transport, and its history, across runtime restarts). A Discord client cannot restart after closing.
     reusable: bool = False
+    #: Whether ``load_run``/``history`` read a local store (a file, this process's memory): cheap enough for the
+    #: runtime to look at many runs at start. Discord's history is a scan of the whole guild per run.
+    local_history: bool = False
 
     @abstractmethod
     async def start(self, on_message: MessageHandler) -> None:
