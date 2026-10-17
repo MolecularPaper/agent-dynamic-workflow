@@ -30,7 +30,7 @@ import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from adw.domain.envelope import Envelope, StoredMessage
 from adw.errors import SetupError
@@ -53,15 +53,23 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def read_ledger(path: Path, *, repair: bool = True) -> tuple[list[StoredMessage], int, int]:
-    """Parse one run's ledger: ``(messages with acks applied, msg records, dropped lines)``. A broken last line
-    is dropped; with ``repair`` (the serving process only) the file is also truncated to its last complete
-    record, so the next append starts a clean line. A reader beside the serving process must never truncate:
-    the partial line it sees may be an append still in progress."""
+class LedgerRead(NamedTuple):
+    messages: list[StoredMessage]  # with acks applied
+    records: int  # msg records (``count`` would shadow tuple.count)
+    dropped: int  # unreadable lines
+    consumed: int  # bytes the parse covered: what a reader may treat as "seen" (a partial tail is not)
+
+
+def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
+    """Parse one run's ledger. A broken last line is dropped; with ``repair`` (the serving process only) the
+    file is also truncated to its last complete record, so the next append starts a clean line. A reader beside
+    the serving process must never truncate: the partial line it sees may be an append still in progress.
+    ``consumed`` is measured on the bytes that were parsed, never on a later ``stat``: a record appended while
+    the file was being read must count as unseen, so the reader picks it up on its next look."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        return [], 0, 0
+        return LedgerRead([], 0, 0, 0)
     messages: list[StoredMessage] = []
     by_id: dict[str, StoredMessage] = {}
     count = dropped = 0
@@ -103,13 +111,16 @@ def read_ledger(path: Path, *, repair: bool = True) -> tuple[list[StoredMessage]
             continue
         good_end = pos
         last_bad = False
+    consumed = len(raw)
     if last_bad and good_end < len(raw):
         if repair:
             log.warning("%s: truncating a broken last line (%d bytes)", path, len(raw) - good_end)
             os.truncate(path, good_end)
-        else:
+            consumed = good_end
+        elif not raw.endswith(b"\n"):
             log.debug("%s: incomplete last line (%d bytes) ignored", path, len(raw) - good_end)
-    return messages, count, dropped
+            consumed = good_end  # an append in progress: read it again once the line is complete
+    return LedgerRead(messages, count, dropped, consumed)
 
 
 def _take_lock(directory: Path) -> int | None:
@@ -184,15 +195,15 @@ class FileMessenger(InMemoryMessenger):
         path = self._path(run)
         if run in self._loaded and (self.serving or self._sizes.get(run) == self._size(path)):
             return
-        messages, count, dropped = await asyncio.to_thread(read_ledger, path, repair=self.serving)
-        if dropped and self.serving:
-            log.warning("%s: %d unreadable line(s) dropped", path, dropped)
+        read = await asyncio.to_thread(read_ledger, path, repair=self.serving)
+        if read.dropped and self.serving:
+            log.warning("%s: %d unreadable line(s) dropped", path, read.dropped)
         if run in self._loaded:
-            self._runs[run] = messages  # a reader refreshing: the file is the truth
-        elif messages:
-            self._runs[run] = messages + self._runs.get(run, [])
-        self._seq[run] = count
-        self._sizes[run] = self._size(path)
+            self._runs[run] = read.messages  # a reader refreshing: the file is the truth
+        elif read.messages:
+            self._runs[run] = read.messages + self._runs.get(run, [])
+        self._seq[run] = read.records
+        self._sizes[run] = read.consumed  # the bytes parsed, not a fresh stat: an append during the read stays unseen
         self._loaded.add(run)
 
     @staticmethod

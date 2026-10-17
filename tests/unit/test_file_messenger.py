@@ -60,8 +60,8 @@ async def test_a_broken_last_line_is_dropped_and_the_file_cut_back(tmp_path, cap
     good = path.read_bytes()
     path.write_bytes(good + b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')  # the process died mid-write
     with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
-        messages, count, dropped = read_ledger(path)
-    assert [x.envelope.id for x in messages] == [a.id] and count == 1 and dropped == 1
+        messages, count, dropped, consumed = read_ledger(path)
+    assert [x.envelope.id for x in messages] == [a.id] and count == 1 and dropped == 1 and consumed == len(good)
     assert path.read_bytes() == good and "truncating" in caplog.text  # cut back to the last complete record
     m2 = FileMessenger(ledger, fsync=False)
     await m2.observe()
@@ -83,10 +83,11 @@ async def test_corrupt_middle_lines_and_unknown_records_are_skipped(tmp_path, ca
     path.write_text(rec(a, 1) + "\nnot json\n" + '{"k": "later", "x": 1}\n' + '{"k": "ack", "env_id": "nope"}\n'
                     + rec(b, 2) + "\n", encoding="utf-8")
     with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
-        messages, count, dropped = read_ledger(path)
+        messages, count, dropped, consumed = read_ledger(path)
     assert [x.envelope.id for x in messages] == [a.id, b.id] and count == 2 and dropped == 1
     assert "unknown message" in caplog.text and "'later'" in caplog.text
     assert path.read_text(encoding="utf-8").count("\n") == 5  # nothing truncated: the last line was fine
+    assert consumed == path.stat().st_size  # a corrupt line in the middle is seen, not re-read forever
 
 
 async def test_run_ids_are_validated_as_file_names(tmp_path):
@@ -166,6 +167,7 @@ async def test_a_reader_beside_the_serving_process_never_truncates_and_sees_new_
     partial = path.read_bytes()
     assert [x.envelope.id for x in await reader.history("r1")] == [a.id]  # the partial line is ignored in memory
     assert path.read_bytes() == partial  # and the file is left alone: truncating it would lose the record
+    assert read_ledger(path, repair=False).consumed == len(good)  # the tail is unseen: read again once complete
     path.write_bytes(good)
     b = env(summary="two")
     await serving.post(b)
@@ -207,3 +209,31 @@ def test_a_record_is_appended_with_a_single_write(tmp_path, monkeypatch):
     m = FileMessenger(tmp_path / "ledger", fsync=False)
     m._append(tmp_path / "ledger" / "r1.jsonl", {"k": "msg", "x": "y" * 50_000})  # far beyond an 8 KiB buffer
     assert sizes == [len((tmp_path / "ledger" / "r1.jsonl").read_bytes())] and sizes[0] > 50_000
+
+
+async def test_a_record_appended_while_the_reader_parses_is_seen_on_its_next_look(tmp_path, monkeypatch):
+    import adw.messaging.file_transport as ft
+
+    ledger = tmp_path / "ledger"
+    serving = FileMessenger(ledger)
+    await serving.observe()
+    a = env(summary="one")
+    await serving.post(a)
+    reader = FileMessenger(ledger, exclusive=False)
+    real = ft.read_ledger
+    raced = {"n": 0}
+
+    def read_then_append(path, *, repair=True):
+        result = real(path, repair=repair)
+        if raced["n"] == 0:  # the serving process appends right after the reader's read_bytes()
+            raced["n"] += 1
+            serving._append(path, {"v": 1, "k": "msg", "seq": 2, "ts": "t", "env": env(summary="two").model_dump(mode="json")})
+        return result
+
+    monkeypatch.setattr(ft, "read_ledger", read_then_append)
+    assert [x.envelope.summary for x in await reader.history("r1")] == ["one"]  # parsed before the append
+    assert reader._sizes["r1"] < (ledger / "r1.jsonl").stat().st_size  # the appended bytes count as unseen
+    assert [x.envelope.summary for x in await reader.history("r1")] == ["one", "two"]  # next look: re-read
+    assert reader._sizes["r1"] == (ledger / "r1.jsonl").stat().st_size
+    await serving.close()
+    await reader.close()

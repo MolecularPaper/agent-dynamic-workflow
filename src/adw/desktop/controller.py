@@ -173,10 +173,13 @@ class AppController:
 
             disable_file(self._log_handler)
             self._log_handler = enable_file(cfg.log_file(self.project), cfg.logging.level)
-            key = f"{self.project}|{cfg.messenger.model_dump_json()}"
+            # The mode is part of the key: a file messenger built for observe mode is not exclusive (it never
+            # takes the ledger lock) and one built for serve mode is, so a transport is only reused by the mode
+            # it was built for.
+            key = f"{self.project}|{self.mode}|{cfg.messenger.model_dump_json()}"
             kept = self._kept
             if kept is not None and kept[0] == key and getattr(kept[1], "reusable", False):
-                messenger = kept[1]  # same project and messenger settings: keep the transport and its history
+                messenger = kept[1]  # same project, mode and messenger settings: keep the transport and its history
             else:
                 await self._drop_kept()
                 messenger = self._messenger_factory(cfg, self.mode)
