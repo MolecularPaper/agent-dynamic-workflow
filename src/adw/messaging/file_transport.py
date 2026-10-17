@@ -169,7 +169,16 @@ class FileMessenger(InMemoryMessenger):
     async def start(self, on_message: MessageHandler) -> None:
         if self.exclusive and self._lock_fd is None:
             self._lock_fd = _take_lock(self.ledger_dir)
+            self._forget()  # the lock is the trust boundary: whatever happened to the files while it was free
+                            # (another process's appends, a mirror restore into a wiped directory) is read back
         await super().start(on_message)
+
+    def _forget(self) -> None:
+        """Drop the per-run memory so every run is read from its file again on the next access."""
+        self._runs.clear()
+        self._loaded.clear()
+        self._seq.clear()
+        self._sizes.clear()
 
     async def close(self) -> None:
         await super().close()
@@ -198,10 +207,10 @@ class FileMessenger(InMemoryMessenger):
         read = await asyncio.to_thread(read_ledger, path, repair=self.serving)
         if read.dropped and self.serving:
             log.warning("%s: %d unreadable line(s) dropped", path, read.dropped)
-        if run in self._loaded:
-            self._runs[run] = read.messages  # a reader refreshing: the file is the truth
-        elif read.messages:
-            self._runs[run] = read.messages + self._runs.get(run, [])
+        if read.messages:  # the file is the truth: every post is appended to it before memory
+            self._runs[run] = read.messages
+        else:
+            self._runs.pop(run, None)  # a missing or empty file is not a run (list_runs)
         self._seq[run] = read.records
         self._sizes[run] = read.consumed  # the bytes parsed, not a fresh stat: an append during the read stays unseen
         self._loaded.add(run)

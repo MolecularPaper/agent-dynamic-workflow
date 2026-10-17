@@ -11,6 +11,7 @@ import pytest
 
 from adw.config import AdwConfig, SetupError
 from adw.domain.envelope import Envelope, MsgType
+from adw.domain.work import RunView
 from adw.messaging.factory import build_messenger
 from adw.messaging.file_transport import FileMessenger, fcntl, read_ledger
 from adw.messaging.memory_transport import InMemoryMessenger
@@ -237,3 +238,39 @@ async def test_a_record_appended_while_the_reader_parses_is_seen_on_its_next_loo
     assert reader._sizes["r1"] == (ledger / "r1.jsonl").stat().st_size
     await serving.close()
     await reader.close()
+
+
+async def test_a_reopened_serving_messenger_reads_what_happened_while_the_lock_was_free(tmp_path):
+    ledger = tmp_path / "ledger"
+    panel = FileMessenger(ledger)  # the desktop app keeps this object across stop/start
+    await panel.observe()
+    await panel.post(env(summary="one"))
+    await panel.close()  # the lock is released; the panel is stopped
+
+    cli = FileMessenger(ledger)  # adw resume / adw run on the same ledger meanwhile
+    await cli.observe()
+    await cli.post(env(summary="two"))
+    await cli.post(env(type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done", payload={"title": "t"}))
+    await cli.ack("r1", (await cli.history("r1"))[0].envelope.id)
+    await cli.close()
+
+    await panel.observe()  # the same object takes the lock again: its pre-stop memory is not trusted
+    history = await panel.history("r1")
+    assert [m.envelope.summary for m in history] == ["one", "two", "done"] and history[0].acked
+    assert [m.message_id for m in history] == ["1", "2", "3"]
+    assert RunView(history).finished  # auto-resume would see the FINAL_REPORT and leave the run alone
+    await panel.post(env(summary="four"))
+    assert [m.message_id for m in await panel.history("r1")] == ["1", "2", "3", "4"]  # no reused ordinal
+    assert read_ledger(ledger / "r1.jsonl").records == 4
+    await panel.close()
+
+    # the directory was wiped and the mirror restored different files while the panel was stopped
+    (ledger / "r1.jsonl").unlink()
+    other = FileMessenger(ledger)
+    await other.observe()
+    await other.post(env(run="r9", summary="restored"))
+    await other.close()
+    await panel.observe()
+    assert await panel.history("r1") == [] and [m.envelope.summary for m in await panel.history("r9")] == ["restored"]
+    assert await panel.list_runs() == ["r9"]
+    await panel.close()
