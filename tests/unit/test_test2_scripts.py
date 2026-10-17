@@ -330,8 +330,13 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
     assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-new") == 1  # not adopted a second time
 
     # a start that was never asked for is not adopted: a marker is required
-    assert wd.adopt_run("two", {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}, set(), "garbage") is None
-    assert wd.adopt_run("two", {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}, {"r-two"}, marker) is None
+    two = {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}
+    assert wd.adopt_run("two", two, set(), "garbage") is None
+    assert wd.adopt_run("two", two, {"r-two"}, marker) is None
+    # the marker is hand-editable (PLAN.md documents it): a number is not a TypeError that kills the tick, and a
+    # bare date is read as UTC so that it still matches the aware start times the overview reports
+    assert wd.adopt_run("two", two, set(), 12345) is None
+    assert wd.adopt_run("two", two, set(), "2026-01-01") == "r-two"
 
 
 def test_watchdog_does_not_start_a_run_on_a_base_it_could_not_refresh(tmp_path, monkeypatch):

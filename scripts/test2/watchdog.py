@@ -226,8 +226,9 @@ def adopt_run(instruction: str, rows: dict[str, dict], taken: set[str], since: s
     (the instruction's first SUMMARY_CHARS) opens the milestone instruction and that started at or after the
     marker, and adopts the earliest such run instead of putting a second organisation on the same milestone."""
     try:
-        marker = datetime.fromisoformat(since)
-    except ValueError:
+        marker = datetime.fromisoformat(str(since))  # the marker is hand-editable: a number is a TypeError here
+        marker = marker if marker.tzinfo else marker.replace(tzinfo=UTC)  # a bare date would never match an aware row
+    except (TypeError, ValueError):
         return None
     found: list[tuple[datetime, str]] = []
     for run, row in rows.items():
