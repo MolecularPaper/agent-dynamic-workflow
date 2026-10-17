@@ -492,8 +492,17 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     assert merged["status"] == "down" and merged["ok_ts"] == healthy["ts"]  # the rich fields are the 10:00 observation
     assert merged["runs"] == healthy["runs"] and merged["ledger_mirror"] == {"last_push": "t0"} and merged["errors"] == ["mirror push failed"]
 
-    path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
+    # two error ticks, then the dashboard recovers: the streak counter in the day file follows state.json back to 0
+    monkeypatch.setattr(wd, "probe", lambda: "error")
+    assert wd.main() == 1 and wd.main() == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["api_errors"] == 2
     monkeypatch.setattr(wd, "probe", lambda: "ok")
+    assert wd.main() == 0
+    recovered = json.loads(path.read_text(encoding="utf-8"))
+    assert recovered["status"] == "ok" and recovered["api_errors"] == 0
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 0
+
+    path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
     assert wd.main() == 0
     again = json.loads(path.read_text(encoding="utf-8"))
     assert again["status"] == "ok" and again["ok_ts"] == again["ts"]
@@ -537,3 +546,16 @@ def test_watchdog_does_not_approve_a_budget_question_while_a_runs_spend_is_unkno
     assert wd.main() == 0
     assert answers == [("/api/runs/r1/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": 30})]
     assert json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))["spend_incomplete_runs"] == []
+
+
+def test_bootstrap_provisions_the_game_venv_until_the_install_actually_finished(tmp_path):
+    """The venv step is keyed on a completion stamp, not on the interpreter: an interrupted pip run must be retried."""
+    script = ROOT / "scripts" / "test2" / "bootstrap.sh"
+    text = script.read_text(encoding="utf-8")
+    assert 'if [ ! -f "$VENV/.provisioned" ]; then' in text and 'touch "$VENV/.provisioned"' in text
+    assert '[ -x "$VENV/bin/python" ] || python3.11 -m venv' in text  # an existing interpreter is reused, not recreated
+    block = text[text.index('if [ ! -f "$VENV/.provisioned" ]'):]
+    block = block[: block.index("fi\n") + 3]
+    # the stamp is the last statement of the block: nothing after the install can be skipped by it
+    assert block.rstrip().endswith('touch "$VENV/.provisioned"\nfi')
+    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0

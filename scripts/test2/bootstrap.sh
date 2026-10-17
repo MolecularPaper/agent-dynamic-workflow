@@ -46,11 +46,14 @@ fi
 git -C "$GAME_DIR" config user.name "adw-runtime" >/dev/null
 git -C "$GAME_DIR" config user.email "adw-runtime@users.noreply.github.com" >/dev/null
 
-# 2. 게임용 venv: Worker 명령(python, pytest, ruff, pyinstaller)이 PATH에서 먼저 찾는 인터프리터
-if [ ! -x "$VENV/bin/python" ]; then
-  python3.11 -m venv "$VENV" 2>/dev/null || python3 -m venv "$VENV"
+# 2. 게임용 venv: Worker 명령(python, pytest, ruff, pyinstaller)이 PATH에서 먼저 찾는 인터프리터.
+#    조건은 설치 완료 표식이다: `bin/python`은 venv 생성 직후 생기므로, pip 단계가 실패하거나(set -e)
+#    watchdog의 BOOTSTRAP_TIMEOUT에 bash가 죽어 중단되면 인터프리터 존재만으로는 다음 실행이 설치를 건너뛴다.
+if [ ! -f "$VENV/.provisioned" ]; then
+  [ -x "$VENV/bin/python" ] || python3.11 -m venv "$VENV" 2>/dev/null || python3 -m venv "$VENV"
   "$VENV/bin/pip" install -q --upgrade pip
   "$VENV/bin/pip" install -q pygame numpy pillow pytest ruff pyinstaller pyyaml
+  touch "$VENV/.provisioned"
 fi
 
 # 3. ADW: uv sync(gemini·claude-code extra 포함)를 한 번 보장하고, ADW venv의 adw를 게임 venv PATH 앞에서 실행

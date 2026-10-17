@@ -462,7 +462,9 @@ def main() -> int:
     summary = {
         "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
         "spend_incomplete_runs": missing,
-        "restarts": state["restarts"],
+        # api_errors is written by the give-up summary too; the healthy tick must overwrite it in the merged day file,
+        # or the file keeps the pre-reset streak next to "status": "ok" while state.json says 0
+        "restarts": state["restarts"], "api_errors": state.get("api_errors", 0),
         "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
         "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
         "milestones": state["milestones"],
