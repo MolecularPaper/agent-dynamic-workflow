@@ -32,10 +32,12 @@ def _fake_project(repo: Path, monkeypatch) -> None:
 class _Desktop:
     def __init__(self, tmp_path: Path, monkeypatch):
         self.messengers: list[InMemoryMessenger] = []
+        self.modes: list[str] = []  # the mode each transport was built for
 
         def factory(cfg, mode):
             m = InMemoryMessenger()
             self.messengers.append(m)
+            self.modes.append(mode)
             return m
 
         monkeypatch.setattr("adw.agents.factory.load_catalog", lambda cfg, root: fake_catalog())
@@ -244,13 +246,23 @@ async def test_runtime_starts_and_stops_from_the_app_panel(tmp_path, monkeypatch
         assert res.status_code == 200 and res.json()["runtime"]["running"] is False
         assert (await d.client.get("/api/overview")).status_code == 409
 
-        # observe mode: the messenger is started with a no-op handler and the dashboard is not live
+        # the same mode again: the memory transport is kept across stop/start, its history survives the restart
+        res = await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
+        status = await d.wait_runtime("running")
+        assert status["live"] is True and len(d.messengers) == 1
+        overview = (await d.client.get("/api/overview")).json()
+        assert [r["run"] for r in overview["runs"]] == [run]
+        await d.client.post("/api/app/runtime/stop", json={})
+
+        # observe mode: the messenger is started with a no-op handler and the dashboard is not live. A transport
+        # built for another mode is not reused (a file messenger's exclusiveness depends on the mode).
         res = await d.client.post("/api/app/runtime/start", json={"mode": "observe"})
         status = await d.wait_runtime("running")
-        assert status["live"] is False and len(d.messengers) == 2
+        assert status["live"] is False and len(d.messengers) == 2 and d.modes[-1] == "observe"
+        assert (await d.client.get("/api/overview")).json()["runs"] == []  # a fresh memory transport
         res = await d.client.post("/api/app/runtime/restart", json={})
         status = await d.wait_runtime("running")
-        assert len(d.messengers) == 3
+        assert len(d.messengers) == 2  # same mode: kept
 
 
 async def test_a_start_failure_is_reported_in_the_status_and_the_app_stays_up(tmp_path, monkeypatch, repo):

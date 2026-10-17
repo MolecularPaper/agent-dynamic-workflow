@@ -114,7 +114,8 @@ class DashboardServer:
         self._runs_at: float | None = None
         self._runs_lock = asyncio.Lock()
         self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
-        self._summaries: dict[str, tuple[tuple[int, str, bool], dict[str, Any]]] = {}  # overview rows by ledger size
+        # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
+        self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
         self._runner: web.AppRunner | None = None
         self.app = web.Application(middlewares=[self._guard])
         self.app.add_routes([
@@ -277,18 +278,34 @@ class DashboardServer:
     def _health(self) -> dict[str, Any]:
         return self.rt.health() if self.live else {"live": False}
 
+    @staticmethod
+    def _paused_providers(health: dict[str, Any]) -> dict[str, tuple[str, str]]:
+        """run -> (provider, pause kind) it waits for (the first pause listing it), for runs with nothing else
+        active."""
+        paused = set(health.get("paused_runs", []))
+        found: dict[str, tuple[str, str]] = {}
+        for pause in health.get("pauses", []):
+            for run in pause.get("runs", []):
+                if run in paused:
+                    found.setdefault(run, (pause["provider"], pause["kind"]))
+        for run in paused:
+            found.setdefault(run, ("", "usage_limit"))
+        return found
+
     async def overview(self, request: web.Request) -> web.Response:
         health = self._health()
-        paused = set(health.get("paused_runs", []))
+        paused = self._paused_providers(health)
         runs = []
         for run in await self.run_ids():
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
             # The ledger is append-only: the same message count and last id give the same summary, so a run
             # that did not change since the last poll (every finished one) is not rebuilt.
-            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", run in paused)
+            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
-                cached = (key, data.run_summary(run, view, paused_for_limit=run in paused))
+                provider, kind = paused.get(run, ("", "usage_limit"))
+                cached = (key, data.run_summary(run, view, paused_for_limit=run in paused,
+                                                paused_provider=provider or None, paused_kind=kind))
                 self._summaries[run] = cached
             runs.append(cached[1])
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
@@ -317,10 +334,12 @@ class DashboardServer:
         if org is None and view.directive is not None:
             text = await git.read_file(naming.base_branch(run), REGISTRY_PATH) if branches else None
             org = OrgRegistry.from_yaml(text) if text else None
-        paused = run in set(self._health().get("paused_runs", []))
+        paused = self._paused_providers(self._health())
+        provider, kind = paused.get(run, ("", "usage_limit"))
         return web.json_response(data.run_detail(run, view, branches=branches,
                                                  org_summary=org.summary() if org else None,
-                                                 paused_for_limit=paused))
+                                                 paused_for_limit=run in paused,
+                                                 paused_provider=provider or None, paused_kind=kind))
 
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")

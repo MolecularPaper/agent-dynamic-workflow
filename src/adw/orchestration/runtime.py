@@ -18,6 +18,7 @@ import shlex
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
@@ -48,6 +49,7 @@ from adw.orchestration.department import ManagerAgent, PlannerAgent
 from adw.orchestration.director import DirectorAgent
 from adw.orchestration.division import DivisionAgent
 from adw.orchestration.hr import HRAgent
+from adw.orchestration.mirror import LedgerMirror
 from adw.orchestration.team import LeaderAgent, WorkerAgent
 from adw.tools.base import ToolAudit, ToolBox
 from adw.tools.permissions import toolbox_for
@@ -56,6 +58,28 @@ from adw.tools.shell import command_runner
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
+AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
+RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
+PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")
+
+
+@dataclass
+class ProviderPause:
+    """Messages for agents of ``provider`` wait until ``until`` (epoch seconds): a plan usage limit
+    (``usage_limit``) or a cooldown after the provider kept failing (``retry``). Only that provider's
+    mailboxes are held back; agents on the other providers keep working."""
+
+    provider: str
+    kind: str
+    until: float
+    attempt: int = 0
+    runs: set[str] = field(default_factory=set)  # runs with parked messages
+    timer: asyncio.TimerHandle | None = None
+    task: asyncio.Task | None = None
 
 
 class CheckResult(TypedDict):
@@ -74,7 +98,8 @@ HANDLERS = {
 
 class Runtime:
     def __init__(self, *, config: AdwConfig, messenger: Messenger, git: GitService, executor: AgentExecutor,
-                 router: ModelRouter, pr_creator: PullRequestCreator | None = None, audit: ToolAudit | None = None):
+                 router: ModelRouter, pr_creator: PullRequestCreator | None = None, audit: ToolAudit | None = None,
+                 mirror: LedgerMirror | None = None):
         self.cfg = config
         self.messenger = messenger
         self.git = git
@@ -82,6 +107,7 @@ class Runtime:
         self.router = router
         self.catalog = router.catalog
         self.pr_creator = pr_creator
+        self.mirror = mirror
         self.audit = audit or ToolAudit()
         self.handlers = {prefix: cls(self) for prefix, cls in HANDLERS.items()}
         self._contexts: dict[str, RunContext] = {}
@@ -91,34 +117,53 @@ class Runtime:
         self._loaded: set[str] = set()  # runs whose history this process fetched from the messenger
         self._queues: dict[str, asyncio.Queue[StoredMessage]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
-        self._inflight: set[str] = set()
+        self._queued: dict[str, str] = {}  # envelope id -> run, while waiting in a mailbox (no double enqueue)
+        self._inflight: dict[str, str] = {}  # envelope id -> run, while a handler runs it
         self._finished: dict[str, asyncio.Event] = {}
         self._stopped = False
         self.errors: list[str] = []
-        # Plan usage limit (e.g. Claude subscription): account wide, so every run pauses until the reset.
+        if mirror is not None:
+            mirror.errors = self.errors
+        # Provider pauses: a plan usage limit (e.g. the Claude subscription) or a cooldown after a provider kept
+        # failing holds back the messages of that provider's agents only; the other providers go on.
         self.limit_resume_margin = 30.0  # seconds added after the announced reset time
-        self._limit_until: float | None = None
-        self._limit_runs: set[str] = set()
-        self._limit_timer: asyncio.TimerHandle | None = None
-        self._limit_task: asyncio.Task | None = None
+        self._pauses: dict[str, ProviderPause] = {}
+        self._retry_attempts: dict[str, int] = {}  # provider -> consecutive cooldowns (reset by a successful turn)
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self) -> None:
+    async def start(self, *, auto_resume: bool | None = None) -> None:
+        """``auto_resume`` (default: ``workflow.auto_resume`` and a transport with a local history) re-dispatches
+        the pending messages of unfinished runs. One-shot commands (``adw run``, ``adw resume <run>``) pass
+        ``False``: they work on their own run only. On Discord a run's history is a scan of the whole guild, so
+        a serving process there starts without it and the operator resumes a run with ``/adw resume``."""
+        if self.mirror is not None:
+            await self.mirror.restore()
         await self.messenger.start(self.on_message)
+        if self.mirror is not None:
+            await self.mirror.start()
+        if auto_resume is None:
+            auto_resume = self.cfg.workflow.auto_resume and self.messenger.local_history
+        if auto_resume:
+            await self._auto_resume()
 
     async def stop(self) -> None:
         self._stopped = True
-        if self._limit_timer is not None:
-            self._limit_timer.cancel()
-        if self._limit_task is not None:
-            self._limit_task.cancel()
+        for pause in self._pauses.values():
+            if pause.timer is not None:
+                pause.timer.cancel()
+            if pause.task is not None:
+                pause.task.cancel()
         for task in self._tasks.values():
             task.cancel()
-        pending = [*self._tasks.values()] + ([self._limit_task] if self._limit_task is not None else [])
+        pending = [*self._tasks.values()] + [p.task for p in self._pauses.values() if p.task is not None]
         await asyncio.gather(*pending, return_exceptions=True)
-        self._limit_task = None
+        for pause in self._pauses.values():
+            pause.task = None
         self._tasks.clear()
         self._queues.clear()
+        self._queued.clear()
+        if self.mirror is not None:
+            await self.mirror.stop()
 
     def finished_event(self, run: str) -> asyncio.Event:
         return self._finished.setdefault(run, asyncio.Event())
@@ -137,16 +182,23 @@ class Runtime:
 
     def health(self) -> dict[str, Any]:
         """Snapshot of this process for the admin dashboard (no secrets)."""
+        pauses = sorted(self._pauses.values(), key=lambda p: p.provider)
+        limits = [p for p in pauses if p.kind == "usage_limit"]
+        active = set(self._queued.values()) | set(self._inflight.values())
         return {
             "live": True,
             "stopped": self._stopped,
             "mailboxes": [{"address": a, "queued": q.qsize()} for a, q in sorted(self._queues.items())],
             "inflight": len(self._inflight),
             "errors": list(self.errors[-50:]),
-            "usage_limit_until": (datetime.fromtimestamp(self._limit_until, UTC).isoformat(timespec="seconds")
-                                  if self._limit_until else None),
-            "paused_runs": sorted(self._limit_runs),
+            "usage_limits": {p.provider: _iso(p.until) for p in limits},
+            "usage_limit_until": _iso(max(p.until for p in limits)) if limits else None,
+            "pauses": [{"provider": p.provider, "kind": p.kind, "until": _iso(p.until), "attempt": p.attempt,
+                        "runs": sorted(p.runs)} for p in pauses],
+            # runs that only wait for a provider (nothing of theirs is queued or running)
+            "paused_runs": sorted({r for p in pauses for r in p.runs if r not in active}),
             "loaded_runs": sorted(self._loaded),
+            "ledger_mirror": self.mirror.status() if self.mirror is not None else None,
         }
 
     def org_of(self, run: str) -> OrgRegistry | None:
@@ -166,7 +218,11 @@ class Runtime:
         self._enqueue(stored)
 
     def _enqueue(self, stored: StoredMessage) -> None:
-        address = stored.envelope.to
+        env = stored.envelope
+        if env.id in self._queued or env.id in self._inflight:
+            return  # already waiting or running: the start-up resume, a pause reset and /adw resume may overlap
+        self._queued[env.id] = env.run
+        address = env.to
         if address not in self._queues:
             self._queues[address] = asyncio.Queue()
             self._tasks[address] = asyncio.create_task(self._mailbox(address, self._queues[address]))
@@ -175,16 +231,18 @@ class Runtime:
     async def _mailbox(self, address: str, queue: asyncio.Queue[StoredMessage]) -> None:
         while True:
             stored = await queue.get()
-            self._inflight.add(stored.envelope.id)
+            env_id = stored.envelope.id
+            self._inflight[env_id] = stored.envelope.run
+            self._queued.pop(env_id, None)
             try:
                 await self._process(stored)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep the mailbox alive; the message stays unacked
-                log.exception("mailbox %s failed on %s; left unacked for resume", address, stored.envelope.id)
+                log.exception("mailbox %s failed on %s; left unacked for resume", address, env_id)
                 self.errors.append(f"{address} mailbox: {exc}")
             finally:
-                self._inflight.discard(stored.envelope.id)
+                self._inflight.pop(env_id, None)
                 queue.task_done()
 
     async def _process(self, stored: StoredMessage) -> None:
@@ -198,16 +256,25 @@ class Runtime:
         if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
             await self.messenger.ack(env.run, env.id)
             return
-        if self._limit_until is not None and env.type != MsgType.CANCEL:  # waiting for the usage limit reset
-            self._limit_runs.add(env.run)
-            return  # left unacked; re-dispatched by _resume_after_limit
+        if self._pauses and env.type != MsgType.CANCEL:
+            provider = await self._provider_of(env)
+            pause = self._pauses.get(provider) if provider else None
+            if pause is not None and pause.timer is None and pause.until <= time.time():
+                del self._pauses[pause.provider]  # expired with nothing armed to lift it: never a permanent hold
+                pause = None
+            if pause is not None:  # this agent's provider is paused: wait; other providers' mailboxes go on
+                pause.runs.add(env.run)
+                return  # left unacked; re-dispatched by _resume_provider
         try:
             await handler.handle(env)
         except BudgetPaused:
             log.info("run %s paused on budget; %s left unacked", env.run, env.id)
             return
         except UsageLimitReached as exc:
-            await self._pause_for_usage_limit(env, exc)
+            provider = exc.provider or await self._provider_of(env) or self._management_provider() or "unknown"
+            reset = exc.resets_at if exc.resets_at and exc.resets_at > time.time() else time.time() + 300
+            await self._pause_provider(env, provider, reset + self.limit_resume_margin, kind="usage_limit",
+                                       usage=exc.usage)
             return
         except asyncio.CancelledError:
             raise
@@ -222,56 +289,161 @@ class Runtime:
             log.exception("handler %s failed on %s", env.to, env.type)
             self.errors.append(f"{env.to} {env.type}: {exc}")
             transient = isinstance(exc, AgentError) and isinstance(exc.__cause__, TransientLLMError)
+            automatic = transient and bool(self.cfg.workflow.retry_backoff_minutes)
+            note = ("" if not transient else " (the message stays pending: retried automatically after a cooldown)"
+                    if automatic else " (the message stays pending: /adw resume retries it)")
             await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
-                            summary=f"{env.to} failed while handling {env.type}: {exc}"
-                                    + (" (the message stays pending: /adw resume retries it)" if transient else ""),
+                            summary=f"{env.to} failed while handling {env.type}: {exc}{note}",
                             payload={"error": str(exc), "retryable": transient},
                             usage=exc.usage if isinstance(exc, AgentError) else None)
             if transient:
-                # The provider kept failing (429/5xx): the message is left unacked so that `resume` retries the
-                # turn once the provider recovers, instead of the run stopping for good with nothing to retry.
+                # The provider kept failing (429/5xx): the message is left unacked and the provider parked for a
+                # cooldown (workflow.retry_backoff_minutes), after which it is re-dispatched; with an empty
+                # schedule it waits for `resume`. Either way the run does not stop for good.
+                await self._cooldown(env, exc)
                 return
         if env.type != MsgType.CANCEL and (await self.view(env.run)).cancelled:
             await self._release_cancelled(env.run)  # the run was cancelled while this handler ran
         await self.messenger.ack(env.run, env.id)
 
-    async def _pause_for_usage_limit(self, env: Envelope, exc: UsageLimitReached) -> None:
-        """Leave the message unacked and resume every paused run once the limit has reset."""
-        until = exc.resets_at if exc.resets_at and exc.resets_at > time.time() else time.time() + 300
-        first_for_run = env.run not in self._limit_runs
-        self._limit_until = max(self._limit_until or 0.0, until)
-        self._limit_runs.add(env.run)
-        if self._limit_timer is not None:
-            self._limit_timer.cancel()
-        delay = max(0.0, self._limit_until - time.time()) + self.limit_resume_margin
-        self._limit_timer = asyncio.get_running_loop().call_later(delay, self._start_limit_resume)
-        resume_at = datetime.fromtimestamp(self._limit_until + self.limit_resume_margin, UTC)
-        log.warning("usage limit reached; pausing until %s", resume_at.isoformat())
-        if first_for_run or (exc.usage is not None and exc.usage.usd > 0):  # notify once; keep any spend
-            await self.send(env.run, MsgType.STATUS, "runtime", "user", work_item=env.work_item,
-                            usage=exc.usage, summary=f"Model usage limit reached; the run resumes automatically "
-                                                     f"at {resume_at:%Y-%m-%d %H:%M} UTC.",
-                            payload={"kind": "usage_limit", "resumes_at": resume_at.isoformat()})
+    # ------------------------------------------------------------------ provider pauses
+    async def _provider_of(self, env: Envelope) -> str | None:
+        """The provider the recipient of ``env`` runs on (its model's provider in the catalog); None when the
+        address has no agent or model (the handler reports that itself)."""
+        try:
+            ctx = await self.context(env.run)
+            model = self.spec_for(ctx, env.to).model
+            return self.catalog.get(model).provider if model else None
+        except Exception:  # noqa: BLE001 - an unknown address, model or run is the handler's error to report
+            return None
 
-    def _start_limit_resume(self) -> None:
-        self._limit_task = asyncio.get_running_loop().create_task(self._resume_after_limit())
+    def _management_provider(self) -> str | None:
+        try:
+            return self.catalog.get(self.cfg.models.management_model).provider
+        except KeyError:
+            return None
 
-    async def _resume_after_limit(self) -> None:
-        self._limit_until, self._limit_timer = None, None
-        runs, self._limit_runs = self._limit_runs, set()
-        for run in sorted(runs):
+    def _pause_at(self, provider: str, until: float, kind: str, attempt: int, run: str) -> ProviderPause:
+        """Hold ``provider``'s messages until ``until`` (merged with an existing pause) and arm its timer."""
+        pause = self._pauses.get(provider)
+        if pause is None:
+            pause = self._pauses[provider] = ProviderPause(provider=provider, kind=kind, until=until, attempt=attempt)
+        else:
+            pause.until = max(pause.until, until)
+            pause.attempt = max(pause.attempt, attempt)
+            if kind == "usage_limit":
+                pause.kind = kind  # a plan limit outranks a cooldown in what the dashboard shows
+        pause.runs.add(run)
+        if pause.timer is not None:
+            pause.timer.cancel()
+        delay = max(0.0, pause.until - time.time())
+        pause.timer = asyncio.get_running_loop().call_later(delay, self._start_provider_resume, provider)
+        return pause
+
+    async def _pause_provider(self, env: Envelope, provider: str, until: float, *, kind: str, attempt: int = 0,
+                              error: str | None = None, usage: Usage | None = None) -> None:
+        """Park ``env`` (left unacked) with every later message of ``provider`` until ``until``, and record the
+        pause in the run's history so that a restarted process re-arms the timer (``_restore_pauses``)."""
+        existing = self._pauses.get(provider)
+        first_for_run = existing is None or env.run not in existing.runs
+        pause = self._pause_at(provider, until, kind, attempt, env.run)
+        resume_at = datetime.fromtimestamp(pause.until, UTC)
+        log.warning("%s: provider %s paused until %s (%s)", env.run, provider, resume_at.isoformat(), kind)
+        if kind == "usage_limit":
+            if first_for_run or (usage is not None and usage.usd > 0):  # notify once; keep any spend
+                await self.send(env.run, MsgType.STATUS, "runtime", "user", work_item=env.work_item, usage=usage,
+                                summary=f"Model usage limit reached on provider {provider}; its agents resume "
+                                        f"automatically at {resume_at:%Y-%m-%d %H:%M} UTC.",
+                                payload={"kind": "usage_limit", "provider": provider,
+                                         "resumes_at": resume_at.isoformat()})
+            return
+        # a cooldown: bookkeeping for the restart path, not a user notice (the ERROR already went to the user)
+        await self.send(env.run, MsgType.STATUS, "runtime", "log", work_item=env.work_item,
+                        summary=f"Provider {provider} keeps failing; retry {attempt} at {resume_at:%Y-%m-%d %H:%M} UTC.",
+                        payload={"kind": "retry", "provider": provider, "attempt": attempt,
+                                 "resumes_at": resume_at.isoformat(), "message_id": env.id,
+                                 "error": (error or "")[:500]})
+
+    async def _cooldown(self, env: Envelope, exc: Exception) -> None:
+        """After a transient failure exhausted the executor's retries: park the provider for the next entry of
+        ``workflow.retry_backoff_minutes`` (the attempt counter resets on a successful turn)."""
+        schedule = self.cfg.workflow.retry_backoff_minutes
+        provider = getattr(exc, "provider", None) or await self._provider_of(env)
+        if not schedule or not provider:
+            return  # left unacked for /adw resume
+        attempt = self._retry_attempts.get(provider, 0) + 1
+        self._retry_attempts[provider] = attempt
+        delay = schedule[min(attempt, len(schedule)) - 1] * 60
+        await self._pause_provider(env, provider, time.time() + delay, kind="retry", attempt=attempt, error=str(exc))
+
+    def _start_provider_resume(self, provider: str) -> None:
+        pause = self._pauses.get(provider)
+        if pause is not None:
+            pause.task = asyncio.get_running_loop().create_task(self._resume_provider(provider))
+
+    async def _resume_provider(self, provider: str) -> None:
+        pause = self._pauses.pop(provider, None)
+        if pause is None:
+            return
+        pause.timer = None
+        for run in sorted(pause.runs):
             try:
                 count = await self.resume_pending(run)
             except asyncio.CancelledError:
-                self._limit_runs |= {r for r in runs if r >= run}  # stop(): keep what was not re-dispatched
+                kept = self._pause_at(provider, time.time(), pause.kind, pause.attempt, run)  # stop(): keep the rest
+                kept.runs |= {r for r in pause.runs if r >= run}
+                if kept.timer is not None:
+                    kept.timer.cancel()
                 raise
             except Exception as exc:  # noqa: BLE001 - one run's failure must not lose the others' resume
-                # The run stays listed as paused (health()) and its messages unacked: /adw resume finishes it.
-                self._limit_runs.add(run)
-                self.errors.append(f"{run}: usage limit reset re-dispatch failed: {exc}")
-                log.exception("usage limit reset: re-dispatch of run %s failed", run)
+                # The run stays paused (health()) with its messages unacked, and the provider is re-armed with a
+                # timer so the re-dispatch is tried again shortly; /adw resume lifts a cooldown at once.
+                self._pause_at(provider, time.time() + RESUME_RETRY_SECONDS, pause.kind, pause.attempt, run)
+                self.errors.append(f"{run}: re-dispatch after the {provider} pause failed: {exc}")
+                log.exception("provider %s resumed: re-dispatch of run %s failed", provider, run)
                 continue
-            log.info("usage limit reset: re-dispatched %d messages of run %s", count, run)
+            log.info("provider %s resumed: re-dispatched %d messages of run %s", provider, count, run)
+
+    # ------------------------------------------------------------------ start-up resume
+    async def _auto_resume(self) -> None:
+        """Re-dispatch the pending messages of every unfinished run the messenger knows (a restarted process),
+        after re-arming the provider pauses their histories record."""
+        runs = (await self.messenger.list_runs())[-AUTO_RESUME_MAX_RUNS:]
+        for run in reversed(runs):
+            try:
+                view = await self.loaded_view(run)
+                if view.directive is None or view.finished:
+                    continue  # a finished run is never re-run (finalize would open a second PR)
+                self._restore_pauses(run, view)
+                count = await self.resume_pending(run)
+                if count:
+                    log.info("auto-resume: %d pending message(s) of run %s", count, run)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one run must not block the others
+                self.errors.append(f"{run}: auto-resume failed: {exc}")
+                log.exception("auto-resume of run %s failed", run)
+
+    def _restore_pauses(self, run: str, view: RunView) -> None:
+        """Re-arm the provider pauses a run's history records (``STATUS`` of kind usage_limit or retry) whose
+        resume time is still ahead, so a restart does not retry a limited provider at once. A ``retry`` record
+        whose message was acked since (the cooldown ended, or the operator lifted it) is spent: not re-armed."""
+        now = time.time()
+        acked = {m.envelope.id for m in view.messages if m.acked}
+        for env in view.of_type(MsgType.STATUS):
+            if env.sender != "runtime" or env.payload.get("kind") not in PAUSE_KINDS:
+                continue
+            if env.payload["kind"] == "retry" and str(env.payload.get("message_id")) in acked:
+                continue
+            try:
+                until = datetime.fromisoformat(str(env.payload.get("resumes_at"))).timestamp()
+            except (TypeError, ValueError):
+                continue
+            if until <= now:
+                continue
+            provider = env.payload.get("provider") or self._management_provider()  # older records: Claude only
+            if provider:
+                self._pause_at(str(provider), until, str(env.payload["kind"]), int(env.payload.get("attempt") or 0), run)
 
     async def _release_cancelled(self, run: str) -> None:
         try:
@@ -436,12 +608,15 @@ class Runtime:
         # Rules first, the per-turn header last: the rule block (thousands of tokens, identical across turns)
         # then extends the cacheable prefix (tools + system + rules) instead of following a line that differs
         # every turn.
-        return await self.executor.run(
+        result = await self.executor.run(
             agent=address, model=spec.model, system="\n\n".join(system_parts),
             prompt="\n\n".join([*rules_part, prompt, header]),
             output=output, toolbox=toolbox, effort=effort, check=check,
             metadata={"turn": turn, "agent": address, "work_item": work_item or "", "run": ctx.run},
         )
+        if self._retry_attempts and self.catalog.has(spec.model):
+            self._retry_attempts.pop(self.catalog.get(spec.model).provider, None)  # the provider works again
+        return result
 
     async def _check_budget(self, ctx: RunContext) -> None:
         view = await self.view(ctx.run)
@@ -507,8 +682,17 @@ class Runtime:
     # ------------------------------------------------------------------ resume / commands
     async def resume(self, run: str) -> int:
         """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
-        history this process already holds is used as is, so running handlers are not disturbed."""
+        history this process already holds is used as is, so running handlers are not disturbed. An explicit
+        resume lifts the provider cooldowns the run waits for (the operator asked for a retry now); a plan
+        usage limit stays, its reset time being the provider's, not ours."""
         await self._ensure_loaded(run)
+        for provider, pause in list(self._pauses.items()):
+            if pause.kind == "retry" and run in pause.runs:
+                if pause.timer is not None:
+                    pause.timer.cancel()
+                del self._pauses[provider]
+                for other in sorted(pause.runs - {run}):
+                    await self.resume_pending(other)
         return await self.resume_pending(run)
 
     async def resume_command(self, run: str) -> str:

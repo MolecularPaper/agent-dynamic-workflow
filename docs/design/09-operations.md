@@ -57,7 +57,8 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 예산 도달 | Director가 `QUESTION(kind=budget)`을 게시하고 run이 멈춘다. `/adw answer text:<답변> budget_usd:<추가액>`으로 예산을 늘리면 이어진다(07 문서 2절) |
 | 현황 | `/adw status` 또는 `adw status <run> --export STATUS.md` |
 | 취소 | `/adw cancel run:<run>` 또는 `adw cancel <run>` |
-| 재개 | `adw serve` 실행 중: Discord `/adw resume run:<run id>`. `adw serve`가 실행 중이 아닐 때만 CLI `adw resume <run>`을 쓴다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다. |
+| 재개 | 재시작 후에는 자동이다(`workflow.auto_resume`, 06 문서 3절). 수동 재개는 `adw serve` 실행 중: Discord `/adw resume run:<run id>`. `adw serve`가 실행 중이 아닐 때만 CLI `adw resume <run>`을 쓴다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다(파일 원장은 락으로 두 번째 서빙 프로세스를 거부한다). |
+| 프로바이더 정지 | 플랜 사용량 한도와 일시 오류 쿨다운은 프로바이더별로 걸리고 저절로 풀린다(`STATUS(kind=usage_limit|retry)`로 이력에 기록). 대시보드 개요의 "프로바이더 정지" 행과 run 목록의 상태 칩(`사용량 한도 정지 (anthropic)`, `프로바이더 재시도 대기 (openai)`)으로 본다. `/adw resume`은 쿨다운만 즉시 해제한다 |
 | 조직 조회 | `adw org show --ref adw/<run>/_base` |
 | 모델 | `adw models list`, `adw models sync`, `adw models check` |
 | 관리자 대시보드 | `adw dashboard`(관찰 전용, `adw serve`와 병행) 또는 `adw serve --dashboard` / `dashboard.enabled: true`(런타임 상태 포함). 7절 참고 |
@@ -98,7 +99,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 | 실행 방법 | 데이터 원천 | 용도 |
 |---|---|---|
 | `adw dashboard [--host] [--port]` | Discord 이력(관찰 전용 연결) + git | `adw serve`가 다른 프로세스나 다른 기기에서 실행 중일 때. LLM 키가 필요 없다. 에이전트는 실행하지 않으므로 재개(미처리 메시지의 재전달, `/api/runs/{run}/resume`)는 불가하다(`/adw resume` 사용). 관찰 전용 연결은 `/adw` slash command를 등록하지 않으므로(같은 봇 토큰의 두 게이트웨이 세션이 같은 인터랙션을 받는다) 명령은 `adw serve`만 응답한다 |
-| `adw serve --dashboard` 또는 `dashboard.enabled: true` | 위와 같음 + 이 프로세스의 메일박스·처리 중 메시지·오류·사용량 한도 정지 상태 | 상시 운영 |
+| `adw serve --dashboard` 또는 `dashboard.enabled: true` | 위와 같음 + 이 프로세스의 메일박스·처리 중 메시지·오류·프로바이더별 정지 상태(사용량 한도·재시도 쿨다운)·원장 미러 상태 | 상시 운영 |
 | `adw run "<지시>" --dashboard [--local]` | run이 끝날 때까지 | 개발·시연 |
 
 기본 주소는 `http://127.0.0.1:8765/`이다. 화면은 개요(run 통계, 런타임 상태, 새 run 시작, run 목록), 실행(작업 항목 트리, 에이전트별 사용량, 열린 질문과 답변 폼, 에스컬레이션·오류, 메시지 타임라인, 브랜치·worktree, 상태 문서, run의 조직), 조직(레지스트리 트리와 변경 이력), 모델(카탈로그와 키 유무), 설정(비밀값 제외)으로 구성되며 5초마다 갱신된다.
@@ -171,7 +172,7 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 - 모델 배치: Director·HR·Division은 `claude-opus-5-5`, Manager는 `claude-sonnet-5`, Develop·QA Worker는 `claude-sonnet-4-6`, Leader·Planner·Document/QA Worker는 `claude-haiku-4-5`로 라우터가 선택했다(성능 서열 Management > Department > Team 준수). 비용 상위는 run 1의 Engineering Division 1.19 USD·QA Worker 1.07 USD·QA Manager 1.03 USD, run 2의 Document Manager 0.91 USD·Document Leader 0.88 USD였다.
 - 산출물: run 1은 `calc/core.py`에 `power` 추가, `calc/__init__.py` export, 테스트 6건 추가(11 passed), QA 보고서 `reports/W1-verification-report.md`; run 2는 `divide` 예외 변경, 테스트 갱신, README `## Notes` 추가(5 passed). Director의 최종 보고는 두 run 모두 코드 요구사항 충족을 확인했다.
 - 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
-- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다. Discord 메신저에서는 이력이 서버에 남아 `adw resume`으로 이어진다(06 문서).
+- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다(2026-10-16 보강: `messenger.type: file`과 원장 미러, 시작 시 자동 재개로 이 경우 run이 이어진다. 9절). Discord 메신저에서는 이력이 서버에 남아 `adw resume`으로 이어진다(06 문서).
 - 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
 
 ### 검증하지 못한 항목과 제약
@@ -182,3 +183,14 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
 - `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처 R12) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
 - 비밀값 파일은 평문이다(08 문서 4절).
+
+## 9. 무인 운영 점검표(서버·컨테이너, Discord 없이)
+2026-10-16에 추가된 장치(파일 원장, 원장 미러, 자동 재개, 프로바이더별 정지, 트레이스)를 쓰는 구성이다. 근거: 1차 테스트 run 3(8절)이 컨테이너 재시작으로 유실된 사례.
+
+1. 설정(`.adw/config.yaml`): `messenger.type: file`, `messenger.file.mirror.enabled: true`(디스크가 사라질 수 있는 기기), `workflow.auto_resume: true`, `workflow.retry_backoff_minutes`(기본값 유지), `logging.trace_dir`·`logging.file`(저장소 밖 경로, 예 `~/.adw/traces/<project>`·`~/.adw/logs/<project>.log`), `dashboard.enabled: true`.
+2. 기동: 저장소 밖의 작업 디렉터리에서 `adw serve -C <저장소>`를 프로세스 감시자(systemd, 컨테이너 재시작 정책, cron 기반 watchdog) 아래 띄운다. 자동 재개는 이 서빙 프로세스에서만 일어난다(`adw run`·`adw resume <run>`은 자기 run만 다룬다). 시작 로그에서 `ledger mirror: restored N run file(s)`(교체된 기기) 또는 `auto-resume: N pending message(s)`(재시작)를 확인한다.
+3. run 시작·질문 응답·취소는 대시보드 API(`POST /api/runs`, `/api/runs/<run>/answer`, `/api/runs/<run>/cancel`, 7절)로 한다. 파일 원장에는 slash command가 없다. 예산 질문(`QUESTION(kind=budget)`)은 `answer`의 `budget_usd`로 늘린다.
+4. 감시 항목(`GET /api/overview`의 `health`): `pauses`(프로바이더·종류·해제 시각·대기 run), `paused_runs`, `errors`, `ledger_mirror.last_sync_at`·`last_error`, `mailboxes`. 정지는 저절로 풀리므로 조치 대상은 `errors`와 `ledger_mirror.last_error`(push 실패: 자격 증명·네트워크), 그리고 `retryable: false`인 ERROR 메시지다.
+5. 재시작·교체 시험(운영 전 1회): 서빙 프로세스를 강제 종료한 뒤 다시 띄워 수동 재개 없이 run이 이어지는지, 원장 디렉터리를 비운 뒤 띄워 원격 `adw/ledger`에서 복원되는지 확인한다(`tests/integration/test_unattended.py`가 같은 시나리오를 자동으로 검증한다).
+6. 자료 수집: 원장(`$ADW_HOME/ledger/<project>/*.jsonl`, 모든 봉투와 ack), 트레이스(`logging.trace_dir`, 턴·도구 호출·재시도), 로그 파일, `git log --all`, run별 `GET /api/runs/<run>`(에이전트별 사용량). 원장과 트레이스에는 비밀값 치환이 적용되지만 저장소 밖에 두고 공유 전에 다시 검사한다.
+7. 알려진 한계: Windows에는 원장 락이 없다(`fcntl` 없음). 마지막 미러 동기화 이후의 메시지는 기기 교체 시 잃을 수 있다(기본 5분). Worker worktree는 미러하지 않는다. 프로바이더 정지 중에도 다른 프로바이더의 에이전트가 같은 run의 뒤 단계로 나아가므로, 정지가 길면 한 run 안에서 부서 간 진행 차이가 커진다(설계상 허용).

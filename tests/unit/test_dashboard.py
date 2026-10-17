@@ -5,6 +5,7 @@ import time
 
 import httpx
 import pytest
+import yaml
 
 from adw.dashboard import data
 from adw.dashboard.server import DashboardServer
@@ -441,3 +442,65 @@ def test_a_network_dashboard_lists_its_token_among_the_secrets_and_validates_the
     with pytest.raises(ConfigInvalid) as exc:
         validate_config({"project": "p", "dashboard": {"token_env": "PATH"}})
     assert [e["loc"] for e in exc.value.errors] == ["dashboard.token_env"]
+
+
+async def test_the_overview_names_the_provider_a_run_waits_for(repo):
+    async with _Server(repo, live=True) as s:
+        await s.messenger.post(_directive("r1"))
+        await s.messenger.post(_directive("r2"))
+        await s.messenger.post(_directive("r3"))
+        s.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, "r1")
+        s.rt._pause_at("xai", time.time() + 600, "retry", 2, "r2")
+        s.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, "r2")  # r2 waits for both: the first listed
+        try:
+            body = (await s.client.get("/api/overview")).json()
+            health = body["health"]
+            assert [p["provider"] for p in health["pauses"]] == ["openai", "xai"]
+            assert health["pauses"][0] == {"provider": "openai", "kind": "usage_limit", "until": health["usage_limits"]["openai"],
+                                           "attempt": 0, "runs": ["r1", "r2"]}
+            assert health["pauses"][1]["kind"] == "retry" and health["pauses"][1]["attempt"] == 2
+            assert health["paused_runs"] == ["r1", "r2"] and health["ledger_mirror"] is None
+            rows = {r["run"]: r for r in body["runs"]}
+            assert rows["r1"]["state"] == "paused_usage_limit" and rows["r1"]["paused_provider"] == "openai"
+            assert rows["r2"]["state"] == "paused_usage_limit" and rows["r2"]["paused_provider"] == "openai"
+            assert rows["r3"]["state"] == "in_progress" and rows["r3"]["paused_provider"] is None
+            assert body["totals"]["waiting"] == 2
+            s.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, "r3")
+            await s.messenger.post(Envelope(run="r3", type=MsgType.QUESTION, sender="director", to="user", summary="?",
+                                            payload={"kind": "clarification"}))
+            rows = {r["run"]: r for r in (await s.client.get("/api/overview")).json()["runs"]}
+            assert rows["r3"]["state"] == "waiting_answer" and rows["r3"]["paused_provider"] is None  # the question first
+            assert (await s.client.get("/api/runs/r2")).json()["paused_provider"] == "openai"
+
+            del s.rt._pauses["openai"]  # openai's reset: r2 still waits for xai's cooldown
+            body = (await s.client.get("/api/overview")).json()
+            rows = {r["run"]: r for r in body["runs"]}
+            assert rows["r1"]["state"] == "in_progress" and rows["r1"]["paused_provider"] is None  # not the cached row
+            assert rows["r2"]["state"] == "paused_provider_retry" and rows["r2"]["paused_provider"] == "xai"
+            assert (await s.client.get("/api/runs/r2")).json()["state"] == "paused_provider_retry"
+        finally:
+            await s.rt.stop()  # cancels the pause timers
+
+
+async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tmp_path):
+    async with _Server(repo) as s:
+        s.server.project_root = repo
+        (repo / ".adw").mkdir(exist_ok=True)
+        (repo / ".adw/config.yaml").write_text("project: demo\nmessenger:\n  type: file\n")
+        body = (await s.client.get("/api/settings")).json()
+        fields = {f["path"]: f for section in body["form"] for f in section["fields"]}
+        assert fields["messenger.type"]["choices"] == ["discord", "memory", "file"] and fields["messenger.type"]["value"] == "file"
+        assert fields["messenger.file.mirror.enabled"]["type"] == "boolean" and fields["messenger.file.mirror.enabled"]["label"]
+        assert fields["messenger.file.mirror.interval_seconds"]["type"] == "integer"
+        assert fields["workflow.retry_backoff_minutes"]["type"] == "string_list" and fields["workflow.auto_resume"]["type"] == "boolean"
+        assert fields["logging.level"]["choices"] == ["DEBUG", "INFO", "WARNING"] and fields["logging.trace_dir"]["nullable"]
+        assert all(fields[p]["label"] != p.rsplit(".", 1)[-1] for p in fields if p.startswith(("messenger.file", "logging.", "workflow.")))
+        cfg = body["config"]
+        cfg["workflow"]["retry_backoff_minutes"] = ["0.5", "2"]  # the string_list widget posts strings
+        cfg["messenger"]["file"]["mirror"] = {"enabled": True, "branch": "adw/ledger", "interval_seconds": 60, "push_branches": True}
+        assert (await s.client.post("/api/settings", json={"config": cfg})).status_code == 200
+        saved = yaml.safe_load((repo / ".adw/config.yaml").read_text())
+        assert saved["workflow"]["retry_backoff_minutes"] == [0.5, 2.0] and saved["messenger"]["file"]["mirror"]["enabled"] is True
+        cfg["messenger"]["file"]["mirror"]["branch"] = "main"
+        res = await s.client.post("/api/settings", json={"config": cfg})
+        assert res.status_code == 400 and "branch" in res.json()["error"]

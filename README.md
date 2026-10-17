@@ -3,7 +3,8 @@
 AI 에이전트 조직(Director → Division → Department → Team)이 대상 git 저장소에서 작업을 **동적으로 계획·수행·검증**하고, 결과를 Pull Request로 제출하는 시스템이다. 기획서는 [`docs/Agent_Workflow.md`](docs/Agent_Workflow.md)에 있다.
 
 ## 특징
-- **메신저 단일 통신**: 모든 에이전트는 Discord 메시지로만 소통한다. 별도 DB 없이 메신저 이력과 git에서 상태를 도출하고, 중단된 run은 이력만으로 재개한다.
+- **메신저 단일 통신**: 모든 에이전트는 메신저 메시지(Discord 또는 파일 원장)로만 소통한다. 별도 DB 없이 메신저 이력과 git에서 상태를 도출하고, 중단된 run은 이력만으로 재개한다(재시작 시 자동).
+- **무인 운영**: `messenger.type: file`은 run별 JSONL 원장을 남기고 git 원격에 미러링하여 컨테이너가 교체되어도 run이 이어진다. 사용량 한도와 일시 오류는 프로바이더별로 정지·자동 재개되어 한 프로바이더의 한도가 전체를 멈추지 않으며, 모든 턴과 도구 호출은 트레이스 파일로 남는다([복구 문서](docs/design/06-recovery.md), [운영 문서 9절](docs/design/09-operations.md)).
 - **동적 조직**
   - HR이 Department와 Division을 생성하거나 통폐합하고, Director가 이를 승인한다.
   - Manager와 Leader가 Team과 Worker 생성을 제안하고, HR이 승인한다.

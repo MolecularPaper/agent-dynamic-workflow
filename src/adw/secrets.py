@@ -28,9 +28,12 @@ from typing import Any
 
 import yaml
 
-from adw.config import SECRET_HINTS, AdwConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, SetupError, adw_home
+
+__all__ = ["SecretStore", "adw_home", "hint_of", "redact", "secret_names"]
 
 log = logging.getLogger(__name__)
+REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # A name must look like a secret (SECRET_HINTS, defined in adw.config): these are the words tools/shell.py::
@@ -50,8 +53,19 @@ def _remember(env: MutableMapping[str, str], name: str) -> None:
     _inherited.setdefault(name, env.get(name))
 
 
-def adw_home() -> Path:
-    return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser()
+def redact(text: str, environ: MutableMapping[str, str] | None = None) -> str:
+    """``text`` with the value of every secret-named environment variable (the names ``tools/shell.py``
+    strips from Worker commands) replaced by ``[redacted]``: for files that keep provider errors or tool
+    output (the trace, the log file), where a URL or a message can carry a key."""
+    from adw.tools.shell import is_scrubbed
+
+    env = os.environ if environ is None else environ
+    values = sorted({v for k, v in env.items() if v and len(v) >= REDACT_MIN_CHARS and is_scrubbed(k)},
+                    key=len, reverse=True)
+    for value in values:
+        if value in text:
+            text = text.replace(value, "[redacted]")
+    return text
 
 
 def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:

@@ -94,7 +94,8 @@
                      error: ["런타임 오류", "bad"] };
   const STATE_LABEL = {
     in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
-    paused_usage_limit: ["사용량 한도 정지", "warn"], finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
+    paused_usage_limit: ["사용량 한도 정지", "warn"], paused_provider_retry: ["프로바이더 재시도 대기", "warn"],
+    finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
     unknown: ["미로드", "muted"],
   };
   const S = { route: "overview", run: null, overview: null, detail: null, org: null, models: null, error: null,
@@ -108,7 +109,7 @@
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
   const num = (v) => Number(v || 0).toLocaleString();
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
-  const chip = (state) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}</span>`; };
+  const chip = (state, provider) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
 
   // A dashboard bound to the network needs the operator's token (dashboard.token_env) for every action; the
   // page asks for it once per tab when the server answers 403 token_required and keeps it in sessionStorage.
@@ -218,7 +219,7 @@
     if (!runs.length) return bar + '<p class="muted">run이 없습니다.</p>';
     return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
       <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
-      runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state)}
+      runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state, r.paused_provider)}
         ${r.errors ? `<span class="chip bad">오류 ${r.errors}</span>` : ""}${r.escalations ? `<span class="chip warn">에스컬레이션 ${r.escalations}</span>` : ""}</td>
         <td>${esc((r.directive || "").slice(0, 120))}</td><td><code>${esc(r.base_branch || "")}</code></td><td>${esc(r.requested_by || "")}</td>
         <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
@@ -236,7 +237,8 @@
     const runtime = h.live ? `
       <dl><dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
       <dt>메일박스</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> 대기 ${m.queued}`).join(", ") : "없음"}</dd>
-      <dt>사용량 한도</dt><dd>${h.usage_limit_until ? `<span class="chip warn">${when(h.usage_limit_until)}까지 정지 (${esc(h.paused_runs.join(", "))})</span>` : "정상"}</dd>
+      <dt>프로바이더 정지</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip warn">${esc(p.provider)} ${p.kind === "usage_limit" ? "사용량 한도" : `재시도 ${p.attempt}회차`} · ${when(p.until)}까지${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : "없음(모든 프로바이더 정상)"}</dd>
+      ${h.ledger_mirror ? `<dt>원장 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
       <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
       <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
       : `<p class="muted">이 대시보드는 메신저 이력과 git만 관찰합니다(에이전트는 <code>adw serve</code>가 처리). 메일박스·처리 중 메시지는 <code>adw serve</code>의 <code>dashboard.enabled: true</code>에서 보입니다.</p>`;

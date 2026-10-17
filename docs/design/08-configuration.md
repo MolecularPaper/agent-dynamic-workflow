@@ -16,11 +16,17 @@
 | 키 | 기본값 | 설명 |
 |---|---|---|
 | `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`)와 대시보드 표시에 쓴다 |
-| `messenger.type` | `discord` | 전송 계층. `discord` 또는 `memory`(테스트 전용, `messaging/factory.py`) |
+| `messenger.type` | `discord` | 전송 계층. `discord`, `file`(run별 JSONL 원장, 무인 운영·컨테이너용, 02 문서 7절), `memory`(테스트 전용, `messaging/factory.py`) |
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
 | `messenger.discord.control_channel` / `org_channel` / `runs_forum` / `dept_channel_prefix` | `adw-control` / `adw-org` / `adw-runs` / `adw-dept-` | 슬래시 명령 채널, HR↔Director 채널, run 포럼, Department 채널 접두어(02 문서 5절). 없으면 봇이 만든다 |
 | `messenger.discord.avatar_base_url` | 없음 | 에이전트 아바타 이미지의 기준 URL(webhook `avatar_url`) |
+| `messenger.file.dir` | 없음(`$ADW_HOME/ledger/<project>`) | 원장 디렉터리. 상대 경로는 프로젝트 기준이며 저장소 안이면 경고한다 |
+| `messenger.file.fsync` | true | 레코드마다 fsync. 끄면 빠르지만 정전 시 마지막 레코드를 잃을 수 있다 |
+| `messenger.file.mirror.enabled` | false | 원장 디렉터리를 `git.remote`의 브랜치에 커밋·push하고 `adw/*` 브랜치도 함께 push한다(06 문서 5절) |
+| `messenger.file.mirror.branch` | `adw/ledger` | 미러 브랜치. `adw/<이름>` 형식이어야 하고 run id 모양은 불가 |
+| `messenger.file.mirror.interval_seconds` | 300 | 동기화 주기(초, 10 이상). 종료 시 최종 동기화를 한 번 더 한다 |
+| `messenger.file.mirror.push_branches` | true | false이면 미러 브랜치만 push한다 |
 | `models.management_model` | `claude-opus-5-5` | Management 모델. kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델만 허용한다(프로바이더 이름이 아니라 `kind`로 판정, 01 문서 6절) |
 | `models.management_effort` | `high` | Management effort. `low`·`medium`·`high`·`xhigh`·`max` |
 | `models.strategy` | `balanced` | 하위 계층 선택 전략. `cost_efficient`·`balanced`·`quality_first` |
@@ -31,6 +37,8 @@
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
+| `workflow.auto_resume` | true | 상시 서빙 프로세스가 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 넣는다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고, Discord와 1회성 명령(`adw run`·`adw resume`)에는 적용되지 않는다(06 문서 3절) |
+| `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
 | `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 원장에 기록하고 전달 전에 대조한다(07 문서 1절) |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
@@ -48,6 +56,8 @@
 | `dashboard.enabled` | false | true이면 `adw serve`가 관리자 대시보드도 함께 띄운다(`adw serve --dashboard`와 같음) |
 | `dashboard.host` / `port` | `127.0.0.1` / 8765 | 대시보드 바인드 주소. 인증이 없으므로 루프백 주소를 유지한다(09 문서 7절) |
 | `dashboard.allowed_hosts` | 없음 | 루프백 이름과 `host` 외에 허용할 `Host` 헤더 값(호스트 이름 또는 IP). 포트·스킴이 붙어 있어도 호스트만 취하고, IPv6는 `fd00::1`과 `[fd00::1]:8765` 표기를 모두 받는다. `0.0.0.0`·`::` 같은 와일드카드 바인드에는 필수이며, 없으면 시작을 거부한다 |
+| `logging.trace_dir` | 없음 | 설정하면 run·에이전트별 턴 트레이스 JSONL(`<dir>/<run>/<주소>.jsonl`)을 남긴다(04 문서 1절, 07 문서 1절). 상대 경로는 프로젝트 기준 |
+| `logging.file` / `level` | 없음 / `INFO` | `adw.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
 | `dashboard.token_env` | `ADW_DASHBOARD_TOKEN` | 루프백이 아닌 바인드에서 조치(run 시작·답변·취소·재전달·목록 새로고침)가 `X-ADW-Token` 헤더로 요구하는 값을 담은 환경 변수. 변수가 없으면 네트워크에서는 조회 전용이다. 이름은 다른 비밀값 변수와 같은 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함)을 따르며, 대시보드 바인드가 루프백이 아니면 'API 키·토큰' 화면에도 나타난다 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
@@ -61,7 +71,7 @@
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
 | `ADW_DASHBOARD_TOKEN` | 네트워크에 바인드한 대시보드의 조치 토큰(`dashboard.token_env`로 이름 변경 가능, 09 문서 7절) |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 파일 원장(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 | `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `browser` job이 설정) |
 

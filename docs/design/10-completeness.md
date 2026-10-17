@@ -98,3 +98,14 @@
 
 이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
 
+### 4.3 2차 테스트 준비(2026-10-16)에서 처리한 항목과 남긴 과제
+1차 테스트(09 문서 8절)에서 드러난 무인 운영 차단 결함 4건을 처리했다: (1) 프로세스 밖에 이력을 남기지 않는 `memory` 메신저 → 파일 원장 `messenger.type: file`과 git 미러(02 문서 7절, 06 문서 5절), (2) 재시작 후 수동 재개와 일시 오류 재시도 소진 후 수동 재개 → 시작 시 자동 재개와 프로바이더 쿨다운(06 문서 3절), (3) 런타임 전체에 걸리던 사용량 한도 정지 → 프로바이더별 정지(04 문서 2절), (4) 파일로 남지 않던 턴·도구 호출 → 트레이스·로그 파일(04 문서 1절, 07 문서 1절). 검증: `tests/unit/test_file_messenger.py`, `test_ledger_mirror.py`, `test_runtime_pauses.py`, `test_trace.py`, `tests/integration/test_unattended.py`.
+
+| 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
+|---|---|---|---|
+| P2 | 재처리로 인한 중복 게시 | 4절 첫 항목과 같다. 자동 재개가 늘어 ack 전 중단 → 재처리 경로가 더 자주 실행된다(미러 간격 안의 메시지 유실 포함). | 게시 전 결정적 메시지 id(run·수신자·reply_to·종류 해시)와 원장의 중복 검사. |
+| P3 | Worker worktree 미러 없음 | 기기 교체 시 커밋되지 않은 Worker 작업이 사라지고 TASK가 마지막 커밋에서 다시 실행된다(06 문서 5절). | Worker 턴 종료마다 worktree를 커밋·push하는 선택지(`git.push_worker_turns`). |
+| P3 | 원장 파일의 성장 | run당 파일 하나에 모든 봉투와 ack가 누적된다. 압축·정리 없음. | 완료된 run의 파일을 `archive/`로 옮기고 `list_runs`가 최근 N개만 읽게 한다. |
+| P3 | Windows 원장 락 | `fcntl`이 없어 두 번째 서빙 프로세스를 거부하지 못한다. | `msvcrt.locking` 또는 lock 파일의 pid 검사. |
+| P3 | 정지 중인 run의 상태 표시 | run 하나가 두 프로바이더를 기다리면 개요 행은 첫 정지만 보여 준다(`_paused_providers`). | 행에 정지 목록 전체를 둔다. |
+| P3 | 쿨다운 실패의 오류 목록 누적 | 재시도 소진마다 `Runtime.errors`에 항목이 남아(ERROR 메시지와 별도) 장기 운영에서 목록이 자동 회복된 오류로 채워진다. | 자동 회복된 항목은 다음 성공 시 제거하거나 별도 집계로 뺀다. |

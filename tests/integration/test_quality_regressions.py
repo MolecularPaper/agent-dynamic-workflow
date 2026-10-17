@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -70,10 +71,12 @@ async def test_a_failed_re_dispatch_after_the_usage_limit_keeps_the_run_paused(r
         return 0
 
     rt.resume_pending = resume_pending  # type: ignore[method-assign]
-    rt._limit_runs = {"r-bad", "r-good"}
-    await rt._resume_after_limit()
+    from adw.orchestration.runtime import ProviderPause
+
+    rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time(), runs={"r-bad", "r-good"})
+    await rt._resume_provider("fake")
     assert resumed == ["r-good"]
-    assert rt.health()["paused_runs"] == ["r-bad"]
+    assert rt.health()["paused_runs"] == ["r-bad"] and rt.health()["pauses"][0]["provider"] == "fake"
     assert any("r-bad" in e and "messenger down" in e for e in rt.errors)
 
 

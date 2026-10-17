@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from adw.agents.trace import NULL_TURN, TraceWriter, TurnTrace, system_digest
 from adw.domain.envelope import Usage
 from adw.llm.base import (
     INVALID_JSON,
@@ -48,11 +50,23 @@ class AgentError(RuntimeError):
 
 
 class UsageLimitReached(AgentError):
-    """The model plan's usage limit is exhausted (e.g. a Claude subscription); retry after ``resets_at``."""
+    """The model plan's usage limit is exhausted (e.g. a Claude subscription); retry after ``resets_at``.
+    ``provider`` names the configured provider whose agents must wait (the others keep working)."""
 
-    def __init__(self, message: str, resets_at: float | None, usage: Usage | None = None):
+    def __init__(self, message: str, resets_at: float | None, usage: Usage | None = None,
+                 provider: str | None = None):
         super().__init__(message, usage)
         self.resets_at = resets_at
+        self.provider = provider
+
+
+class ProviderUnavailable(AgentError):
+    """A provider kept failing with transient errors (429, 5xx, network) after every retry; ``__cause__`` is
+    the last ``TransientLLMError``. The runtime parks the provider's messages for a cooldown."""
+
+    def __init__(self, message: str, provider: str, usage: Usage | None = None):
+        super().__init__(message, usage)
+        self.provider = provider
 
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -75,11 +89,13 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 class AgentExecutor:
     def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog, max_turns: int = 40,
-                 max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16)):
+                 max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16),
+                 trace: TraceWriter | None = None):
         self.providers = providers
         self.catalog = catalog
         self.max_turns = max_turns
         self.retry_delays = retry_delays
+        self.trace = trace
         self._sems: dict[str, asyncio.Semaphore] = {}
         self._max_parallel = max_parallel
 
@@ -98,21 +114,30 @@ class AgentExecutor:
         submit_spec = ToolSpec(SUBMIT, "Submit the final result of this turn. Call exactly once when done.",
                                inline_refs(output.model_json_schema()))
         effort = effort if info.supports_effort else None
+        meta = metadata or {}
+        loop = isinstance(provider, AgentLoopProvider)
+        tr = (self.trace.turn(meta.get("run"), agent, turn=meta.get("turn"), work_item=meta.get("work_item"),
+                              model=model, provider=info.provider, effort=effort, system_sha256=system_digest(system),
+                              system_chars=len(system), prompt=prompt,
+                              tools=(toolbox.names() if toolbox else []) + [SUBMIT], loop="agent" if loop else "turn")
+              if self.trace is not None else NULL_TURN)
         if isinstance(provider, AgentLoopProvider):
             return await self._run_loop(agent, model, info, provider, system, prompt, output, toolbox, effort,
-                                        check, submit_spec)
+                                        check, submit_spec, tr)
         tools = (toolbox.specs() if toolbox else []) + [submit_spec]
         messages: list[ChatMessage] = [ChatMessage(role="user", content=prompt)]
         usage = Usage(model=model)
         try:
-            for _ in range(self.max_turns):
+            for step in range(self.max_turns):
                 request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
-                                            effort=effort, metadata=metadata or {})
-                completion = await self._complete(info.provider, provider, request)
+                                            effort=effort, metadata=meta)
+                started = time.monotonic()
+                completion = await self._complete(info.provider, provider, request, tr)
                 u = completion.usage
+                usd = info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens)
                 usage = usage + Usage(model=model, input_tokens=u.total_input,
-                                      output_tokens=completion.usage.output_tokens,
-                                      usd=info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens))
+                                      output_tokens=completion.usage.output_tokens, usd=usd)
+                tr.completion(step, completion, usd, int((time.monotonic() - started) * 1000))
                 messages.append(ChatMessage(role="assistant", content=completion.text,
                                             tool_calls=completion.tool_calls, raw=completion.raw))
                 if not completion.tool_calls:
@@ -122,6 +147,7 @@ class AgentExecutor:
                 results: list[ChatMessage] = []
                 final: T | None = None
                 for call in completion.tool_calls:
+                    started = time.monotonic()
                     if call.name == SUBMIT:
                         candidate, problem = await validate_submission(output, check, call.arguments)
                         if candidate is not None:
@@ -129,26 +155,47 @@ class AgentExecutor:
                         text, is_error = (f"error: {problem}", True) if candidate is None else ("accepted", False)
                     else:
                         text, is_error = await call_tool(toolbox, call.name, call.arguments)
+                    tr.tool(step, call.id, call.name, call.arguments, text, is_error,
+                            int((time.monotonic() - started) * 1000))
                     results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
                                                is_error=is_error))
                 if final is not None:
+                    tr.end("submitted", usage)
                     return final, usage
                 messages.extend(results)
             raise AgentError(f"{agent} did not submit a valid result within {self.max_turns} turns")
+        except ProviderUnavailable as exc:
+            exc.usage = usage
+            tr.end("provider_unavailable", usage, error=str(exc))
+            raise
         except AgentError as exc:
             exc.usage = usage
+            tr.end("error", usage, error=str(exc))
             raise
-        except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses until resets_at
-            raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
+        except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses the provider until resets_at
+            tr.end("usage_limit", usage, error=str(exc))
+            raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
         except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
+            tr.end("error", usage, error=str(exc))
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 
     async def _run_loop(self, agent: str, model: str, info: ModelInfo, provider: AgentLoopProvider, system: str,
                         prompt: str, output: type[T], toolbox: ToolBox | None, effort: str | None,
-                        check: Check | None, submit_spec: ToolSpec) -> tuple[T, Usage]:
+                        check: Check | None, submit_spec: ToolSpec, tr: TurnTrace = NULL_TURN) -> tuple[T, Usage]:
         """Same contract as the turn loop for a provider that runs the tool loop itself: the tools and
         the validated ``submit`` are handed over as callbacks, spend is accounted even on failure."""
         final: list[T] = []
+        calls = 0
+
+        def traced(name: str, fn: Callable[[dict[str, Any]], Awaitable[tuple[str, bool]]]):
+            async def call(args: dict[str, Any]) -> tuple[str, bool]:
+                nonlocal calls
+                calls += 1
+                step, started = calls, time.monotonic()
+                text, is_error = await fn(args)
+                tr.tool(step, None, name, args, text, is_error, int((time.monotonic() - started) * 1000))
+                return text, is_error
+            return call
 
         async def submit(args: dict[str, Any]) -> tuple[str, bool]:
             candidate, problem = await validate_submission(output, check, args)
@@ -160,9 +207,10 @@ class AgentExecutor:
         def handler(spec: ToolSpec) -> ToolHandler:
             async def call(args: dict[str, Any]) -> tuple[str, bool]:
                 return await call_tool(toolbox, spec.name, args)
-            return ToolHandler(spec, call)
+            return ToolHandler(spec, traced(spec.name, call))
 
-        handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])] + [ToolHandler(submit_spec, submit)]
+        handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])]
+        handlers.append(ToolHandler(submit_spec, traced(SUBMIT, submit)))
         usage = Usage(model=model)
 
         def spend(exc_or_outcome: LLMError | AgentLoopOutcome) -> None:
@@ -187,15 +235,17 @@ class AgentExecutor:
                 spend(exc)
                 if final:  # the result was accepted before the limit hit: keep it
                     break
-                raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage) from exc
+                tr.end("usage_limit", usage, error=str(exc))
+                raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
             except TransientLLMError as exc:
                 spend(exc)  # before the retry decision: a failed attempt's tokens count even when we give up
                 if final:
                     break
                 try:
-                    delay = self._retry_delay(attempt, info.provider, exc)
-                except AgentError as failure:
+                    delay = self._retry_delay(attempt, info.provider, exc, tr)
+                except ProviderUnavailable as failure:
                     failure.usage = usage
+                    tr.end("provider_unavailable", usage, error=str(failure))
                     raise
                 attempt += 1
                 await asyncio.sleep(delay)
@@ -203,31 +253,38 @@ class AgentExecutor:
                 raise
             except LLMError as exc:
                 spend(exc)
+                tr.end("error", usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
             except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
+                tr.end("error", usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
         if not final:
+            tr.end("error", usage, error="no valid result submitted")
             raise AgentError(f"{agent} did not submit a valid result", usage=usage)
+        tr.end("submitted", usage)
         return final[0], usage
 
-    async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest) -> Completion:
+    async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest,
+                        tr: TurnTrace = NULL_TURN) -> Completion:
         attempt = 0
         while True:
             try:
                 async with self._sem(provider_name):
                     return await provider.complete(request)
             except TransientLLMError as exc:
-                delay = self._retry_delay(attempt, provider_name, exc)
+                delay = self._retry_delay(attempt, provider_name, exc, tr)
                 attempt += 1
                 await asyncio.sleep(delay)
 
-    def _retry_delay(self, attempt: int, provider_name: str, exc: TransientLLMError) -> float:
-        """Seconds to wait before retry number ``attempt + 1``; ``AgentError`` once ``retry_delays`` is spent."""
+    def _retry_delay(self, attempt: int, provider_name: str, exc: TransientLLMError, tr: TurnTrace = NULL_TURN) -> float:
+        """Seconds to wait before retry number ``attempt + 1``; ``ProviderUnavailable`` once ``retry_delays``
+        is spent (the runtime then parks the provider for a cooldown instead of retrying at once)."""
         if attempt >= len(self.retry_delays):
-            raise AgentError(f"provider {provider_name} kept failing: {exc}") from exc
+            raise ProviderUnavailable(f"provider {provider_name} kept failing: {exc}", provider_name) from exc
         delay = self.retry_delays[attempt]
         log.warning("transient LLM error from %s (%s); retry %d/%d in %ss", provider_name, exc, attempt + 1,
                     len(self.retry_delays), delay)
+        tr.retry(provider_name, attempt + 1, delay, str(exc))
         return delay
 
 

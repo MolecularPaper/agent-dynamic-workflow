@@ -28,4 +28,4 @@ def toolbox_for(role: Role, agent: str, *, git: GitService, run: str, base_branc
         tools += shell_tools(worktree, allowed_commands or [], command_timeout, command_runner)
     else:  # pragma: no cover - exhaustive
         raise ValueError(f"unknown role {role}")
-    return ToolBox(agent, tools, audit)
+    return ToolBox(agent, tools, audit, run=run)
