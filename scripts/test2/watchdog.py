@@ -44,9 +44,11 @@ def log(msg: str) -> None:
 
 # ------------------------------------------------------------------ dashboard
 def api(path: str, body: dict | None = None) -> dict:
-    """One dashboard call. An HTTP error is logged and answered with ``{}`` so a tick finishes: a 409 on an
+    """One dashboard call. Any failure is logged and answered with ``{}`` so a tick finishes: a 409 on an
     answer (the question was answered elsewhere since the poll) or a 400/500 on one run must not stop the
-    budget approvals, merges and the daily summary for every other run."""
+    budget approvals, merges and the daily summary for every other run, and a process that dies or hangs
+    mid-tick (connection refused or reset, the 60 s timeout, a cut-off body) is what the next tick's probe
+    is for. An empty answer to ``POST /api/runs`` is reconciled by ``adopt_run`` on the next tick."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(DASHBOARD + path, data=data, method="POST" if body is not None else "GET",
                                  headers={"Content-Type": "application/json"} if body is not None else {})
@@ -55,6 +57,9 @@ def api(path: str, body: dict | None = None) -> dict:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as exc:
         log(f"dashboard {path} -> {exc.code} {exc.read().decode(errors='replace')[:200]}")
+        return {}
+    except (urllib.error.URLError, OSError, ValueError) as exc:  # the process died or stopped answering mid-tick
+        log(f"dashboard {path} failed: {exc}")
         return {}
 
 
@@ -143,6 +148,31 @@ def merge_pr(repo: str, number: int, dry_run: bool) -> bool:
     ok = isinstance(res, dict) and bool(res.get("merged"))
     log(f"merge {repo}#{number}: {'ok' if ok else 'failed'}")
     return ok
+
+
+# ------------------------------------------------------------------ runs
+def adopt_run(instruction: str, rows: dict[str, dict], taken: set[str], since: str) -> str | None:
+    """The run of a start whose answer was lost. ``Runtime.start_run`` posts the DIRECTIVE before it answers, so an
+    empty answer to ``POST /api/runs`` (the process died, the read timed out) does not mean that no run exists.
+    A tick records ``starting_at`` before the POST; the next tick looks in the overview for a run whose directive
+    (the instruction's first SUMMARY_CHARS) opens the milestone instruction and that started at or after the
+    marker, and adopts the earliest such run instead of putting a second organisation on the same milestone."""
+    try:
+        marker = datetime.fromisoformat(since)
+    except ValueError:
+        return None
+    found: list[tuple[datetime, str]] = []
+    for run, row in rows.items():
+        head = row.get("directive") or ""
+        if run in taken or not head or not instruction.startswith(head):
+            continue
+        try:
+            started = datetime.fromisoformat(str(row.get("started_at") or ""))
+            if started >= marker:
+                found.append((started, run))
+        except (ValueError, TypeError):  # no or unparseable start time, or naive against aware
+            continue
+    return min(found)[1] if found else None
 
 
 # ------------------------------------------------------------------ spend
@@ -245,14 +275,16 @@ def main() -> int:
             else:
                 log(f"{run}: budget question left open: api spend cap {cap} would be exceeded (spend {spend})")
         else:
-            with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
+            if not args.dry_run:
+                with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
             log(f"{run}: clarification question waits for the operator")
 
     # milestones
     ms = plan["milestones"]
     started = datetime.fromisoformat(state["started_at"]) if state["started_at"] else None
     within = started is None or now() < started + timedelta(days=args.days)
+    taken = {r["run"] for r in state["milestones"].values() if r.get("run")}
     for i, m in enumerate(ms):
         rec = state["milestones"].setdefault(m["id"], {"run": None, "merged": False})
         if rec["run"] is None:
@@ -261,17 +293,29 @@ def main() -> int:
             if not within:
                 log(f"{m['id']}: test window over, not started")
                 break
-            log(f"{m['id']}: starting run")
-            if args.dry_run:
+            if rec.get("starting_at"):  # an earlier tick asked for this run and never heard back
+                adopted = adopt_run(m["instruction"], rows, taken, rec["starting_at"])
+                if adopted:
+                    log(f"{m['id']}: adopting run {adopted}, started at {rec['starting_at']} without an answer")
+                    rec["run"] = adopted
+                    taken.add(adopted)
+            if rec["run"] is None:
+                log(f"{m['id']}: starting run")
+                if args.dry_run:
+                    break
+                rec["starting_at"] = now().isoformat(timespec="seconds")
+                save_state()  # the marker must outlive a tick that dies on the POST
+                res = api("/api/runs", {"base_branch": plan.get("base_branch", "main"), "instruction": m["instruction"]})
+                if not res.get("run"):
+                    log(f"{m['id']}: no run id came back; the next tick adopts the run if its DIRECTIVE was posted, else starts it")
+                    break
+                rec["run"] = res["run"]
+                taken.add(rec["run"])
+                if state["started_at"] is None:
+                    state["started_at"] = now().isoformat()
                 break
-            res = api("/api/runs", {"base_branch": plan.get("base_branch", "main"), "instruction": m["instruction"]})
-            if not res.get("run"):
-                log(f"{m['id']}: the run could not be started; retried next tick")
-                break
-            rec["run"] = res["run"]
             if state["started_at"] is None:
-                state["started_at"] = now().isoformat()
-            break
+                state["started_at"] = rec["starting_at"]
         row = rows.get(rec["run"]) or {}
         if row.get("state") != "finished":
             break  # still working (or waiting): nothing to do for later milestones

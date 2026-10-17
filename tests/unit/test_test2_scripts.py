@@ -61,8 +61,12 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
          "arguments": {"command": "pytest -q"}, "result": "1 passed", "is_error": False},
     ]) + "\n", encoding="utf-8")
     out = tmp_path / "report"
+    watchdog = tmp_path / "watchdog"
+    watchdog.mkdir()
+    (watchdog / "summary-20261017.json").write_text("{}", encoding="utf-8")
+    (watchdog / "summary-dryrun-20261017.json").write_text("{}", encoding="utf-8")  # a rehearsal, not an operating day
     monkeypatch.setattr(sys, "argv", ["collect.py", "--ledger", str(ledger), "--traces", str(tmp_path / "traces"),
-                                      "--repo", str(tmp_path / "no-repo"), "--out", str(out)])
+                                      "--repo", str(tmp_path / "no-repo"), "--watchdog", str(watchdog), "--out", str(out)])
     assert collect.main() == 0
     with (out / "submissions.csv").open(encoding="utf-8") as f:
         sub = list(csv.DictReader(f))[0]
@@ -73,6 +77,7 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["by_provider"] == {"gpt": {"turns": 1, "usd": 0.01}}
     assert summary["pauses"] == 1 and summary["commands"] == 1 and summary["submissions_claiming_unwritten_files"] == 1
+    assert summary["watchdog_days"] == 1
 
 
 def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_next_milestone(tmp_path, monkeypatch):
@@ -91,12 +96,15 @@ def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_
     def fake_api(path: str, body: dict | None = None) -> dict:
         calls.append((path, body))
         if path == "/api/overview":
-            return {"runs": [{"run": "r1", "state": "finished", "pr_url": pr, "cost_usd": 1.0}],
+            return {"runs": [{"run": "r1", "state": "finished", "pr_url": pr, "cost_usd": 1.0},
+                             {"run": "r0", "state": "waiting_question", "open_question": {"kind": "clarification", "id": "q1"}}],
                     "health": {"pauses": [], "errors": []}}
         if path == "/api/models":
             return {"models": [{"id": "m", "provider": "openai"}]}
         if path == "/api/runs/r1":
             return {"final_report": {"pr_url": pr, "delivery_error": None}, "usage_by_agent": [{"agent": "a", "usd": 2.5, "models": ["m"]}]}
+        if path == "/api/runs/r0":
+            return {"usage_by_agent": []}
         if path == "/api/runs":
             return {"run": "r2"}
         raise AssertionError(path)
@@ -113,6 +121,7 @@ def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8")) == before  # a rehearsal persists nothing
     assert merged == [] and not any(path == "/api/runs" for path, _ in calls)
     assert list(state_dir.glob("summary-dryrun-*.json")) and not list(state_dir.glob("summary-2*.json"))
+    assert not (state_dir / "questions.jsonl").exists()  # the operator's question log is not duplicated by rehearsals
 
     monkeypatch.setattr(sys, "argv", argv)
     assert wd.main() == 0
@@ -122,6 +131,8 @@ def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_
     assert ("/api/runs", {"base_branch": "main", "instruction": "two"}) in calls
     summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
     assert summary["api_spend_usd"] == 2.5 and summary["milestones"]["M1"]["merged"] is True
+    questions = (state_dir / "questions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(questions) == 1 and json.loads(questions[0])["run"] == "r0"
 
 
 def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_process_from_a_failing_one(tmp_path, monkeypatch):
@@ -141,6 +152,23 @@ def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_pr
 
     monkeypatch.setattr(wd.urllib.request, "urlopen", refused)
     assert wd.probe() == "down"
+    assert wd.api("/api/overview") == {}  # the process died mid-tick: the tick still ends with a summary
+    assert "/api/overview failed: <urlopen error connection refused>" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+
+    class CutOff:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"run": "r1'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: CutOff())
+    assert wd.api("/api/runs", {"instruction": "x"}) == {}
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+    assert wd.api("/api/overview") == {} and wd.probe() == "down"
 
 
 def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_summary(tmp_path, monkeypatch):
@@ -184,3 +212,46 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
     assert wd.main() == 0
     assert runs == [None, "1"]  # plain bootstrap declined (a live pid), then the forced restart
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1
+
+
+def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_starting_a_second_one(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    instruction = "AutoFactory M1: " + "x" * 600  # longer than the overview's directive excerpt
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": instruction}, {"id": "M2", "instruction": "two"}]}))
+    rows: list[dict] = []
+    starts: list[dict | None] = []
+
+    def fake_api(path: str, body: dict | None = None) -> dict:
+        if path == "/api/overview":
+            return {"runs": rows, "health": {"pauses": [], "errors": []}}
+        if path == "/api/runs":
+            starts.append(body)
+            return {}  # Runtime.start_run posted the DIRECTIVE, then the connection dropped
+        return {}
+
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", fake_api)
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    marker = state["milestones"]["M1"]["starting_at"]
+    assert len(starts) == 1 and state["milestones"]["M1"]["run"] is None and marker and state["started_at"] is None
+
+    # the next tick sees the run the lost start created (and an older run with the same instruction from before)
+    rows[:] = [{"run": "r-old", "state": "finished", "directive": instruction[:500], "started_at": "2026-01-01T00:00:00+00:00"},
+               {"run": "r-new", "state": "in_progress", "directive": instruction[:500], "started_at": "2099-01-01T00:00:00+00:00"},
+               {"run": "r-other", "state": "in_progress", "directive": "something else", "started_at": "2099-01-01T00:00:00+00:00"}]
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert len(starts) == 1  # no second run on the same milestone
+    assert state["milestones"]["M1"]["run"] == "r-new" and state["started_at"] == marker
+    assert "M2" not in state["milestones"] or state["milestones"]["M2"]["run"] is None
+
+    # a start that was never asked for is not adopted: a marker is required
+    assert wd.adopt_run("two", {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}, set(), "garbage") is None
+    assert wd.adopt_run("two", {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}, {"r-two"}, marker) is None

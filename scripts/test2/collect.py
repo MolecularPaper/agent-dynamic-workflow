@@ -172,7 +172,7 @@ def main() -> int:
         git_log = subprocess.run(["git", "-C", str(repo), "log", "--all", "--format=%h %aI %an %s", "--no-color"],
                                  capture_output=True, text=True).stdout
         (out / "git-log.txt").write_text(git_log, encoding="utf-8")
-    watchdog_summaries = sorted(Path(args.watchdog).expanduser().glob("summary-*.json")) if args.watchdog else []
+    watchdog_summaries = sorted(Path(args.watchdog).expanduser().glob("summary-2*.json")) if args.watchdog else []  # not the summary-dryrun-* rehearsals
     summary = {
         "runs": len(runs_rows), "finished": sum(r["finished"] for r in runs_rows),
         "cost_usd": round(sum(r["cost_usd"] for r in runs_rows), 4),
