@@ -50,7 +50,10 @@ git -C "$GAME_DIR" config user.email "adw-runtime@users.noreply.github.com" >/de
 #    조건은 설치 완료 표식이다: `bin/python`은 venv 생성 직후 생기므로, pip 단계가 실패하거나(set -e)
 #    watchdog의 BOOTSTRAP_TIMEOUT에 bash가 죽어 중단되면 인터프리터 존재만으로는 다음 실행이 설치를 건너뛴다.
 if [ ! -f "$VENV/.provisioned" ]; then
-  [ -x "$VENV/bin/python" ] || python3.11 -m venv "$VENV" 2>/dev/null || python3 -m venv "$VENV"
+  # An existing interpreter is reused only when pip came with it: `python -m venv` writes bin/python before
+  # ensurepip, so a creation interrupted in between would otherwise make every later bootstrap die on a missing
+  # bin/pip (set -e) before it reaches `adw serve`. Re-running venv on the directory repairs that.
+  { [ -x "$VENV/bin/python" ] && [ -x "$VENV/bin/pip" ]; } || python3.11 -m venv "$VENV" 2>/dev/null || python3 -m venv "$VENV"
   "$VENV/bin/pip" install -q --upgrade pip
   "$VENV/bin/pip" install -q pygame numpy pillow pytest ruff pyinstaller pyyaml
   touch "$VENV/.provisioned"

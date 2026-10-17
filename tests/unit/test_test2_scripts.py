@@ -553,9 +553,34 @@ def test_bootstrap_provisions_the_game_venv_until_the_install_actually_finished(
     script = ROOT / "scripts" / "test2" / "bootstrap.sh"
     text = script.read_text(encoding="utf-8")
     assert 'if [ ! -f "$VENV/.provisioned" ]; then' in text and 'touch "$VENV/.provisioned"' in text
-    assert '[ -x "$VENV/bin/python" ] || python3.11 -m venv' in text  # an existing interpreter is reused, not recreated
+    # an interpreter is reused only together with its pip: bin/python appears before ensurepip finishes
+    assert '{ [ -x "$VENV/bin/python" ] && [ -x "$VENV/bin/pip" ]; } || python3.11 -m venv' in text
     block = text[text.index('if [ ! -f "$VENV/.provisioned" ]'):]
     block = block[: block.index("fi\n") + 3]
     # the stamp is the last statement of the block: nothing after the install can be skipped by it
     assert block.rstrip().endswith('touch "$VENV/.provisioned"\nfi')
     assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
+
+
+def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {"run": "r1"})
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {"M1": {"run": "r1", "merged": False}}}), encoding="utf-8")
+    assert wd.main() == 0  # the operator's minimal repair parses: restarts/started_at/api_errors are filled, not KeyErrors
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state == {"milestones": {"M1": {"run": "r1", "merged": False}}, "started_at": None, "restarts": 0, "api_errors": 0}
+    assert list(state_dir.glob("summary-2*.json"))
+
+    for broken in ("[1, 2]", "null", '{"milestones": []}'):  # the wrong shape is left to the operator, like a half file
+        (state_dir / "state.json").write_text(broken, encoding="utf-8")
+        assert wd.main() == 1
+        assert (state_dir / "state.json").read_text(encoding="utf-8") == broken
+    assert "not an object with a milestones object" in (state_dir / "watchdog.log").read_text(encoding="utf-8")

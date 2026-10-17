@@ -302,11 +302,18 @@ def main() -> int:
         return 1
     state_path = STATE_DIR / "state.json"
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"started_at": None, "milestones": {}, "restarts": 0}
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
         # resetting to an empty state would dispatch M1 again on top of its running organisation
         log(f"state.json is unreadable ({exc}); leaving it untouched for the operator and skipping this tick")
         return 1
+    if not isinstance(state, dict) or not isinstance(state.get("milestones", {}), dict):
+        log("state.json is not an object with a milestones object; leaving it to the operator and skipping this tick")
+        return 1
+    # A file the operator repaired by hand parses but may lack a key: fill the defaults (a missing file starts from
+    # the same ones) rather than let every later tick die on a KeyError past the point where the summary is written.
+    for key, default in (("started_at", None), ("milestones", {}), ("restarts", 0), ("api_errors", 0)):
+        state.setdefault(key, default)
 
     def save_state() -> None:
         if args.dry_run:
