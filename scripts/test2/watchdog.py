@@ -314,6 +314,10 @@ def main() -> int:
     # the same ones) rather than let every later tick die on a KeyError past the point where the summary is written.
     for key, default in (("started_at", None), ("milestones", {}), ("restarts", 0), ("api_errors", 0)):
         state.setdefault(key, default)
+    for key in ("restarts", "api_errors"):  # counters used with +=: a value quoted by hand ("2") is a TypeError
+        if not isinstance(state[key], int) or isinstance(state[key], bool):
+            log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
+            state[key] = 0
 
     def save_state() -> None:
         if args.dry_run:
@@ -365,9 +369,21 @@ def main() -> int:
                        "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
         save_state()
         return 1
-    state["api_errors"] = 0
 
     overview = api("/api/overview")
+    if not overview:
+        # The probe passed and this call did not: the process died in between, or answered 4xx/5xx once. A successful
+        # overview always carries runs and health, so {} is a failure, never an idle dashboard. Giving up costs
+        # nothing (no rows means no approval, merge or dispatch) and keeps the day's observations: the healthy
+        # summary built from an empty view would replace the day's runs, spend, pauses, errors and ledger_mirror
+        # with zeros under a fresh ok_ts. It counts as a failing tick, so three in a row still force a restart.
+        state["api_errors"] = state.get("api_errors", 0) + 1
+        log("dashboard /api/overview gave nothing after a passing probe; giving up this tick")
+        write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
+                       "api_errors": state["api_errors"], "milestones": state["milestones"]})
+        save_state()
+        return 1
+    state["api_errors"] = 0
     rows = {r["run"]: r for r in overview.get("runs", [])}
     health = overview.get("health", {})
     models = api("/api/models")

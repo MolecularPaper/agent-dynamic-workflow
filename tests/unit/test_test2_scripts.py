@@ -502,6 +502,17 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     assert recovered["status"] == "ok" and recovered["api_errors"] == 0
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 0
 
+    # the probe passes but the overview call itself fails: the tick gives up instead of recording an empty "ok" view
+    before_lost = json.loads(path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {})
+    assert wd.main() == 1
+    lost = json.loads(path.read_text(encoding="utf-8"))
+    assert lost["status"] == "error" and lost["ok_ts"] == before_lost["ts"] and lost["runs"] == healthy["runs"]
+    assert lost["ledger_mirror"] == {"last_push": "t0"} and lost["api_spend_usd"] == before_lost["api_spend_usd"]
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 1  # counts towards the forced restart
+    assert "gave nothing after a passing probe" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
+
     path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
     assert wd.main() == 0
     again = json.loads(path.read_text(encoding="utf-8"))
@@ -589,6 +600,12 @@ def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, mon
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert "started_at='nope' is unusable" in log and "M1: state.json holds a NoneType here, not a record; operator needed" in log
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"] is None  # left as it was
+
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {}, "restarts": "2", "api_errors": "0"}), encoding="utf-8")
+    assert wd.main() == 0  # quoted counters are counted from 0 with a log line, not a TypeError on +=
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["restarts"] == 0 and state["api_errors"] == 0
+    assert "state.json restarts='2' is not a number; counting from 0" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
 
     for broken in ("[1, 2]", "null", '{"milestones": []}'):  # the wrong shape is left to the operator, like a half file
         (state_dir / "state.json").write_text(broken, encoding="utf-8")
