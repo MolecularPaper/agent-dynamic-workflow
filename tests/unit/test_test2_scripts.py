@@ -12,6 +12,7 @@ import sys
 import urllib.error
 from pathlib import Path
 
+import pytest
 import yaml
 
 from adw.domain.envelope import Envelope, MsgType, Usage
@@ -348,6 +349,18 @@ def test_watchdog_gh_failures_are_logged_and_read_as_not_ready(tmp_path, monkeyp
     assert "github GET /repos/o/g/pulls/7 failed: <urlopen error connection reset by peer>" in log
     assert "failed: timed out" in log and "merge o/g#7: failed" in log and "PUT /repos/o/g/pulls/7/merge failed" in log
 
+    class BodyDrops(io.RawIOBase):
+        def read(self, *args):
+            raise ConnectionResetError("connection reset while reading the error body")
+
+    def bad_gateway(*args, **kwargs):  # urllib does not pre-read the body: exc.read() is a socket read in the handler
+        raise urllib.error.HTTPError("https://api.github.com/x", 502, "Bad Gateway", None, BodyDrops())
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", bad_gateway)
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None and wd.api("/api/overview") == {}
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "github GET /repos/o/g/pulls/7 -> 502 <body unreadable>" in log and "dashboard /api/overview -> 502 <body unreadable>" in log
+
     monkeypatch.delenv("GITHUB_TOKEN")  # the gh CLI fallback
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "not json", ""))
     assert wd.gh("GET", "/repos/o/g/pulls/7") is None
@@ -377,3 +390,57 @@ def test_watchdog_child_processes_have_timeouts_and_the_fetch_never_prompts(tmp_
     log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
     assert "git fetch origin main" in log and "timed out after 300 s" in log
     assert "bootstrap --force timed out after 1800 s" in log
+
+
+def test_watchdog_runs_one_tick_at_a_time(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    held = (state_dir / "watchdog.lock").open("w")  # the previous hourly tick, still in its 62-minute recovery path
+    wd.fcntl.flock(held, wd.fcntl.LOCK_EX | wd.fcntl.LOCK_NB)
+    assert wd.main() == 1
+    assert not (state_dir / "state.json").exists() and not list(state_dir.glob("summary-*.json"))  # nothing overwritten
+    assert "a previous tick is still running; skipping this one" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    held.close()  # releases the lock
+    assert wd.main() == 0 and (state_dir / "state.json").exists()
+
+
+def test_watchdog_leaves_a_half_written_state_file_to_the_operator_and_writes_files_atomically(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    good = json.dumps({"started_at": "2026-10-17T00:00:00+00:00", "milestones": {"M1": {"run": "r1", "merged": False}}, "restarts": 0}, indent=2)
+    (state_dir / "state.json").write_text(good[: len(good) // 2], encoding="utf-8")  # a tick was killed mid-write
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 1
+    assert (state_dir / "state.json").read_text(encoding="utf-8") == good[: len(good) // 2]  # not reset: M1 would be dispatched again
+    assert not list(state_dir.glob("summary-*.json"))
+    assert "state.json is unreadable" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+
+    # the writer that prevents the half file in the first place: a cut-off write leaves the previous content whole
+    path = state_dir / "state.json"
+    path.write_text(good, encoding="utf-8")
+    original = Path.write_text
+
+    def cut_off(self, text, *args, **kwargs):
+        original(self, text[: len(text) // 2], *args, **kwargs)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(wd.Path, "write_text", cut_off)
+    with pytest.raises(OSError):
+        wd.write_json(path, {"started_at": None, "milestones": {}, "restarts": 9})
+    monkeypatch.setattr(wd.Path, "write_text", original)
+    assert path.read_text(encoding="utf-8") == good
+    wd.write_json(path, {"restarts": 9})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"restarts": 9} and not list(state_dir.glob("*.tmp"))

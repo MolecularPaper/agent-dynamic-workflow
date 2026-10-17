@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import http.client
 import json
 import os
 import subprocess
@@ -47,6 +49,24 @@ def log(msg: str) -> None:
         f.write(line + "\n")
 
 
+def write_json(path: Path, obj: dict) -> None:
+    """Write through a temporary file and rename it into place: a tick killed mid-write (cron, reboot, OOM, a full
+    disk) leaves the previous file whole instead of half of the new one, which no later tick could read."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def error_body(exc: urllib.error.HTTPError) -> str:
+    """The first 200 characters of an HTTP error's body. urllib does not pre-read it: ``exc.read()`` is a socket read
+    inside the handler, and a reset or a short read there must not escape the handler that was meant to swallow
+    the error. The status code is what matters; the body is a courtesy."""
+    try:
+        return exc.read().decode(errors="replace")[:200]
+    except (OSError, http.client.HTTPException, ValueError):
+        return "<body unreadable>"
+
+
 # ------------------------------------------------------------------ dashboard
 def api(path: str, body: dict | None = None) -> dict:
     """One dashboard call. Any failure is logged and answered with ``{}`` so a tick finishes: a 409 on an
@@ -61,7 +81,7 @@ def api(path: str, body: dict | None = None) -> dict:
         with urllib.request.urlopen(req, timeout=60) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as exc:
-        log(f"dashboard {path} -> {exc.code} {exc.read().decode(errors='replace')[:200]}")
+        log(f"dashboard {path} -> {exc.code} {error_body(exc)}")
         return {}
     except (urllib.error.URLError, OSError, ValueError) as exc:  # the process died or stopped answering mid-tick
         log(f"dashboard {path} failed: {exc}")
@@ -116,7 +136,7 @@ def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
                 raw = res.read().decode()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            log(f"github {method} {path} -> {exc.code} {exc.read().decode(errors='replace')[:200]}")
+            log(f"github {method} {path} -> {exc.code} {error_body(exc)}")
             return None
         except (urllib.error.URLError, OSError, ValueError) as exc:  # api.github.com is not loopback: reset, DNS, read timeout
             log(f"github {method} {path} failed: {exc}")
@@ -268,17 +288,31 @@ def main() -> int:
 
     plan = yaml.safe_load(Path(args.milestones).read_text(encoding="utf-8"))
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # One tick at a time: the down-recovery path (two bootstraps of up to BOOTSTRAP_TIMEOUT each) can outlast the
+    # hourly cron interval, and two ticks would each snapshot state.json and overwrite the other's run ids (a second
+    # run on the same milestone) while two bootstrap.sh fight over the pidfile. The lock is held until main returns.
+    lock = (STATE_DIR / "watchdog.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("a previous tick is still running; skipping this one")
+        return 1
     state_path = STATE_DIR / "state.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {"started_at": None, "milestones": {}, "restarts": 0}
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"started_at": None, "milestones": {}, "restarts": 0}
+    except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
+        # resetting to an empty state would dispatch M1 again on top of its running organisation
+        log(f"state.json is unreadable ({exc}); leaving it untouched for the operator and skipping this tick")
+        return 1
 
     def save_state() -> None:
         if args.dry_run:
             return  # a rehearsal never changes what the next real tick will do
-        state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_json(state_path, state)
 
     def write_summary(summary: dict) -> None:
         name = f"summary-{'dryrun-' if args.dry_run else ''}{now():%Y%m%d}.json"
-        (STATE_DIR / name).write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_json(STATE_DIR / name, summary)
 
     status = probe()
     if status == "down":
