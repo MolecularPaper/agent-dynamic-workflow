@@ -27,6 +27,7 @@ import yaml
 DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
 STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "watchdog"
 API_PROVIDERS = {"openai", "gemini", "xai"}  # 과금 상한에 포함되는 프로바이더(Claude 구독은 제외)
+FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
 
 
 def now() -> datetime:
@@ -43,19 +44,39 @@ def log(msg: str) -> None:
 
 # ------------------------------------------------------------------ dashboard
 def api(path: str, body: dict | None = None) -> dict:
+    """One dashboard call. An HTTP error is logged and answered with ``{}`` so a tick finishes: a 409 on an
+    answer (the question was answered elsewhere since the poll) or a 400/500 on one run must not stop the
+    budget approvals, merges and the daily summary for every other run."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(DASHBOARD + path, data=data, method="POST" if body is not None else "GET",
                                  headers={"Content-Type": "application/json"} if body is not None else {})
-    with urllib.request.urlopen(req, timeout=60) as res:
-        return json.loads(res.read().decode())
-
-
-def alive() -> bool:
     try:
-        api("/api/overview")
-        return True
+        with urllib.request.urlopen(req, timeout=60) as res:
+            return json.loads(res.read().decode())
+    except urllib.error.HTTPError as exc:
+        log(f"dashboard {path} -> {exc.code} {exc.read().decode(errors='replace')[:200]}")
+        return {}
+
+
+def probe() -> str:
+    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens). The two failures
+    need different cures: a dead process is restarted by bootstrap, a live but failing one is left alone for a
+    few ticks and then restarted by force."""
+    try:
+        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
+            json.loads(res.read().decode())
+        return "ok"
+    except urllib.error.HTTPError as exc:
+        log(f"dashboard answers /api/overview with {exc.code}")
+        return "error"
     except (urllib.error.URLError, OSError, ValueError):
-        return False
+        return "down"
+
+
+def bootstrap(script: str, force: bool) -> None:
+    env = {**os.environ, "FORCE_RESTART": "1"} if force else os.environ.copy()
+    subprocess.run(["bash", script], check=False, env=env)
+    time.sleep(10)
 
 
 # ------------------------------------------------------------------ github
@@ -161,16 +182,37 @@ def main() -> int:
     state_path = STATE_DIR / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {"started_at": None, "milestones": {}, "restarts": 0}
 
-    if not alive():
+    def save_state() -> None:
+        if args.dry_run:
+            return  # a rehearsal never changes what the next real tick will do
+        state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def write_summary(summary: dict) -> None:
+        name = f"summary-{'dryrun-' if args.dry_run else ''}{now():%Y%m%d}.json"
+        (STATE_DIR / name).write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    status = probe()
+    if status == "down":
         log("dashboard unreachable: running bootstrap")
         if not args.dry_run:
-            subprocess.run(["bash", args.bootstrap], check=False)
-            time.sleep(10)
-        state["restarts"] += 1
-        if not alive():
-            log("still unreachable after bootstrap; giving up this tick")
-            state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))
-            return 1
+            bootstrap(args.bootstrap, force=False)
+            state["restarts"] += 1
+        status = probe()
+    elif status == "error":
+        state["api_errors"] = state.get("api_errors", 0) + 1
+        if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
+            log(f"dashboard failed {state['api_errors']} ticks in a row: forcing a restart")
+            bootstrap(args.bootstrap, force=True)
+            state["restarts"] += 1
+            state["api_errors"] = 0
+            status = probe()
+    if status != "ok":
+        log(f"dashboard {status}; giving up this tick")
+        write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
+                       "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
+        save_state()
+        return 1
+    state["api_errors"] = 0
 
     overview = api("/api/overview")
     rows = {r["run"]: r for r in overview.get("runs", [])}
@@ -214,7 +256,10 @@ def main() -> int:
             if args.dry_run:
                 break
             res = api("/api/runs", {"base_branch": plan.get("base_branch", "main"), "instruction": m["instruction"]})
-            rec["run"] = res.get("run")
+            if not res.get("run"):
+                log(f"{m['id']}: the run could not be started; retried next tick")
+                break
+            rec["run"] = res["run"]
             if state["started_at"] is None:
                 state["started_at"] = now().isoformat()
             break
@@ -235,19 +280,22 @@ def main() -> int:
             log(f"{m['id']}: PR #{number} not mergeable yet: {why}")
             break
         if why == "already merged" or merge_pr(args.repo, number, args.dry_run):
+            if args.dry_run:
+                log(f"{m['id']}: [dry-run] would record PR #{number} as merged and start the next milestone")
+                break  # nothing happened: the real tick decides
             rec["merged"] = True
             rec["pr"] = number
             continue  # the next milestone starts in this tick
         break
 
     summary = {
-        "ts": now().isoformat(), "api_spend_usd": spend, "cap_usd": cap, "restarts": state["restarts"],
+        "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "restarts": state["restarts"],
         "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
         "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
         "milestones": state["milestones"],
     }
-    (STATE_DIR / f"summary-{now():%Y%m%d}.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_summary(summary)
+    save_state()
     log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
     return 0
 

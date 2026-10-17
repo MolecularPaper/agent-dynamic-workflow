@@ -2,7 +2,8 @@
 # watchdog.py가 순서대로 run을 투입한다: 앞 run이 finished이고 그 PR이 병합되면 다음 항목을 시작한다.
 project: adw-autofactory
 base_branch: main
-budget_usd_per_run: 60
+# run 예산은 이 파일이 아니라 게임 저장소 .adw/config.yaml의 workflow.budget_usd(60)가 정한다: POST /api/runs는
+# 지시문과 기준 브랜치만 받는다. 예산 QUESTION이 뜨면 watchdog이 아래 증액을 상한까지 자동 승인한다.
 budget_increase_usd: 30          # 예산 QUESTION 자동 응답 증액
 api_spend_cap_usd: 500           # API 키 프로바이더(openai·gemini·xai) 누계 상한. Claude(구독)는 제외
 milestones:

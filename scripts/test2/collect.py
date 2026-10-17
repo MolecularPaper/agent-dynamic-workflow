@@ -63,15 +63,17 @@ def main() -> int:
     # model -> provider from the trace turn_start records (the catalog is not needed here)
     trace_root = Path(args.traces).expanduser()
     model_provider: dict[str, str] = {}
-    writes: dict[tuple[str, str], set[str]] = defaultdict(set)  # (run, work_item) -> files written through tools
+    # (run, agent) -> files an agent wrote through the tools. The audit records carry run/agent/tool/target only
+    # (agents/factory.py), so the match with a SUBMISSION is by its sender, not by work item.
+    writes: dict[tuple[str, str], set[str]] = defaultdict(set)
     for tf in sorted(trace_root.glob("*/*.jsonl")) if trace_root.is_dir() else []:
         run = tf.parent.name
         for rec in read_jsonl(tf):
             k = rec.get("k")
             if k == "turn_start" and rec.get("model"):
                 model_provider[rec["model"]] = rec.get("provider", "?")
-            if k == "audit" and rec.get("tool") in ("write_file", "edit_file", "create_file"):
-                writes[(run, str(rec.get("work_item")))].add(str(rec.get("target")))
+            if k == "audit" and rec.get("tool") in ("write_file", "edit_file", "delete_file"):  # tools/fs.py
+                writes[(run, str(rec.get("agent")))].add(str(rec.get("target")))
             if k == "tool_result" and rec.get("name") == "run_command":
                 result = str(rec.get("result", ""))
                 commands_rows.append({"run": run, "agent": rec.get("agent"), "work_item": rec.get("work_item"),
@@ -125,7 +127,7 @@ def main() -> int:
                                          "summary": e.get("summary", "")[:200]})
             elif t == "SUBMISSION":
                 claimed = (e.get("payload") or {}).get("files_changed") or []
-                actual = writes.get((run, str(e.get("work_item"))), set())
+                actual = writes.get((run, str(e.get("sender"))), set())
                 subs_rows.append({"run": run, "ts": e.get("ts"), "sender": e.get("sender"), "work_item": e.get("work_item"),
                                   "claimed_files": len(claimed), "written_files": len(actual),
                                   "claimed_not_written": len(set(map(str, claimed)) - actual),
@@ -146,11 +148,11 @@ def main() -> int:
             t = e.get("type")
             if t == "SUBMISSION":
                 row["submissions"] += 1
-            elif t == "REVIEW":
+            elif t == "REVIEW":  # a feedback round is a REVIEW whose verdict is FEEDBACK (domain/envelope.py)
                 row["reviews"] += 1
                 row["last_verdict"] = e.get("verdict") or (e.get("payload") or {}).get("verdict")
-            elif t == "FEEDBACK":
-                row["feedback"] += 1
+                if row["last_verdict"] == "FEEDBACK":
+                    row["feedback"] += 1
         items_rows.extend(per_item.values())
 
     write_csv(out / "runs.csv", runs_rows, list(runs_rows[0].keys()) if runs_rows else ["run"])

@@ -5,6 +5,7 @@
 # 환경 변수:
 #   ADW_REPO      ADW 저장소 경로(기본: 이 스크립트의 저장소)   GAME_REPO_URL  게임 저장소 URL(필수, 첫 실행)
 #   TEST2_HOME    작업 디렉터리(기본 ~/adw-test2)                 ADW_HOME       ADW 홈(기본 ~/.adw)
+#   FORCE_RESTART=1  살아 있는 서빙 프로세스를 멈추고 다시 띄운다(watchdog이 API 오류가 이어질 때 쓴다)
 set -euo pipefail
 ADW_REPO=${ADW_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 TEST2_HOME=${TEST2_HOME:-$HOME/adw-test2}
@@ -15,8 +16,24 @@ LOGS=$ADW_HOME/logs
 PIDFILE=$TEST2_HOME/serve.pid
 mkdir -p "$TEST2_HOME" "$LOGS"
 
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  echo "adw serve already running (pid $(cat "$PIDFILE"))"; exit 0
+pid_is_adw() {  # a pid from the file that now belongs to another program (pid reuse) is not our process
+  [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' <"/proc/$1/cmdline" | grep -q 'adw'
+}
+if [ -f "$PIDFILE" ]; then
+  PID=$(cat "$PIDFILE")
+  if kill -0 "$PID" 2>/dev/null && pid_is_adw "$PID"; then
+    if [ "${FORCE_RESTART:-0}" = "1" ]; then
+      echo "stopping adw serve (pid $PID) for a forced restart"
+      kill "$PID" 2>/dev/null || true
+      for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+      kill -0 "$PID" 2>/dev/null && kill -9 "$PID" 2>/dev/null
+      rm -f "$PIDFILE"
+    else
+      echo "adw serve already running (pid $PID)"; exit 0
+    fi
+  else
+    rm -f "$PIDFILE"  # stale: the process is gone or the pid was reused
+  fi
 fi
 
 # 1. 게임 저장소: 없으면 clone(원장 미러 복원은 adw serve 시작 시 자동)

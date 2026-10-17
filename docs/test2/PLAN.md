@@ -17,7 +17,7 @@
 
 ## 2. 환경
 - ADW: `messenger.type: file` + 원장 미러, `workflow.auto_resume`, 프로바이더별 정지, 트레이스(PR #10). 설정 초안은 1단계에서 게임 저장소의 `.adw/config.yaml`에 기록한다.
-- 프로바이더: Claude(Claude Code 구독 로그인, Management), OpenAI·Gemini·xAI(API 키, 하위 계층). API 과금 상한 500 USD(`milestones.yaml`의 `api_spend_cap_usd`).
+- 프로바이더: Claude(Claude Code 구독 로그인, Management), OpenAI·Gemini·xAI(API 키, 하위 계층). API 과금 상한 500 USD(`milestones.yaml`의 `api_spend_cap_usd`). run 예산은 게임 저장소 `.adw/config.yaml`의 `workflow.budget_usd`(60 USD)이며, 예산 질문은 watchdog이 `budget_increase_usd`(30 USD)씩 상한까지 자동 승인한다.
 - 운영: `scripts/test2/bootstrap.sh`(기동), `watchdog.py`(매시), `collect.py`(집계). 환경 비밀값·허용 도메인은 운영자가 세션 환경 설정에 등록한다(값은 채팅·저장소에 기록하지 않는다).
 
 ## 3. 단계
