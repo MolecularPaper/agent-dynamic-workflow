@@ -79,7 +79,12 @@ def api(path: str, body: dict | None = None) -> dict:
                                  headers={"Content-Type": "application/json"} if body is not None else {})
     try:
         with urllib.request.urlopen(req, timeout=60) as res:
-            return json.loads(res.read().decode())
+            parsed = json.loads(res.read().decode())
+        if not isinstance(parsed, dict):  # not this dashboard: json_response always sends an object, so something
+            # else holds the port (or ADW_DASHBOARD points elsewhere). A failure, not a view to walk with .get().
+            log(f"dashboard {path} answered a {type(parsed).__name__}, not an object")
+            return {}
+        return parsed
     except urllib.error.HTTPError as exc:
         log(f"dashboard {path} -> {exc.code} {error_body(exc)}")
         return {}
@@ -96,7 +101,10 @@ def probe() -> str:
     few ticks and then restarted by force."""
     try:
         with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
-            json.loads(res.read().decode())
+            parsed = json.loads(res.read().decode())
+        if not isinstance(parsed, dict):  # a listener on the port that is not this dashboard: it answers, wrongly
+            log(f"dashboard answers /api/overview with a {type(parsed).__name__}, not an object")
+            return "error"
         return "ok"
     except urllib.error.HTTPError as exc:
         log(f"dashboard answers /api/overview with {exc.code}")

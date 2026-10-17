@@ -197,6 +197,20 @@ def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_pr
     assert wd.api("/api/overview") == {} and wd.probe() == "down"
     monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: ShortBody())
     assert wd.api("/api/overview") == {} and wd.probe() == "down"  # the body stopped short of its Content-Length
+
+    class NotThisDashboard:  # something else holds the port and answers 200 with a JSON array
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'[{"not": "an overview"}]'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: NotThisDashboard())
+    assert wd.api("/api/overview") == {} and wd.probe() == "error"  # a failure to log and escalate, not a view to .get()
+    assert "answered a list, not an object" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
     assert "IncompleteRead(1 bytes read, 190 more expected)" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
 
 
