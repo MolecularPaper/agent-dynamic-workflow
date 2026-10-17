@@ -456,7 +456,7 @@ def main() -> int:
         if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
             log(f"{m['id']}: state.json holds a {type(rec).__name__} here, not a record; operator needed")
             break
-        rec.setdefault("run", None)  # a record cleared by hand to re-dispatch the milestone
+        rec.setdefault("run", None)  # a record cleared by hand ("run": null) to re-dispatch the milestone
         rec.setdefault("merged", False)
         if rec["run"] is None:
             if i > 0 and not state["milestones"].get(ms[i - 1]["id"], {}).get("merged"):
@@ -485,12 +485,14 @@ def main() -> int:
                     log(f"{m['id']}: no run id came back; the next tick adopts the run if its DIRECTIVE was posted, else starts it")
                     break
                 rec["run"] = res["run"]
+                rec.pop("starting_at", None)  # answered: the marker means only a start whose answer was lost
                 taken.add(rec["run"])
                 if state["started_at"] is None:
                     state["started_at"] = now().isoformat()
                 break
             if state["started_at"] is None:
                 state["started_at"] = rec["starting_at"]
+            rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
         row = rows.get(rec["run"]) or {}
         if row.get("state") != "finished":
             break  # still working (or waiting): nothing to do for later milestones

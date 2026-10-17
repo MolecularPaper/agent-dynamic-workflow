@@ -317,8 +317,17 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
     assert wd.main() == 0
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert len(starts) == 1  # no second run on the same milestone
-    assert state["milestones"]["M1"]["run"] == "r-new" and state["started_at"] == marker
+    assert state["milestones"]["M1"] == {"run": "r-new", "merged": False} and state["started_at"] == marker  # marker consumed
     assert "M2" not in state["milestones"] or state["milestones"]["M2"]["run"] is None
+
+    # the marker is gone once the run is recorded: when the operator clears "run" to re-dispatch the milestone (r-new
+    # stalled), the next tick starts a fresh run instead of adopting r-new again and reverting the edit
+    state["milestones"]["M1"]["run"] = None
+    (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert len(starts) == 2 and state["milestones"]["M1"]["run"] is None  # a new start was asked for (its answer was lost too)
+    assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-new") == 1  # not adopted a second time
 
     # a start that was never asked for is not adopted: a marker is required
     assert wd.adopt_run("two", {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}, set(), "garbage") is None
@@ -627,7 +636,7 @@ def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, mon
     (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-17", "milestones": {"M1": {}}, "restarts": 0}), encoding="utf-8")
     assert wd.main() == 0  # the date is read as UTC and the cleared record is re-dispatched, not a TypeError/KeyError
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    assert state["milestones"]["M1"] == {"run": "r1", "merged": False, "starting_at": state["milestones"]["M1"]["starting_at"]}
+    assert state["milestones"]["M1"] == {"run": "r1", "merged": False}  # an answered start leaves no starting_at marker
     (state_dir / "state.json").write_text(json.dumps({"started_at": "nope", "milestones": {"M1": None}, "restarts": 0}), encoding="utf-8")
     assert wd.main() == 0  # the tick still finishes: the window is not enforced and the null record waits for the operator
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
