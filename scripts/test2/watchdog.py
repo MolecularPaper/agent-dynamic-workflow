@@ -1,0 +1,539 @@
+"""ADW 2차 테스트 감시자(매시 1회 실행).
+
+- 서빙 프로세스 생존 확인(죽었으면 bootstrap.sh로 재기동)
+- 대시보드 API로 run 상태 수집: 예산 QUESTION 자동 응답(API 누계 < 상한), 명확화 QUESTION은 운영자 기록으로 남김
+- 끝난 마일스톤 run의 PR이 CI 통과·병합 가능이면 병합하고 다음 마일스톤 run 투입
+- 프로바이더 정지·오류·원장 미러 상태를 일일 요약 JSON에 기록
+
+표준 라이브러리만 사용한다. GitHub 호출은 GITHUB_TOKEN(REST)이 있으면 urllib, 없으면 `gh api`를 쓴다.
+사용: python scripts/test2/watchdog.py --milestones scripts/test2/milestones.yaml --repo OWNER/NAME [--game-dir DIR] [--dry-run]
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
+STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "watchdog"
+# Billed through a subscription, not an API key: the only usage left out of the API spend cap. Everything else
+# counts, including a provider named differently in .adw/config.yaml and a model the catalog does not know, so a
+# naming mismatch fails towards the cap, never away from it (the budget answers have no server-side cap).
+SUBSCRIPTION_PROVIDERS = {"anthropic"}
+FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
+BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
+FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def log(msg: str) -> None:
+    line = f"{now().isoformat(timespec='seconds')} {msg}"
+    print(line)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with (STATE_DIR / "watchdog.log").open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def write_json(path: Path, obj: dict) -> None:
+    """Write through a temporary file and rename it into place: a tick killed mid-write (cron, reboot, OOM, a full
+    disk) leaves the previous file whole instead of half of the new one, which no later tick could read."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def error_body(exc: urllib.error.HTTPError) -> str:
+    """The first 200 characters of an HTTP error's body. urllib does not pre-read it: ``exc.read()`` is a socket read
+    inside the handler, and a reset or a short read there must not escape the handler that was meant to swallow
+    the error. The status code is what matters; the body is a courtesy."""
+    try:
+        return exc.read().decode(errors="replace")[:200]
+    except (OSError, http.client.HTTPException, ValueError):
+        return "<body unreadable>"
+
+
+def overview_shaped(body: object) -> bool:
+    """Whether a body is this dashboard's overview: the handler always sends ``runs`` (a list) and ``health`` (an
+    object). Anything else, however truthy ({"status": "ok"}, {"detail": "Not Found"}), is some other listener on the
+    port or a wrong ADW_DASHBOARD, and must be read as a failure rather than walked with .get()."""
+    return isinstance(body, dict) and isinstance(body.get("runs"), list) and isinstance(body.get("health", {}), dict)
+
+
+# ------------------------------------------------------------------ dashboard
+def api(path: str, body: dict | None = None) -> dict:
+    """One dashboard call. Any failure is logged and answered with ``{}`` so a tick finishes: a 409 on an
+    answer (the question was answered elsewhere since the poll) or a 400/500 on one run must not stop the
+    budget approvals, merges and the daily summary for every other run, and a process that dies or hangs
+    mid-tick (connection refused or reset, the 60 s timeout, a cut-off body) is what the next tick's probe
+    is for. An empty answer to ``POST /api/runs`` is reconciled by ``adopt_run`` on the next tick."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(DASHBOARD + path, data=data, method="POST" if body is not None else "GET",
+                                 headers={"Content-Type": "application/json"} if body is not None else {})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            parsed = json.loads(res.read().decode())
+        if not isinstance(parsed, dict):  # not this dashboard: json_response always sends an object, so something
+            # else holds the port (or ADW_DASHBOARD points elsewhere). A failure, not a view to walk with .get().
+            log(f"dashboard {path} answered a {type(parsed).__name__}, not an object")
+            return {}
+        return parsed
+    except urllib.error.HTTPError as exc:
+        log(f"dashboard {path} -> {exc.code} {error_body(exc)}")
+        return {}
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        # the process died or stopped answering mid-tick: refused, reset, the 60 s timeout, a cut-off JSON body, or a
+        # body shorter than its Content-Length (IncompleteRead is an HTTPException, not an OSError)
+        log(f"dashboard {path} failed: {exc}")
+        return {}
+
+
+def probe() -> str:
+    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens). The two failures
+    need different cures: a dead process is restarted by bootstrap, a live but failing one is left alone for a
+    few ticks and then restarted by force."""
+    try:
+        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
+            parsed = json.loads(res.read().decode())
+        if not overview_shaped(parsed):  # a listener on the port that is not this dashboard: it answers, wrongly
+            log(f"dashboard answers /api/overview with a {type(parsed).__name__} that is not an overview")
+            return "error"
+        return "ok"
+    except urllib.error.HTTPError as exc:
+        log(f"dashboard answers /api/overview with {exc.code}")
+        return "error"
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        return "down"
+
+
+def bootstrap(script: str, force: bool) -> int:
+    """Run bootstrap.sh and record what it said. Whether it declined ("already running"), relaunched, or failed
+    outright (no adw, no GAME_REPO_URL, a uv/git/pip error) is the only trace the operator gets of a restart, and
+    the forced-restart escalation rests on that line."""
+    env = {**os.environ, "FORCE_RESTART": "1"} if force else os.environ.copy()
+    try:
+        proc = subprocess.run(["bash", script], check=False, env=env, capture_output=True, text=True, timeout=BOOTSTRAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log(f"bootstrap{' --force' if force else ''} timed out after {BOOTSTRAP_TIMEOUT} s and was killed")
+        return -1
+    tail = " | ".join((proc.stdout + proc.stderr).strip().splitlines()[-3:])
+    log(f"bootstrap{' --force' if force else ''} exit={proc.returncode}: {tail[:300]}")
+    time.sleep(10)
+    return proc.returncode
+
+
+# ------------------------------------------------------------------ github
+def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
+    """One GitHub call. Any failure is logged and answered with ``None``, which pr_ready reads as "pr lookup failed"
+    and merge_pr as not merged, so a reset, a DNS failure, the read timeout or a cut-off body on api.github.com (the
+    longest network path of a tick, taken every hour while a milestone PR waits for CI) costs that call, not the
+    tick's log, summary and state."""
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        req = urllib.request.Request("https://api.github.com" + path, method=method,
+                                     data=json.dumps(body).encode() if body else None,
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                raw = res.read().decode()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            log(f"github {method} {path} -> {exc.code} {error_body(exc)}")
+            return None
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+            # api.github.com is not loopback: reset, DNS, the read timeout, a cut-off or short body
+            log(f"github {method} {path} failed: {exc}")
+            return None
+    cmd = ["gh", "api", "-X", method, path]
+    if body:
+        for k, v in body.items():
+            cmd += ["-f", f"{k}={v}"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:  # a hung CLI, or no gh binary at all
+        log(f"gh api {method} {path} failed: {exc}")
+        return None
+    if proc.returncode != 0:
+        log(f"gh api {method} {path} failed: {proc.stderr.strip()[:200]}")
+        return None
+    try:
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+    except ValueError as exc:
+        log(f"gh api {method} {path} returned no JSON: {exc}")
+        return None
+
+
+def pr_number(pr_url: str) -> int | None:
+    try:
+        return int(pr_url.rstrip("/").rsplit("/", 1)[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def pr_ready(repo: str, number: int) -> tuple[bool, str]:
+    pr = gh("GET", f"/repos/{repo}/pulls/{number}")
+    if not isinstance(pr, dict):
+        return False, "pr lookup failed"
+    if pr.get("merged"):
+        return True, "already merged"
+    if pr.get("state") != "open":
+        return False, f"state {pr.get('state')}"
+    if pr.get("mergeable") is False:
+        return False, "merge conflict"
+    checks = gh("GET", f"/repos/{repo}/commits/{pr['head']['sha']}/check-runs")
+    runs = checks.get("check_runs", []) if isinstance(checks, dict) else []
+    if not runs:
+        return False, "no check runs yet"
+    pending = [c["name"] for c in runs if c["status"] != "completed"]
+    failed = [c["name"] for c in runs if c["status"] == "completed" and c["conclusion"] not in ("success", "neutral", "skipped")]
+    if pending:
+        return False, f"checks pending: {pending}"
+    if failed:
+        return False, f"checks failed: {failed}"
+    return True, "green"
+
+
+def merge_pr(repo: str, number: int, dry_run: bool) -> bool:
+    if dry_run:
+        log(f"[dry-run] would merge {repo}#{number}")
+        return True
+    res = gh("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "merge"})
+    ok = isinstance(res, dict) and bool(res.get("merged"))
+    log(f"merge {repo}#{number}: {'ok' if ok else 'failed'}")
+    return ok
+
+
+# ------------------------------------------------------------------ runs
+def adopt_run(instruction: str, rows: dict[str, dict], taken: set[str], since: str) -> str | None:
+    """The run of a start whose answer was lost. ``Runtime.start_run`` posts the DIRECTIVE before it answers, so an
+    empty answer to ``POST /api/runs`` (the process died, the read timed out) does not mean that no run exists.
+    A tick records ``starting_at`` before the POST; the next tick looks in the overview for a run whose directive
+    (the instruction's first SUMMARY_CHARS) opens the milestone instruction and that started at or after the
+    marker, and adopts the earliest such run instead of putting a second organisation on the same milestone."""
+    try:
+        marker = datetime.fromisoformat(str(since))  # the marker is hand-editable: a number is a TypeError here
+        marker = marker if marker.tzinfo else marker.replace(tzinfo=UTC)  # a bare date would never match an aware row
+    except (TypeError, ValueError):
+        return None
+    found: list[tuple[datetime, str]] = []
+    for run, row in rows.items():
+        head = row.get("directive") or ""
+        if run in taken or not head or not instruction.startswith(head):
+            continue
+        try:
+            started = datetime.fromisoformat(str(row.get("started_at") or ""))
+            if started >= marker:
+                found.append((started, run))
+        except (ValueError, TypeError):  # no or unparseable start time, or naive against aware
+            continue
+    return min(found)[1] if found else None
+
+
+def refresh_base(game_dir: str, base: str) -> bool:
+    """Bring the clone's view of the base up to date before a run branches off it. Milestone PRs are merged on
+    GitHub (merge_pr) and nothing in the runtime fetches the base: Runtime.start_run records ``base_branch`` as
+    given and _build_context runs ``git branch <work> <base>`` in the clone, so a bare ``main`` would stay at the
+    clone-time commit and the next milestone would start without the previous one's code and conflict with it.
+    A remote-tracking base (``origin/main``; the runtime resolves it and records the PR base as ``main``) is
+    current after one fetch. A failed fetch defers the start: a late run beats one on a stale base."""
+    if "/" not in base:
+        log(f"base {base!r} is a local branch and is not refreshed from the remote: use origin/<branch>")
+        return True
+    remote, branch = base.split("/", 1)
+    try:
+        proc = subprocess.run(["git", "-C", game_dir, "fetch", "--quiet", remote, branch], check=False,
+                              capture_output=True, text=True, timeout=FETCH_TIMEOUT,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})  # never block on a credential prompt
+    except subprocess.TimeoutExpired:
+        log(f"git fetch {remote} {branch} in {game_dir} timed out after {FETCH_TIMEOUT} s; the run waits for the next tick")
+        return False
+    if proc.returncode != 0:
+        log(f"git fetch {remote} {branch} in {game_dir} failed ({proc.returncode}): {proc.stderr.strip()[-200:]}")
+        return False
+    return True
+
+
+# ------------------------------------------------------------------ spend
+def provider_of_models(models: dict) -> dict[str, str]:
+    table: dict[str, str] = {}
+    for m in models.get("models", []) if isinstance(models, dict) else []:
+        if isinstance(m, dict) and "id" in m and "provider" in m:
+            table[m["id"]] = m["provider"]
+    return table
+
+
+def api_spend(details: list[dict], model_provider: dict[str, str]) -> tuple[float, set[str]]:
+    """API spend so far and the model ids the catalog does not map to a provider. Fail safe: only a row billed
+    entirely to subscription providers is left out; a row with an unknown model, no model at all, or a mix is
+    counted in full."""
+    total = 0.0
+    unknown: set[str] = set()
+    for d in details:
+        for row in d.get("usage_by_agent", []):
+            models = row.get("models") or []
+            unknown.update(m for m in models if m not in model_provider)
+            providers = {model_provider.get(m, "?") for m in models}
+            if not providers or providers - SUBSCRIPTION_PROVIDERS:
+                total += float(row.get("usd", 0))
+    return round(total, 4), unknown
+
+
+# ------------------------------------------------------------------ main
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--milestones", required=True)
+    ap.add_argument("--repo", required=True, help="OWNER/NAME of the game repository")
+    ap.add_argument("--bootstrap", default=str(Path(__file__).with_name("bootstrap.sh")))
+    ap.add_argument("--game-dir", default=str(Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "adw-autofactory"),
+                    help="the game clone adw serve runs in (bootstrap.sh's GAME_DIR); its base is fetched before a run starts")
+    ap.add_argument("--days", type=int, default=14)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    plan = yaml.safe_load(Path(args.milestones).read_text(encoding="utf-8"))
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # One tick at a time: the down-recovery path (two bootstraps of up to BOOTSTRAP_TIMEOUT each) can outlast the
+    # hourly cron interval, and two ticks would each snapshot state.json and overwrite the other's run ids (a second
+    # run on the same milestone) while two bootstrap.sh fight over the pidfile. The lock is held until main returns.
+    lock = (STATE_DIR / "watchdog.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("a previous tick is still running; skipping this one")
+        return 1
+    state_path = STATE_DIR / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
+        # resetting to an empty state would dispatch M1 again on top of its running organisation
+        log(f"state.json is unreadable ({exc}); leaving it untouched for the operator and skipping this tick")
+        return 1
+    if not isinstance(state, dict) or not isinstance(state.get("milestones", {}), dict):
+        log("state.json is not an object with a milestones object; leaving it to the operator and skipping this tick")
+        return 1
+    # A file the operator repaired by hand parses but may lack a key: fill the defaults (a missing file starts from
+    # the same ones) rather than let every later tick die on a KeyError past the point where the summary is written.
+    for key, default in (("started_at", None), ("milestones", {}), ("restarts", 0), ("api_errors", 0)):
+        state.setdefault(key, default)
+    for key in ("restarts", "api_errors"):  # counters used with +=: a value quoted by hand ("2") is a TypeError
+        if not isinstance(state[key], int) or isinstance(state[key], bool):
+            log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
+            state[key] = 0
+
+    def save_state() -> None:
+        if args.dry_run:
+            return  # a rehearsal never changes what the next real tick will do
+        write_json(state_path, state)
+
+    def write_summary(summary: dict) -> None:
+        """Merge into the day's file. A tick that gives up early carries only status/restarts/api_errors, and
+        replacing the file would drop the runs, spend, pauses, errors and ledger_mirror an earlier tick recorded
+        (the mirror and error state live nowhere else). ``ok_ts`` names the tick those rich fields came from."""
+        path = STATE_DIR / f"summary-{'dryrun-' if args.dry_run else ''}{now():%Y%m%d}.json"
+        kept: dict = {}
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                kept = loaded if isinstance(loaded, dict) else {}
+            except ValueError:
+                kept = {}
+        ok_ts = summary["ts"] if summary.get("status") == "ok" else kept.get("ok_ts")
+        write_json(path, {**kept, **summary, "ok_ts": ok_ts})
+
+    status = probe()
+    if status == "down":
+        # "down" covers a closed port and a 60 s timeout alike (TimeoutError is an OSError), so the process may be
+        # alive and wedged: when the plain bootstrap declines ("already running") the dashboard is still down and
+        # the same tick stops that process and starts a new one. Only a restart that brought it back is counted.
+        log("dashboard unreachable: running bootstrap")
+        if not args.dry_run:
+            bootstrap(args.bootstrap, force=False)
+            status = probe()
+            if status != "ok":
+                log("bootstrap did not bring the dashboard back: forcing a restart")
+                bootstrap(args.bootstrap, force=True)
+                status = probe()
+            if status == "ok":
+                state["restarts"] += 1
+    elif status == "error":
+        state["api_errors"] = state.get("api_errors", 0) + 1
+        if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
+            log(f"dashboard failed {state['api_errors']} ticks in a row: forcing a restart")
+            bootstrap(args.bootstrap, force=True)
+            state["api_errors"] = 0
+            status = probe()
+            if status == "ok":
+                state["restarts"] += 1
+    if status != "ok":
+        log(f"dashboard {status}; giving up this tick")
+        write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
+                       "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
+        save_state()
+        return 1
+
+    overview = api("/api/overview")
+    if not overview_shaped(overview):
+        # The probe passed and this call did not: the process died in between, or answered 4xx/5xx once. A successful
+        # overview always carries runs and health, so {} is a failure, never an idle dashboard. Giving up costs
+        # nothing (no rows means no approval, merge or dispatch) and keeps the day's observations: the healthy
+        # summary built from an empty view would replace the day's runs, spend, pauses, errors and ledger_mirror
+        # with zeros under a fresh ok_ts. It counts as a failing tick, so three in a row still force a restart.
+        state["api_errors"] = state.get("api_errors", 0) + 1
+        log("dashboard /api/overview gave no overview after a passing probe; giving up this tick")
+        # The probe answered ok, so the error branch above never ran: escalate the streak here too, or a listener
+        # that holds the port while answering 200 with nothing usable is never restarted.
+        if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
+            log(f"the dashboard gave no overview {state['api_errors']} ticks in a row: forcing a restart")
+            bootstrap(args.bootstrap, force=True)
+            state["api_errors"] = 0
+            if probe() == "ok":
+                state["restarts"] += 1
+        write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
+                       "api_errors": state["api_errors"], "milestones": state["milestones"]})
+        save_state()
+        return 1
+    state["api_errors"] = 0
+    rows = {r["run"]: r for r in overview.get("runs", [])}
+    health = overview.get("health", {})
+    models = api("/api/models")
+    model_provider = provider_of_models(models)
+    details = {run: api(f"/api/runs/{run}") for run in rows}
+    missing = sorted(run for run, d in details.items() if not d)  # a lost detail hides that run's whole spend
+    spend, unmapped = api_spend(list(details.values()), model_provider)
+    cap = float(plan.get("api_spend_cap_usd", 500))
+    if unmapped:
+        log(f"models without a catalog provider, counted towards the cap: {sorted(unmapped)}")
+    if missing:
+        log(f"no detail for {missing}: api spend {spend} is incomplete, budget questions wait for the next tick")
+
+    # questions
+    for run, row in rows.items():
+        q = row.get("open_question")
+        if not q:
+            continue
+        if q.get("kind") == "budget":
+            if missing:  # an under-counted spend must not pass the cap; the next tick reads the details again
+                log(f"{run}: budget question left open: the spend of {missing} is unknown this tick")
+            elif spend + plan["budget_increase_usd"] <= cap:
+                log(f"{run}: budget question -> +{plan['budget_increase_usd']} USD (api spend {spend})")
+                if not args.dry_run:
+                    api(f"/api/runs/{run}/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": plan["budget_increase_usd"]})
+            else:
+                log(f"{run}: budget question left open: api spend cap {cap} would be exceeded (spend {spend})")
+        else:
+            if not args.dry_run:
+                with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
+            log(f"{run}: clarification question waits for the operator")
+
+    # milestones
+    ms = plan["milestones"]
+    started = None
+    if state["started_at"]:
+        try:  # a value the operator wrote by hand: a bare date ("2026-10-17" is ISO too) is naive, a typo unparseable
+            started = datetime.fromisoformat(str(state["started_at"]))
+            started = started if started.tzinfo else started.replace(tzinfo=UTC)
+        except (TypeError, ValueError) as exc:
+            log(f"state.json started_at={state['started_at']!r} is unusable ({exc}); the day window is not enforced")
+    within = started is None or now() < started + timedelta(days=args.days)
+    taken = {r["run"] for r in state["milestones"].values() if isinstance(r, dict) and r.get("run")}
+    for i, m in enumerate(ms):
+        rec = state["milestones"].setdefault(m["id"], {})
+        if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
+            log(f"{m['id']}: state.json holds a {type(rec).__name__} here, not a record; operator needed")
+            break
+        rec.setdefault("run", None)  # a record cleared by hand ("run": null) to re-dispatch the milestone
+        rec.setdefault("merged", False)
+        if rec["run"] is None:
+            if i > 0 and not state["milestones"].get(ms[i - 1]["id"], {}).get("merged"):
+                break  # the previous milestone is not done
+            if not within:
+                log(f"{m['id']}: test window over, not started")
+                break
+            if rec.get("starting_at"):  # an earlier tick asked for this run and never heard back
+                adopted = adopt_run(m["instruction"], rows, taken, rec["starting_at"])
+                if adopted:
+                    log(f"{m['id']}: adopting run {adopted}, started at {rec['starting_at']} without an answer")
+                    rec["run"] = adopted
+                    taken.add(adopted)
+            if rec["run"] is None:
+                log(f"{m['id']}: starting run")
+                if args.dry_run:
+                    break
+                base = str(plan.get("base_branch", "origin/main"))
+                if not refresh_base(args.game_dir, base):
+                    log(f"{m['id']}: base {base} could not be refreshed; the run waits for the next tick")
+                    break
+                rec["starting_at"] = now().isoformat(timespec="seconds")
+                save_state()  # the marker must outlive a tick that dies on the POST
+                res = api("/api/runs", {"base_branch": base, "instruction": m["instruction"]})
+                if not res.get("run"):
+                    log(f"{m['id']}: no run id came back; the next tick adopts the run if its DIRECTIVE was posted, else starts it")
+                    break
+                rec["run"] = res["run"]
+                rec.pop("starting_at", None)  # answered: the marker means only a start whose answer was lost
+                taken.add(rec["run"])
+                if state["started_at"] is None:
+                    state["started_at"] = now().isoformat()
+                break
+            if state["started_at"] is None:
+                state["started_at"] = rec["starting_at"]
+            rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
+        row = rows.get(rec["run"]) or {}
+        if row.get("state") != "finished":
+            break  # still working (or waiting): nothing to do for later milestones
+        detail = details.get(rec["run"]) or {}
+        report = detail.get("final_report") or {}
+        if report.get("delivery_error"):
+            log(f"{m['id']}: delivery error, operator needed: {report['delivery_error']}")
+            break
+        number = pr_number(report.get("pr_url") or row.get("pr_url") or "")
+        if number is None:
+            log(f"{m['id']}: finished without a PR url; operator needed")
+            break
+        ready, why = pr_ready(args.repo, number)
+        if not ready:
+            log(f"{m['id']}: PR #{number} not mergeable yet: {why}")
+            break
+        if why == "already merged" or merge_pr(args.repo, number, args.dry_run):
+            if args.dry_run:
+                log(f"{m['id']}: [dry-run] would record PR #{number} as merged and start the next milestone")
+                break  # nothing happened: the real tick decides
+            rec["merged"] = True
+            rec["pr"] = number
+            continue  # the next milestone starts in this tick
+        break
+
+    summary = {
+        "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
+        "spend_incomplete_runs": missing,
+        # api_errors is written by the give-up summary too; the healthy tick must overwrite it in the merged day file,
+        # or the file keeps the pre-reset streak next to "status": "ok" while state.json says 0
+        "restarts": state["restarts"], "api_errors": state.get("api_errors", 0),
+        "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
+        "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
+        "milestones": state["milestones"],
+    }
+    write_summary(summary)
+    save_state()
+    log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

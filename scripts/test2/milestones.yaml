@@ -1,0 +1,71 @@
+# ADW 2차 테스트 마일스톤. 지시문은 제품 요구와 수락 기준만 적고 조직 구성(부서·팀)은 적지 않는다(검증 포인트 1).
+# watchdog.py가 순서대로 run을 투입한다: 앞 run이 finished이고 그 PR이 병합되면 다음 항목을 시작한다.
+project: adw-autofactory
+# 원격 추적 브랜치를 base로 쓴다: 마일스톤 PR은 GitHub에서 병합되고 런타임은 base를 clone의 로컬 리비전으로 해석하므로
+# (git branch <work> <base>), watchdog이 run 시작 직전 `git fetch origin main`으로 갱신한 origin/main에서 분기해야
+# 앞 마일스톤의 코드 위에서 시작한다. PR base는 런타임이 `main`으로 기록한다.
+base_branch: origin/main
+# run 예산은 이 파일이 아니라 게임 저장소 .adw/config.yaml의 workflow.budget_usd(60)가 정한다: POST /api/runs는
+# 지시문과 기준 브랜치만 받는다. 예산 QUESTION이 뜨면 watchdog이 아래 증액을 상한까지 자동 승인한다.
+budget_increase_usd: 30          # 예산 QUESTION 자동 응답 증액
+api_spend_cap_usd: 500           # 구독 프로바이더(anthropic) 외 모든 사용량의 누계 상한. 카탈로그에 없는 모델도 포함(fail-safe)
+milestones:
+  - id: M1
+    title: 핵심 루프·CI·빌드 파이프라인
+    instruction: |
+      pygame 기반 2D 탑다운 자동화 건설 시뮬레이션 게임 "AutoFactory"의 첫 번째 동작 버전을 만든다.
+      요구사항:
+      1. 패키지 `autofactory/` (Python 3.11). 격자 맵(기본 64x64), 타일 종류(땅·철광·구리광·석탄·물), 플레이어 커서 이동, 건물 배치·철거(채굴기·컨베이어·저장소).
+      2. 시뮬레이션은 틱 기반이며 렌더링과 분리된다. `python -m autofactory.headless --ticks N --seed S`가 창 없이 N틱을 돌리고 자원 통계를 JSON으로 표준 출력에 쓴다.
+      3. `python -m autofactory`가 pygame 창을 열어 플레이한다(이동·배치·일시정지·속도 조절·저장 S/불러오기 L은 다음 마일스톤에서 확장 가능하도록 모듈 경계만 둔다).
+      4. 테스트: pytest, 시뮬레이션 핵심(자원 채굴·컨베이어 이송·저장소 적재)의 단위 테스트와 헤드리스 600틱 스모크 테스트.
+      5. GitHub Actions 워크플로 `.github/workflows/ci.yml`: push·PR에서 `ruff check`와 `pytest`를 실행한다(ubuntu, Python 3.11).
+      6. `pyproject.toml`에 의존성(pygame, numpy)과 ruff 설정, `README.md`에 실행·테스트 방법.
+      수락 기준: CI가 통과한다. 헤드리스 600틱 실행이 0이 아닌 자원 산출량을 보고한다. README 절차대로 창이 열린다(헤드리스 환경에서는 SDL_VIDEODRIVER=dummy로 1프레임 렌더가 성공한다).
+      저장소 규칙은 AGENTS.md를 따른다.
+  - id: M2
+    title: 생산 체인·물류·저장/불러오기
+    instruction: |
+      AutoFactory에 생산 체인과 저장 기능을 추가한다.
+      요구사항:
+      1. 제련소(철광→철판, 구리광→구리판), 조립기(철판+구리판→회로, 철판→기어), 전력(증기 발전기: 석탄+물 → 전력, 건물별 소비량, 전력 부족 시 속도 저하), 분배기·합류기(컨베이어 분기), 인서터(건물 간 이송).
+      2. 저장/불러오기: 게임 상태를 JSON으로 직렬화해 `saves/`에 저장(S)하고 불러온다(L). 헤드리스 모드에 `--save PATH`·`--load PATH`.
+      3. 밸런스 표(건물별 처리 시간·전력·비용)를 `autofactory/data/recipes.yaml`로 분리한다.
+      4. 테스트: 각 생산 건물의 단위 테스트, 저장→불러오기 왕복 동일성 테스트, 헤드리스 2000틱에서 회로 생산량이 0보다 큰 통합 테스트.
+      수락 기준: CI 통과. 헤드리스 2000틱이 회로·기어 산출을 보고하고, 저장 파일을 불러온 뒤 같은 시드로 이어서 실행한 결과가 결정적이다.
+  - id: M3
+    title: 아트·사운드·HUD
+    instruction: |
+      AutoFactory의 시각·청각 표현과 HUD를 만든다.
+      요구사항:
+      1. 모든 그래픽 자산(타일 32x32, 건물 스프라이트, 컨베이어 애니메이션 4프레임, 아이콘, HUD 패널)은 저장소 안의 생성 스크립트 `tools/gen_art.py`가 Pillow로 만들어 `autofactory/assets/`에 쓴다. 바이너리 결과물은 커밋하지 않고 빌드·테스트 시 생성한다(.gitignore).
+      2. 효과음(배치·철거·오류·생산 완료)과 배경음 1곡은 `tools/gen_audio.py`가 numpy로 합성해 WAV로 만든다. pygame.mixer로 재생하고 음소거 토글(M)을 둔다.
+      3. HUD: 선택 건물·자원 재고·전력 수급·틱/속도·미니맵. 툴팁으로 건물 설명.
+      4. 테스트: 생성 스크립트가 모든 자산을 만들고 크기·채널 수가 맞는지, 헤드리스에서 SDL_VIDEODRIVER=dummy·SDL_AUDIODRIVER=dummy로 1프레임 렌더·사운드 로드가 성공하는지.
+      수락 기준: CI 통과. 자산 생성 스크립트 실행 후 게임이 모든 자산을 로드한다. 자산 파일이 저장소에 커밋되어 있지 않다.
+  - id: M4
+    title: 연구·목표·튜토리얼·밸런스
+    instruction: |
+      AutoFactory에 진행 체계를 추가한다.
+      요구사항:
+      1. 연구 트리(최소 8개 노드: 전력 효율, 빠른 컨베이어, 고급 조립, 자동 채굴 등). 연구는 회로를 소비하고 시간이 걸린다.
+      2. 목표 체계: 단계별 목표(철판 100개, 회로 50개, 전력망 구축 등)와 달성 시 보상·다음 목표. 최종 목표 달성 시 승리 화면.
+      3. 튜토리얼: 첫 실행 시 5단계 안내(이동·채굴기·컨베이어·저장소·제련소)를 HUD에 표시하고 건너뛸 수 있다.
+      4. 밸런스: 헤드리스 시뮬레이션으로 기본 전략의 목표 달성 틱 수를 측정해 `docs/balance.md`에 기록하고 recipes.yaml을 조정한다.
+      5. 테스트: 연구 적용 효과, 목표 판정, 튜토리얼 상태 전이.
+      수락 기준: CI 통과. 헤드리스 시뮬레이션의 자동 플레이 스크립트가 20,000틱 안에 최종 목표를 달성한다.
+  - id: M5
+    title: QA·성능·릴리스 v0.1
+    instruction: |
+      AutoFactory를 릴리스 품질로 끌어올린다.
+      요구사항:
+      1. QA: 버그 추적 문서 `docs/qa/`에 재현 절차·수정 커밋을 기록하고, 회귀 테스트를 추가한다. 헤드리스 10,000틱 성능 측정(틱/초)을 기록하고 병목을 개선한다(목표: 64x64 맵, 건물 500개에서 60틱/초 이상).
+      2. PyInstaller 단일 실행 파일: `tools/build.py`가 자산을 생성한 뒤 `autofactory` 실행 파일을 만든다.
+      3. GitHub Actions 워크플로 `release.yml`: `v*` 태그 push에서 Windows·macOS·Linux 실행 파일을 빌드해 Release에 첨부한다. 각 러너에서 빌드된 파일을 `--headless --ticks 60`으로 스모크 실행한다.
+      4. `v0.1.0` 태그를 만들 수 있도록 CHANGELOG.md와 버전 정보를 정리한다(태그 생성은 운영자가 한다).
+      수락 기준: CI 통과. 성능 목표 달성 수치가 문서에 있다. release.yml이 workflow_dispatch로도 실행 가능하다.
+  - id: M6
+    title: 보완·v1.0 (예비)
+    instruction: |
+      M1~M5의 QA 문서와 CHANGELOG에 남은 미해결 항목을 모두 처리하고, 신규 콘텐츠(건물 2종, 연구 노드 4개, 맵 생성 옵션)를 추가한 뒤 v1.0.0 릴리스를 준비한다.
+      수락 기준: CI 통과. QA 문서의 미해결 항목이 0건. release.yml이 3개 OS에서 성공한다.

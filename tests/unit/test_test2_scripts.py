@@ -1,0 +1,661 @@
+"""The second test's operations scripts (scripts/test2): the collector reads what the runtime actually writes,
+and a watchdog rehearsal (--dry-run) changes nothing the next real tick depends on."""
+
+from __future__ import annotations
+
+import csv
+import http.client
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+import yaml
+
+from adw.domain.envelope import Envelope, MsgType, Usage
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKER = "wkr:develop/core/alice"
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(f"test2_{name}", ROOT / "scripts" / "test2" / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ShortBody:
+    """A response whose body ends before its Content-Length: the serve process died mid-write and the socket saw a
+    clean FIN, so urllib raises IncompleteRead (an HTTPException, not an OSError) from read()."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise http.client.IncompleteRead(b"x", 190)
+
+
+def record(seq: int, env: Envelope) -> str:
+    return json.dumps({"v": 1, "k": "msg", "seq": seq, "ts": "t", "env": env.model_dump(mode="json")})
+
+
+def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_counts_feedback(tmp_path, monkeypatch):
+    collect = load("collect")
+    run = "r20261017-120000"
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    envs = [
+        Envelope(run=run, type=MsgType.DIRECTIVE, sender="user", to="director", summary="d",
+                 payload={"instruction": "x", "base_branch": "main"}),
+        Envelope(run=run, type=MsgType.SUBMISSION, sender=WORKER, to="ldr:develop/core", summary="done",
+                 work_item="W1/develop/core/K1", payload={"files_changed": ["./a.py", "b.py"], "tests_run": "pytest -q"},
+                 usage=Usage(input_tokens=10, output_tokens=5, usd=0.01, model="team-model")),
+        Envelope(run=run, type=MsgType.REVIEW, sender="ldr:develop/core", to=WORKER, summary="fix",
+                 work_item="W1/develop/core/K1", payload={"verdict": "FEEDBACK"}),
+        Envelope(run=run, type=MsgType.REVIEW, sender="ldr:develop/core", to=WORKER, summary="ok",
+                 work_item="W1/develop/core/K1", payload={"verdict": "APPROVE"},
+                 usage=Usage(input_tokens=1, output_tokens=1, usd=0.0002, model="team-model")),  # a Flash/mini-class turn
+        Envelope(run=run, type=MsgType.STATUS, sender="runtime", to="user", summary="limit",
+                 payload={"kind": "usage_limit", "provider": "fake", "resumes_at": "2026-10-17T13:00:00+00:00"}),
+    ]
+    (ledger / f"{run}.jsonl").write_text("\n".join(record(i + 1, e) for i, e in enumerate(envs)) + "\n", encoding="utf-8")
+    traces = tmp_path / "traces" / run
+    traces.mkdir(parents=True)
+    # the shapes agents/trace.py and agents/factory.py write: audit records carry run/agent/tool/target only
+    (traces / "wkr_develop_core_alice.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"k": "turn_start", "ts": "t", "run": run, "agent": WORKER, "model": "team-model", "provider": "gpt"},
+        {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "write_file", "target": "a.py"},
+        {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "edit_file", "target": "./a.py"},  # the same file, spelled as the agent did
+        {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "run_command", "target": "pytest -q"},
+        {"k": "tool_result", "ts": "t", "run": run, "agent": WORKER, "name": "run_command",
+         "arguments": {"command": "pytest -q"}, "result": "1 passed", "is_error": False},
+    ]) + "\n", encoding="utf-8")
+    out = tmp_path / "report"
+    watchdog = tmp_path / "watchdog"
+    watchdog.mkdir()
+    (watchdog / "summary-20261017.json").write_text("{}", encoding="utf-8")
+    (watchdog / "summary-dryrun-20261017.json").write_text("{}", encoding="utf-8")  # a rehearsal, not an operating day
+    monkeypatch.setattr(sys, "argv", ["collect.py", "--ledger", str(ledger), "--traces", str(tmp_path / "traces"),
+                                      "--repo", str(tmp_path / "no-repo"), "--watchdog", str(watchdog), "--out", str(out)])
+    assert collect.main() == 0
+    with (out / "submissions.csv").open(encoding="utf-8") as f:
+        sub = list(csv.DictReader(f))[0]
+    assert (sub["claimed_files"], sub["written_files"], sub["claimed_not_written"]) == ("2", "1", "1")  # ./a.py == a.py; b.py was never written
+    with (out / "work_items.csv").open(encoding="utf-8") as f:
+        item = list(csv.DictReader(f))[0]
+    assert (item["reviews"], item["feedback"], item["last_verdict"]) == ("2", "1", "APPROVE")
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["by_provider"] == {"gpt": {"turns": 2, "usd": 0.0102}}  # the 0.0002 USD turn is not rounded away
+    assert summary["pauses"] == 1 and summary["commands"] == 1 and summary["submissions_claiming_unwritten_files"] == 1
+    assert summary["watchdog_days"] == 1
+
+
+def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_next_milestone(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"base_branch": "origin/main", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": "one"}, {"id": "M2", "instruction": "two"}]}))
+    before = {"started_at": "2026-10-17T00:00:00+00:00", "milestones": {"M1": {"run": "r1", "merged": False}}, "restarts": 0}
+    (state_dir / "state.json").write_text(json.dumps(before), encoding="utf-8")
+    calls: list[tuple] = []
+    pr = "https://github.com/o/g/pull/7"
+    game = str(tmp_path / "game")
+    fetch = ("git", ["git", "-C", game, "fetch", "--quiet", "origin", "main"])
+
+    def fake_run(cmd, **kw):
+        calls.append(("git", cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_api(path: str, body: dict | None = None) -> dict:
+        calls.append((path, body))
+        if path == "/api/overview":
+            return {"runs": [{"run": "r1", "state": "finished", "pr_url": pr, "cost_usd": 1.0},
+                             {"run": "r0", "state": "waiting_question", "open_question": {"kind": "clarification", "id": "q1"}}],
+                    "health": {"pauses": [], "errors": []}}
+        if path == "/api/models":
+            return {"models": [{"id": "m", "provider": "openai"}]}
+        if path == "/api/runs/r1":
+            return {"final_report": {"pr_url": pr, "delivery_error": None}, "usage_by_agent": [{"agent": "a", "usd": 2.5, "models": ["m"]}]}
+        if path == "/api/runs/r0":
+            return {"usage_by_agent": []}
+        if path == "/api/runs":
+            return {"run": "r2"}
+        raise AssertionError(path)
+
+    merged: list[tuple[str, str]] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", fake_api)
+    monkeypatch.setattr(wd, "pr_ready", lambda repo, number: (True, "green"))
+    monkeypatch.setattr(wd, "gh", lambda method, path, body=None: merged.append((method, path)) or {"merged": True})
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    argv = ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", game]
+
+    monkeypatch.setattr(sys, "argv", argv + ["--dry-run"])
+    assert wd.main() == 0
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8")) == before  # a rehearsal persists nothing
+    assert merged == [] and not any(path == "/api/runs" for path, _ in calls) and fetch not in calls  # no fetch either
+    assert list(state_dir.glob("summary-dryrun-*.json")) and not list(state_dir.glob("summary-2*.json"))
+    assert not (state_dir / "questions.jsonl").exists()  # the operator's question log is not duplicated by rehearsals
+
+    monkeypatch.setattr(sys, "argv", argv)
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r1", "merged": True, "pr": 7} and state["milestones"]["M2"]["run"] == "r2"
+    assert merged == [("PUT", "/repos/o/g/pulls/7/merge")]
+    start = ("/api/runs", {"base_branch": "origin/main", "instruction": "two"})
+    assert start in calls and calls.index(fetch) < calls.index(start)  # M1 merged on GitHub: the clone sees it before M2 branches off
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["api_spend_usd"] == 2.5 and summary["milestones"]["M1"]["merged"] is True
+    questions = (state_dir / "questions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(questions) == 1 and json.loads(questions[0])["run"] == "r0"
+
+
+def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_process_from_a_failing_one(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
+
+    def conflict(*args, **kwargs):
+        raise urllib.error.HTTPError("http://x/api/runs/r1/answer", 409, "Conflict", None, io.BytesIO(b'{"error": "no open question"}'))
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", conflict)
+    assert wd.api("/api/runs/r1/answer", {"text": "ok"}) == {}  # the tick goes on with the other runs
+    assert "409" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert wd.probe() == "error"  # the process answers: not something bootstrap's pid check would restart
+
+    def refused(*args, **kwargs):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", refused)
+    assert wd.probe() == "down"
+    assert wd.api("/api/overview") == {}  # the process died mid-tick: the tick still ends with a summary
+    assert "/api/overview failed: <urlopen error connection refused>" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+
+    class CutOff:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"run": "r1'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: CutOff())
+    assert wd.api("/api/runs", {"instruction": "x"}) == {}
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+    assert wd.api("/api/overview") == {} and wd.probe() == "down"
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: ShortBody())
+    assert wd.api("/api/overview") == {} and wd.probe() == "down"  # the body stopped short of its Content-Length
+
+    class NotThisDashboard:  # something else holds the port and answers 200 with a JSON array
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'[{"not": "an overview"}]'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: NotThisDashboard())
+    assert wd.api("/api/overview") == {} and wd.probe() == "error"  # a failure to log and escalate, not a view to .get()
+    assert "answered a list, not an object" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+
+    class OtherService(NotThisDashboard):  # a JSON object, but not an overview: the probe must not call it ok
+        def read(self):
+            return b'{"status": "ok"}'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: OtherService())
+    assert wd.probe() == "error" and wd.api("/api/overview") == {"status": "ok"}  # api() hands it back; the caller checks the shape
+    assert not wd.overview_shaped({"status": "ok"}) and not wd.overview_shaped({"runs": [], "health": "down"})
+    assert wd.overview_shaped({"runs": [], "health": {}}) and wd.overview_shaped({"runs": [{"run": "r1"}]})
+    assert "IncompleteRead(1 bytes read, 190 more expected)" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+
+
+def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_summary(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    (state_dir / "state.json").write_text(json.dumps({"started_at": None, "milestones": {}, "restarts": 0, "api_errors": 2}))
+    runs: list[dict] = []
+    monkeypatch.setattr(wd, "probe", lambda: "error")
+    def fake_run(cmd, **kw):
+        runs.append({"cmd": cmd, "force": kw["env"].get("FORCE_RESTART")})
+        return subprocess.CompletedProcess(cmd, 0, "stopping adw serve (pid 7) for a forced restart\nadw serve started (pid 9)", "")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "bootstrap.sh"])
+    assert wd.main() == 1
+    assert runs == [{"cmd": ["bash", "bootstrap.sh"], "force": "1"}]  # the third failing tick restarts by force
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "bootstrap --force exit=0: stopping adw serve (pid 7) for a forced restart | adw serve started (pid 9)" in log
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["restarts"] == 0 and state["api_errors"] == 0  # the restart did not bring it back: not counted
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["status"] == "error"  # the day is never silent, even when the tick gives up
+
+
+def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tick(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    runs: list[str | None] = []
+    probes = iter(["down", "down", "ok", "ok"])  # down; still down after the plain bootstrap; back after the forced one
+    monkeypatch.setattr(wd, "probe", lambda: next(probes))
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, "", "")  # the base fetch before M1 starts
+        runs.append(kw["env"].get("FORCE_RESTART"))
+        return subprocess.CompletedProcess(cmd, 0, "adw serve already running (pid 7)" if len(runs) == 1 else "adw serve started (pid 9)", "")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh", "--dry-run"])
+    assert wd.main() == 1 and runs == []  # a rehearsal neither restarts nor records
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
+    probes = iter(["down", "down", "ok", "ok"])
+    assert wd.main() == 0
+    assert runs == [None, "1"]  # plain bootstrap declined (a live pid), then the forced restart
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "bootstrap exit=0: adw serve already running (pid 7)" in log and "bootstrap --force exit=0: adw serve started (pid 9)" in log
+
+
+def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_starting_a_second_one(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    instruction = "AutoFactory M1: " + "x" * 600  # longer than the overview's directive excerpt
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": instruction}, {"id": "M2", "instruction": "two"}]}))
+    rows: list[dict] = []
+    starts: list[dict | None] = []
+
+    def fake_api(path: str, body: dict | None = None) -> dict:
+        if path == "/api/overview":
+            return {"runs": rows, "health": {"pauses": [], "errors": []}}
+        if path == "/api/runs":
+            starts.append(body)
+            return {}  # Runtime.start_run posted the DIRECTIVE, then the connection dropped
+        return {}
+
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", fake_api)
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))  # the base fetch
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    marker = state["milestones"]["M1"]["starting_at"]
+    assert len(starts) == 1 and state["milestones"]["M1"]["run"] is None and marker and state["started_at"] is None
+
+    # the next tick sees the run the lost start created (and an older run with the same instruction from before)
+    rows[:] = [{"run": "r-old", "state": "finished", "directive": instruction[:500], "started_at": "2026-01-01T00:00:00+00:00"},
+               {"run": "r-new", "state": "in_progress", "directive": instruction[:500], "started_at": "2099-01-01T00:00:00+00:00"},
+               {"run": "r-other", "state": "in_progress", "directive": "something else", "started_at": "2099-01-01T00:00:00+00:00"}]
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert len(starts) == 1  # no second run on the same milestone
+    assert state["milestones"]["M1"] == {"run": "r-new", "merged": False} and state["started_at"] == marker  # marker consumed
+    assert "M2" not in state["milestones"] or state["milestones"]["M2"]["run"] is None
+
+    # the marker is gone once the run is recorded: when the operator clears "run" to re-dispatch the milestone (r-new
+    # stalled), the next tick starts a fresh run instead of adopting r-new again and reverting the edit
+    state["milestones"]["M1"]["run"] = None
+    (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert len(starts) == 2 and state["milestones"]["M1"]["run"] is None  # a new start was asked for (its answer was lost too)
+    assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-new") == 1  # not adopted a second time
+
+    # a start that was never asked for is not adopted: a marker is required
+    two = {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}
+    assert wd.adopt_run("two", two, set(), "garbage") is None
+    assert wd.adopt_run("two", two, {"r-two"}, marker) is None
+    # the marker is hand-editable (PLAN.md documents it): a number is not a TypeError that kills the tick, and a
+    # bare date is read as UTC so that it still matches the aware start times the overview reports
+    assert wd.adopt_run("two", two, set(), 12345) is None
+    assert wd.adopt_run("two", two, set(), "2026-01-01") == "r-two"
+
+
+def test_watchdog_does_not_start_a_run_on_a_base_it_could_not_refresh(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"base_branch": "origin/main", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": "one"}]}))
+    starts: list[dict | None] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: starts.append(body) or {} if path == "/api/runs"
+                        else {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to access"))
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(tmp_path / "game")])
+    assert wd.main() == 0
+    assert starts == []  # a stale base would put M2 on a main without M1: the start waits for the next tick
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert "starting_at" not in state["milestones"]["M1"] and state["started_at"] is None
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "git fetch origin main" in log and "fatal: unable to access" in log and "could not be refreshed" in log
+
+
+def test_watchdog_counts_every_usage_not_billed_to_a_subscription_towards_the_api_cap():
+    wd = load("watchdog")
+    model_provider = {"claude-x": "anthropic", "gpt-x": "openai", "grok-x": "xai"}
+    details = [{"usage_by_agent": [
+        {"agent": "a", "usd": 10.0, "models": ["claude-x"]},            # subscription: not API spend
+        {"agent": "b", "usd": 1.0, "models": ["gpt-x"]},                # API key
+        {"agent": "c", "usd": 2.0, "models": ["grok-x", "claude-x"]},   # mixed: counted in full
+        {"agent": "d", "usd": 4.0, "models": ["x-ai-grok"]},            # not in the catalog: counted, and reported
+        {"agent": "e", "usd": 8.0, "models": []},                       # no model recorded: counted
+    ]}]
+    assert wd.api_spend(details, model_provider) == (15.0, {"x-ai-grok"})
+    assert wd.api_spend(details, {}) == (25.0, {"claude-x", "gpt-x", "grok-x", "x-ai-grok"})  # an empty catalog fails towards the cap
+
+
+def test_watchdog_gh_failures_are_logged_and_read_as_not_ready(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+
+    def reset(*args, **kwargs):
+        raise urllib.error.URLError("connection reset by peer")
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", reset)
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    assert wd.pr_ready("o/g", 7) == (False, "pr lookup failed")  # the milestone loop breaks; the tick goes on
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+    assert wd.merge_pr("o/g", 7, dry_run=False) is False
+
+    class CutOff:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"merged": tr'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: CutOff())
+    assert wd.gh("PUT", "/repos/o/g/pulls/7/merge", {"merge_method": "merge"}) is None
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "github GET /repos/o/g/pulls/7 failed: <urlopen error connection reset by peer>" in log
+    assert "failed: timed out" in log and "merge o/g#7: failed" in log and "PUT /repos/o/g/pulls/7/merge failed" in log
+
+    class BodyDrops(io.RawIOBase):
+        def read(self, *args):
+            raise ConnectionResetError("connection reset while reading the error body")
+
+    def bad_gateway(*args, **kwargs):  # urllib does not pre-read the body: exc.read() is a socket read in the handler
+        raise urllib.error.HTTPError("https://api.github.com/x", 502, "Bad Gateway", None, BodyDrops())
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", bad_gateway)
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None and wd.api("/api/overview") == {}
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: ShortBody())
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None and wd.pr_ready("o/g", 7) == (False, "pr lookup failed")
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "github GET /repos/o/g/pulls/7 -> 502 <body unreadable>" in log and "dashboard /api/overview -> 502 <body unreadable>" in log
+
+    monkeypatch.delenv("GITHUB_TOKEN")  # the gh CLI fallback
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "not json", ""))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(FileNotFoundError("gh")))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "returned no JSON" in log and "timed out after 60 seconds" in log and "failed: gh" in log
+
+
+def test_watchdog_child_processes_have_timeouts_and_the_fetch_never_prompts(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    seen: list[dict] = []
+
+    def hang(cmd, **kw):
+        seen.append(kw)
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(wd.subprocess, "run", hang)
+    assert wd.refresh_base(str(tmp_path / "game"), "origin/main") is False  # deferred like any other fetch failure
+    assert seen[-1]["timeout"] == 300 and seen[-1]["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert wd.bootstrap("b.sh", force=True) != 0
+    assert seen[-1]["timeout"] == 1800
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "git fetch origin main" in log and "timed out after 300 s" in log
+    assert "bootstrap --force timed out after 1800 s" in log
+
+
+def test_watchdog_runs_one_tick_at_a_time(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    held = (state_dir / "watchdog.lock").open("w")  # the previous hourly tick, still in its 62-minute recovery path
+    wd.fcntl.flock(held, wd.fcntl.LOCK_EX | wd.fcntl.LOCK_NB)
+    assert wd.main() == 1
+    assert not (state_dir / "state.json").exists() and not list(state_dir.glob("summary-*.json"))  # nothing overwritten
+    assert "a previous tick is still running; skipping this one" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    held.close()  # releases the lock
+    assert wd.main() == 0 and (state_dir / "state.json").exists()
+
+
+def test_watchdog_leaves_a_half_written_state_file_to_the_operator_and_writes_files_atomically(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    good = json.dumps({"started_at": "2026-10-17T00:00:00+00:00", "milestones": {"M1": {"run": "r1", "merged": False}}, "restarts": 0}, indent=2)
+    (state_dir / "state.json").write_text(good[: len(good) // 2], encoding="utf-8")  # a tick was killed mid-write
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 1
+    assert (state_dir / "state.json").read_text(encoding="utf-8") == good[: len(good) // 2]  # not reset: M1 would be dispatched again
+    assert not list(state_dir.glob("summary-*.json"))
+    assert "state.json is unreadable" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+
+    # the writer that prevents the half file in the first place: a cut-off write leaves the previous content whole
+    path = state_dir / "state.json"
+    path.write_text(good, encoding="utf-8")
+    original = Path.write_text
+
+    def cut_off(self, text, *args, **kwargs):
+        original(self, text[: len(text) // 2], *args, **kwargs)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(wd.Path, "write_text", cut_off)
+    with pytest.raises(OSError):
+        wd.write_json(path, {"started_at": None, "milestones": {}, "restarts": 9})
+    monkeypatch.setattr(wd.Path, "write_text", original)
+    assert path.read_text(encoding="utf-8") == good
+    wd.write_json(path, {"restarts": 9})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"restarts": 9} and not list(state_dir.glob("*.tmp"))
+
+
+def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    overview = {"runs": [{"run": "r1", "state": "in_progress", "cost_usd": 1.5}],
+                "health": {"pauses": [], "errors": ["mirror push failed"], "ledger_mirror": {"last_push": "t0"}}}
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    path = next(state_dir.glob("summary-2*.json"))
+    healthy = json.loads(path.read_text(encoding="utf-8"))
+    assert healthy["runs"]["r1"]["state"] == "in_progress" and healthy["ok_ts"] == healthy["ts"]
+
+    # the day's next tick gives up (dashboard down, neither bootstrap brings it back): the file keeps what it had
+    monkeypatch.setattr(wd, "probe", lambda: "down")
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    assert wd.main() == 1
+    merged = json.loads(path.read_text(encoding="utf-8"))
+    assert merged["status"] == "down" and merged["ok_ts"] == healthy["ts"]  # the rich fields are the 10:00 observation
+    assert merged["runs"] == healthy["runs"] and merged["ledger_mirror"] == {"last_push": "t0"} and merged["errors"] == ["mirror push failed"]
+
+    # two error ticks, then the dashboard recovers: the streak counter in the day file follows state.json back to 0
+    monkeypatch.setattr(wd, "probe", lambda: "error")
+    assert wd.main() == 1 and wd.main() == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["api_errors"] == 2
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    assert wd.main() == 0
+    recovered = json.loads(path.read_text(encoding="utf-8"))
+    assert recovered["status"] == "ok" and recovered["api_errors"] == 0
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 0
+
+    # the probe passes but the overview call itself fails: the tick gives up instead of recording an empty "ok" view
+    before_lost = json.loads(path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"status": "ok"})  # some other service on the port: an object, not an overview
+    assert wd.main() == 1
+    lost = json.loads(path.read_text(encoding="utf-8"))
+    assert lost["status"] == "error" and lost["ok_ts"] == before_lost["ts"] and lost["runs"] == healthy["runs"]
+    assert lost["ledger_mirror"] == {"last_push": "t0"} and lost["api_spend_usd"] == before_lost["api_spend_usd"]
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 1  # counts towards the forced restart
+    assert "gave no overview after a passing probe" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    forced: list[str | None] = []
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: forced.append(kw["env"].get("FORCE_RESTART")) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": "abc", "health": {}})  # the right keys, the wrong shapes
+    assert wd.main() == 1 and forced == []  # two in a row
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {})
+    assert wd.main() == 1 and forced == ["1"]  # the third lost overview escalates like the error branch: a forced restart
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["api_errors"] == 0 and state["restarts"] == 1  # the probe stub still says ok after the restart
+    assert "gave no overview 3 ticks in a row: forcing a restart" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
+
+    path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
+    assert wd.main() == 0
+    again = json.loads(path.read_text(encoding="utf-8"))
+    assert again["status"] == "ok" and again["ok_ts"] == again["ts"]
+
+
+def test_watchdog_does_not_approve_a_budget_question_while_a_runs_spend_is_unknown(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    answers: list[tuple[str, dict | None]] = []
+    details = {"r1": {"usage_by_agent": [{"agent": "a", "usd": 100.0, "models": ["m"]}]}, "r2": {}}  # r2's detail call failed
+
+    def fake_api(path: str, body: dict | None = None) -> dict:
+        if path == "/api/overview":
+            return {"runs": [{"run": "r1", "state": "waiting_question", "open_question": {"kind": "budget", "id": "q1"}},
+                             {"run": "r2", "state": "in_progress"}], "health": {"pauses": [], "errors": []}}
+        if path == "/api/models":
+            return {"models": [{"id": "m", "provider": "openai"}]}
+        if path.startswith("/api/runs/") and path.endswith("/answer"):
+            answers.append((path, body))
+            return {"result": "answered"}
+        return details.get(path.rsplit("/", 1)[1], {})
+
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", fake_api)
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    assert answers == []  # 100 + 30 <= 500 on paper, but r2's spend is unknown: nothing is approved on an incomplete sum
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["spend_incomplete_runs"] == ["r2"] and summary["api_spend_usd"] == 100.0
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "no detail for ['r2']: api spend 100.0 is incomplete" in log and "r1: budget question left open: the spend of ['r2'] is unknown" in log
+
+    details["r2"] = {"usage_by_agent": [{"agent": "b", "usd": 390.0, "models": ["m"]}]}  # the next tick reads it: 490 + 30 > 500
+    assert wd.main() == 0
+    assert answers == []
+    details["r2"] = {"usage_by_agent": [{"agent": "b", "usd": 300.0, "models": ["m"]}]}  # 400 + 30 <= 500: approved
+    assert wd.main() == 0
+    assert answers == [("/api/runs/r1/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": 30})]
+    assert json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))["spend_incomplete_runs"] == []
+
+
+def test_bootstrap_provisions_the_game_venv_until_the_install_actually_finished(tmp_path):
+    """The venv step is keyed on a completion stamp, not on the interpreter: an interrupted pip run must be retried."""
+    script = ROOT / "scripts" / "test2" / "bootstrap.sh"
+    text = script.read_text(encoding="utf-8")
+    assert 'if [ ! -f "$VENV/.provisioned" ]; then' in text and 'touch "$VENV/.provisioned"' in text
+    # an interpreter is reused only together with its pip: bin/python appears before ensurepip finishes
+    assert '{ [ -x "$VENV/bin/python" ] && [ -x "$VENV/bin/pip" ]; } || python3.11 -m venv' in text
+    block = text[text.index('if [ ! -f "$VENV/.provisioned" ]'):]
+    block = block[: block.index("fi\n") + 3]
+    # the stamp is the last statement of the block: nothing after the install can be skipped by it
+    assert block.rstrip().endswith('touch "$VENV/.provisioned"\nfi')
+    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
+
+
+def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {"run": "r1"})
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {"M1": {"run": "r1", "merged": False}}}), encoding="utf-8")
+    assert wd.main() == 0  # the operator's minimal repair parses: restarts/started_at/api_errors are filled, not KeyErrors
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state == {"milestones": {"M1": {"run": "r1", "merged": False}}, "started_at": None, "restarts": 0, "api_errors": 0}
+    assert list(state_dir.glob("summary-2*.json"))
+
+    # values the operator may write by hand: a bare date (naive ISO), a typo, a cleared record, a null record
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-17", "milestones": {"M1": {}}, "restarts": 0}), encoding="utf-8")
+    assert wd.main() == 0  # the date is read as UTC and the cleared record is re-dispatched, not a TypeError/KeyError
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r1", "merged": False}  # an answered start leaves no starting_at marker
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "nope", "milestones": {"M1": None}, "restarts": 0}), encoding="utf-8")
+    assert wd.main() == 0  # the tick still finishes: the window is not enforced and the null record waits for the operator
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "started_at='nope' is unusable" in log and "M1: state.json holds a NoneType here, not a record; operator needed" in log
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"] is None  # left as it was
+
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {}, "restarts": "2", "api_errors": "0"}), encoding="utf-8")
+    assert wd.main() == 0  # quoted counters are counted from 0 with a log line, not a TypeError on +=
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["restarts"] == 0 and state["api_errors"] == 0
+    assert "state.json restarts='2' is not a number; counting from 0" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+
+    for broken in ("[1, 2]", "null", '{"milestones": []}'):  # the wrong shape is left to the operator, like a half file
+        (state_dir / "state.json").write_text(broken, encoding="utf-8")
+        assert wd.main() == 1
+        assert (state_dir / "state.json").read_text(encoding="utf-8") == broken
+    assert "not an object with a milestones object" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
