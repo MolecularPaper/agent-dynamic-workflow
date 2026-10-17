@@ -366,10 +366,13 @@ def main() -> int:
     models = api("/api/models")
     model_provider = provider_of_models(models)
     details = {run: api(f"/api/runs/{run}") for run in rows}
+    missing = sorted(run for run, d in details.items() if not d)  # a lost detail hides that run's whole spend
     spend, unmapped = api_spend(list(details.values()), model_provider)
     cap = float(plan.get("api_spend_cap_usd", 500))
     if unmapped:
         log(f"models without a catalog provider, counted towards the cap: {sorted(unmapped)}")
+    if missing:
+        log(f"no detail for {missing}: api spend {spend} is incomplete, budget questions wait for the next tick")
 
     # questions
     for run, row in rows.items():
@@ -377,7 +380,9 @@ def main() -> int:
         if not q:
             continue
         if q.get("kind") == "budget":
-            if spend + plan["budget_increase_usd"] <= cap:
+            if missing:  # an under-counted spend must not pass the cap; the next tick reads the details again
+                log(f"{run}: budget question left open: the spend of {missing} is unknown this tick")
+            elif spend + plan["budget_increase_usd"] <= cap:
                 log(f"{run}: budget question -> +{plan['budget_increase_usd']} USD (api spend {spend})")
                 if not args.dry_run:
                     api(f"/api/runs/{run}/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": plan["budget_increase_usd"]})
@@ -456,6 +461,7 @@ def main() -> int:
 
     summary = {
         "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
+        "spend_incomplete_runs": missing,
         "restarts": state["restarts"],
         "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
         "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),

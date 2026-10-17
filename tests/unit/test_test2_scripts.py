@@ -497,3 +497,43 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     assert wd.main() == 0
     again = json.loads(path.read_text(encoding="utf-8"))
     assert again["status"] == "ok" and again["ok_ts"] == again["ts"]
+
+
+def test_watchdog_does_not_approve_a_budget_question_while_a_runs_spend_is_unknown(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    answers: list[tuple[str, dict | None]] = []
+    details = {"r1": {"usage_by_agent": [{"agent": "a", "usd": 100.0, "models": ["m"]}]}, "r2": {}}  # r2's detail call failed
+
+    def fake_api(path: str, body: dict | None = None) -> dict:
+        if path == "/api/overview":
+            return {"runs": [{"run": "r1", "state": "waiting_question", "open_question": {"kind": "budget", "id": "q1"}},
+                             {"run": "r2", "state": "in_progress"}], "health": {"pauses": [], "errors": []}}
+        if path == "/api/models":
+            return {"models": [{"id": "m", "provider": "openai"}]}
+        if path.startswith("/api/runs/") and path.endswith("/answer"):
+            answers.append((path, body))
+            return {"result": "answered"}
+        return details.get(path.rsplit("/", 1)[1], {})
+
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", fake_api)
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    assert answers == []  # 100 + 30 <= 500 on paper, but r2's spend is unknown: nothing is approved on an incomplete sum
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["spend_incomplete_runs"] == ["r2"] and summary["api_spend_usd"] == 100.0
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "no detail for ['r2']: api spend 100.0 is incomplete" in log and "r1: budget question left open: the spend of ['r2'] is unknown" in log
+
+    details["r2"] = {"usage_by_agent": [{"agent": "b", "usd": 390.0, "models": ["m"]}]}  # the next tick reads it: 490 + 30 > 500
+    assert wd.main() == 0
+    assert answers == []
+    details["r2"] = {"usage_by_agent": [{"agent": "b", "usd": 300.0, "models": ["m"]}]}  # 400 + 30 <= 500: approved
+    assert wd.main() == 0
+    assert answers == [("/api/runs/r1/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": 30})]
+    assert json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))["spend_incomplete_runs"] == []
