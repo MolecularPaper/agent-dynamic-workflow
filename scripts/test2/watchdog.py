@@ -6,7 +6,7 @@
 - 프로바이더 정지·오류·원장 미러 상태를 일일 요약 JSON에 기록
 
 표준 라이브러리만 사용한다. GitHub 호출은 GITHUB_TOKEN(REST)이 있으면 urllib, 없으면 `gh api`를 쓴다.
-사용: python scripts/test2/watchdog.py --milestones scripts/test2/milestones.yaml --repo OWNER/NAME [--dry-run]
+사용: python scripts/test2/watchdog.py --milestones scripts/test2/milestones.yaml --repo OWNER/NAME [--game-dir DIR] [--dry-run]
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ import yaml
 
 DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
 STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "watchdog"
-API_PROVIDERS = {"openai", "gemini", "xai"}  # 과금 상한에 포함되는 프로바이더(Claude 구독은 제외)
+# Billed through a subscription, not an API key: the only usage left out of the API spend cap. Everything else
+# counts, including a provider named differently in .adw/config.yaml and a model the catalog does not know, so a
+# naming mismatch fails towards the cap, never away from it (the budget answers have no server-side cap).
+SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
 
 
@@ -78,10 +81,16 @@ def probe() -> str:
         return "down"
 
 
-def bootstrap(script: str, force: bool) -> None:
+def bootstrap(script: str, force: bool) -> int:
+    """Run bootstrap.sh and record what it said. Whether it declined ("already running"), relaunched, or failed
+    outright (no adw, no GAME_REPO_URL, a uv/git/pip error) is the only trace the operator gets of a restart, and
+    the forced-restart escalation rests on that line."""
     env = {**os.environ, "FORCE_RESTART": "1"} if force else os.environ.copy()
-    subprocess.run(["bash", script], check=False, env=env)
+    proc = subprocess.run(["bash", script], check=False, env=env, capture_output=True, text=True)
+    tail = " | ".join((proc.stdout + proc.stderr).strip().splitlines()[-3:])
+    log(f"bootstrap{' --force' if force else ''} exit={proc.returncode}: {tail[:300]}")
     time.sleep(10)
+    return proc.returncode
 
 
 # ------------------------------------------------------------------ github
@@ -175,6 +184,24 @@ def adopt_run(instruction: str, rows: dict[str, dict], taken: set[str], since: s
     return min(found)[1] if found else None
 
 
+def refresh_base(game_dir: str, base: str) -> bool:
+    """Bring the clone's view of the base up to date before a run branches off it. Milestone PRs are merged on
+    GitHub (merge_pr) and nothing in the runtime fetches the base: Runtime.start_run records ``base_branch`` as
+    given and _build_context runs ``git branch <work> <base>`` in the clone, so a bare ``main`` would stay at the
+    clone-time commit and the next milestone would start without the previous one's code and conflict with it.
+    A remote-tracking base (``origin/main``; the runtime resolves it and records the PR base as ``main``) is
+    current after one fetch. A failed fetch defers the start: a late run beats one on a stale base."""
+    if "/" not in base:
+        log(f"base {base!r} is a local branch and is not refreshed from the remote: use origin/<branch>")
+        return True
+    remote, branch = base.split("/", 1)
+    proc = subprocess.run(["git", "-C", game_dir, "fetch", "--quiet", remote, branch], check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        log(f"git fetch {remote} {branch} in {game_dir} failed ({proc.returncode}): {proc.stderr.strip()[-200:]}")
+        return False
+    return True
+
+
 # ------------------------------------------------------------------ spend
 def provider_of_models(models: dict) -> dict[str, str]:
     table: dict[str, str] = {}
@@ -184,17 +211,20 @@ def provider_of_models(models: dict) -> dict[str, str]:
     return table
 
 
-def api_spend(details: list[dict], model_provider: dict[str, str]) -> float:
+def api_spend(details: list[dict], model_provider: dict[str, str]) -> tuple[float, set[str]]:
+    """API spend so far and the model ids the catalog does not map to a provider. Fail safe: only a row billed
+    entirely to subscription providers is left out; a row with an unknown model, no model at all, or a mix is
+    counted in full."""
     total = 0.0
+    unknown: set[str] = set()
     for d in details:
         for row in d.get("usage_by_agent", []):
             models = row.get("models") or []
+            unknown.update(m for m in models if m not in model_provider)
             providers = {model_provider.get(m, "?") for m in models}
-            if providers & API_PROVIDERS and not providers - API_PROVIDERS:
+            if not providers or providers - SUBSCRIPTION_PROVIDERS:
                 total += float(row.get("usd", 0))
-            elif providers & API_PROVIDERS:  # mixed: count it all (conservative)
-                total += float(row.get("usd", 0))
-    return round(total, 4)
+    return round(total, 4), unknown
 
 
 # ------------------------------------------------------------------ main
@@ -203,6 +233,8 @@ def main() -> int:
     ap.add_argument("--milestones", required=True)
     ap.add_argument("--repo", required=True, help="OWNER/NAME of the game repository")
     ap.add_argument("--bootstrap", default=str(Path(__file__).with_name("bootstrap.sh")))
+    ap.add_argument("--game-dir", default=str(Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "adw-autofactory"),
+                    help="the game clone adw serve runs in (bootstrap.sh's GAME_DIR); its base is fetched before a run starts")
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -259,8 +291,10 @@ def main() -> int:
     models = api("/api/models")
     model_provider = provider_of_models(models)
     details = {run: api(f"/api/runs/{run}") for run in rows}
-    spend = api_spend(list(details.values()), model_provider)
+    spend, unmapped = api_spend(list(details.values()), model_provider)
     cap = float(plan.get("api_spend_cap_usd", 500))
+    if unmapped:
+        log(f"models without a catalog provider, counted towards the cap: {sorted(unmapped)}")
 
     # questions
     for run, row in rows.items():
@@ -303,9 +337,13 @@ def main() -> int:
                 log(f"{m['id']}: starting run")
                 if args.dry_run:
                     break
+                base = str(plan.get("base_branch", "origin/main"))
+                if not refresh_base(args.game_dir, base):
+                    log(f"{m['id']}: base {base} could not be refreshed; the run waits for the next tick")
+                    break
                 rec["starting_at"] = now().isoformat(timespec="seconds")
                 save_state()  # the marker must outlive a tick that dies on the POST
-                res = api("/api/runs", {"base_branch": plan.get("base_branch", "main"), "instruction": m["instruction"]})
+                res = api("/api/runs", {"base_branch": base, "instruction": m["instruction"]})
                 if not res.get("run"):
                     log(f"{m['id']}: no run id came back; the next tick adopts the run if its DIRECTIVE was posted, else starts it")
                     break
@@ -342,7 +380,8 @@ def main() -> int:
         break
 
     summary = {
-        "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "restarts": state["restarts"],
+        "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
+        "restarts": state["restarts"],
         "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
         "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
         "milestones": state["milestones"],

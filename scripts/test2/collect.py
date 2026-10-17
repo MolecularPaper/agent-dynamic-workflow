@@ -112,7 +112,8 @@ def main() -> int:
                     a["models"].add(u["model"])
                     p = model_provider.get(u["model"], "?")
                     by_provider[p]["turns"] += 1
-                    by_provider[p]["usd_milli"] += int(round(float(u.get("usd") or 0) * 1000))
+                    # micro-dollars: a cheap turn (Flash/mini class, 0.0002-0.0004 USD) would round to 0 in milli-dollars
+                    by_provider[p]["usd_micro"] += int(round(float(u.get("usd") or 0) * 1_000_000))
             t = e.get("type")
             if t == "STATUS" and (e.get("payload") or {}).get("kind") in ("usage_limit", "retry"):
                 pauses_rows.append({"run": run, "ts": e.get("ts"), **{k: e["payload"].get(k) for k in ("kind", "provider", "attempt", "resumes_at", "message_id")}})
@@ -176,7 +177,7 @@ def main() -> int:
     summary = {
         "runs": len(runs_rows), "finished": sum(r["finished"] for r in runs_rows),
         "cost_usd": round(sum(r["cost_usd"] for r in runs_rows), 4),
-        "by_provider": {p: {"turns": c["turns"], "usd": c["usd_milli"] / 1000} for p, c in sorted(by_provider.items())},
+        "by_provider": {p: {"turns": c["turns"], "usd": round(c["usd_micro"] / 1_000_000, 6)} for p, c in sorted(by_provider.items())},
         "pauses": len(pauses_rows), "errors": len(errors_rows), "escalations": len(escalations_rows),
         "questions": len(questions_rows), "submissions": len(subs_rows),
         "submissions_claiming_unwritten_files": sum(1 for s in subs_rows if s["claimed_not_written"]),

@@ -1,11 +1,14 @@
 # ADW 2차 테스트 마일스톤. 지시문은 제품 요구와 수락 기준만 적고 조직 구성(부서·팀)은 적지 않는다(검증 포인트 1).
 # watchdog.py가 순서대로 run을 투입한다: 앞 run이 finished이고 그 PR이 병합되면 다음 항목을 시작한다.
 project: adw-autofactory
-base_branch: main
+# 원격 추적 브랜치를 base로 쓴다: 마일스톤 PR은 GitHub에서 병합되고 런타임은 base를 clone의 로컬 리비전으로 해석하므로
+# (git branch <work> <base>), watchdog이 run 시작 직전 `git fetch origin main`으로 갱신한 origin/main에서 분기해야
+# 앞 마일스톤의 코드 위에서 시작한다. PR base는 런타임이 `main`으로 기록한다.
+base_branch: origin/main
 # run 예산은 이 파일이 아니라 게임 저장소 .adw/config.yaml의 workflow.budget_usd(60)가 정한다: POST /api/runs는
 # 지시문과 기준 브랜치만 받는다. 예산 QUESTION이 뜨면 watchdog이 아래 증액을 상한까지 자동 승인한다.
 budget_increase_usd: 30          # 예산 QUESTION 자동 응답 증액
-api_spend_cap_usd: 500           # API 키 프로바이더(openai·gemini·xai) 누계 상한. Claude(구독)는 제외
+api_spend_cap_usd: 500           # 구독 프로바이더(anthropic) 외 모든 사용량의 누계 상한. 카탈로그에 없는 모델도 포함(fail-safe)
 milestones:
   - id: M1
     title: 핵심 루프·CI·빌드 파이프라인

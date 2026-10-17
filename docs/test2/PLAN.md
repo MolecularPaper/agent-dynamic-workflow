@@ -17,12 +17,12 @@
 
 ## 2. 환경
 - ADW: `messenger.type: file` + 원장 미러, `workflow.auto_resume`, 프로바이더별 정지, 트레이스(PR #10). 설정 초안은 1단계에서 게임 저장소의 `.adw/config.yaml`에 기록한다.
-- 프로바이더: Claude(Claude Code 구독 로그인, Management), OpenAI·Gemini·xAI(API 키, 하위 계층). API 과금 상한 500 USD(`milestones.yaml`의 `api_spend_cap_usd`). run 예산은 게임 저장소 `.adw/config.yaml`의 `workflow.budget_usd`(60 USD)이며, 예산 질문은 watchdog이 `budget_increase_usd`(30 USD)씩 상한까지 자동 승인한다.
+- 프로바이더: Claude(Claude Code 구독 로그인, Management), OpenAI·Gemini·xAI(API 키, 하위 계층). API 과금 상한 500 USD(`milestones.yaml`의 `api_spend_cap_usd`; 구독 프로바이더 `anthropic`만 제외하고 카탈로그에 없는 모델까지 모두 합산한다). run 예산은 게임 저장소 `.adw/config.yaml`의 `workflow.budget_usd`(60 USD)이며, 예산 질문은 watchdog이 `budget_increase_usd`(30 USD)씩 상한까지 자동 승인한다.
 - 운영: `scripts/test2/bootstrap.sh`(기동), `watchdog.py`(매시), `collect.py`(집계). 환경 비밀값·허용 도메인은 운영자가 세션 환경 설정에 등록한다(값은 채팅·저장소에 기록하지 않는다).
 
 ## 3. 단계
 1. **환경 준비**: 저장소 생성·접근 허용, 설정·카탈로그(공식 단가 기입)·AGENTS.md, `uv sync --extra gemini --extra claude-code`, 게임 venv(pygame·numpy·pillow·pytest·ruff·pyinstaller), 프로바이더별 실호출 1턴, push·PR 드라이런, 재시작·미러 복원 시험.
-2. **2주 운영**: `milestones.yaml`의 M1~M6을 순서대로 run으로 투입(앞 run의 PR이 CI 통과·병합되면 다음). 지시문에는 부서 구성을 적지 않는다. 예산 질문은 상한까지 자동 증액, 명확화 질문은 운영자가 답한다.
+2. **2주 운영**: `milestones.yaml`의 M1~M6을 순서대로 run으로 투입(앞 run의 PR이 CI 통과·병합되면 다음). run의 base는 `origin/main`이며 watchdog이 run 시작 직전 게임 clone에서 `git fetch origin main`을 실행한다(병합은 GitHub에서 일어나고 런타임은 base를 로컬 리비전으로 해석하므로; fetch가 실패하면 그 tick은 run을 시작하지 않는다). 지시문에는 부서 구성을 적지 않는다. 예산 질문은 상한까지 자동 증액, 명확화 질문은 운영자가 답한다.
 3. **검증·보고**: `collect.py` 결과와 원 자료를 대조(샘플 10건 수동 검증)해 "2차 테스트 결과 보고"를 쓴다. 첨부: 원장·트레이스·watchdog 로그 zip과 실행 파일 3종(게임 저장소 Release), 요약 CSV·화면 PNG.
 4. **개선**: 보고서의 결함·관찰을 우선순위화해 ADW 개선 PR로 진행한다.
 
