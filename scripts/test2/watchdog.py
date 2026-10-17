@@ -31,6 +31,8 @@ STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "wat
 # naming mismatch fails towards the cap, never away from it (the budget answers have no server-side cap).
 SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
+BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
+FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
 
 
 def now() -> datetime:
@@ -86,7 +88,11 @@ def bootstrap(script: str, force: bool) -> int:
     outright (no adw, no GAME_REPO_URL, a uv/git/pip error) is the only trace the operator gets of a restart, and
     the forced-restart escalation rests on that line."""
     env = {**os.environ, "FORCE_RESTART": "1"} if force else os.environ.copy()
-    proc = subprocess.run(["bash", script], check=False, env=env, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(["bash", script], check=False, env=env, capture_output=True, text=True, timeout=BOOTSTRAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log(f"bootstrap{' --force' if force else ''} timed out after {BOOTSTRAP_TIMEOUT} s and was killed")
+        return -1
     tail = " | ".join((proc.stdout + proc.stderr).strip().splitlines()[-3:])
     log(f"bootstrap{' --force' if force else ''} exit={proc.returncode}: {tail[:300]}")
     time.sleep(10)
@@ -95,6 +101,10 @@ def bootstrap(script: str, force: bool) -> int:
 
 # ------------------------------------------------------------------ github
 def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
+    """One GitHub call. Any failure is logged and answered with ``None``, which pr_ready reads as "pr lookup failed"
+    and merge_pr as not merged, so a reset, a DNS failure, the read timeout or a cut-off body on api.github.com (the
+    longest network path of a tick, taken every hour while a milestone PR waits for CI) costs that call, not the
+    tick's log, summary and state."""
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         req = urllib.request.Request("https://api.github.com" + path, method=method,
@@ -106,17 +116,28 @@ def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
                 raw = res.read().decode()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            log(f"github {method} {path} -> {exc.code} {exc.read().decode()[:200]}")
+            log(f"github {method} {path} -> {exc.code} {exc.read().decode(errors='replace')[:200]}")
+            return None
+        except (urllib.error.URLError, OSError, ValueError) as exc:  # api.github.com is not loopback: reset, DNS, read timeout
+            log(f"github {method} {path} failed: {exc}")
             return None
     cmd = ["gh", "api", "-X", method, path]
     if body:
         for k, v in body.items():
             cmd += ["-f", f"{k}={v}"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:  # a hung CLI, or no gh binary at all
+        log(f"gh api {method} {path} failed: {exc}")
+        return None
     if proc.returncode != 0:
         log(f"gh api {method} {path} failed: {proc.stderr.strip()[:200]}")
         return None
-    return json.loads(proc.stdout) if proc.stdout.strip() else None
+    try:
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+    except ValueError as exc:
+        log(f"gh api {method} {path} returned no JSON: {exc}")
+        return None
 
 
 def pr_number(pr_url: str) -> int | None:
@@ -195,7 +216,13 @@ def refresh_base(game_dir: str, base: str) -> bool:
         log(f"base {base!r} is a local branch and is not refreshed from the remote: use origin/<branch>")
         return True
     remote, branch = base.split("/", 1)
-    proc = subprocess.run(["git", "-C", game_dir, "fetch", "--quiet", remote, branch], check=False, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(["git", "-C", game_dir, "fetch", "--quiet", remote, branch], check=False,
+                              capture_output=True, text=True, timeout=FETCH_TIMEOUT,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})  # never block on a credential prompt
+    except subprocess.TimeoutExpired:
+        log(f"git fetch {remote} {branch} in {game_dir} timed out after {FETCH_TIMEOUT} s; the run waits for the next tick")
+        return False
     if proc.returncode != 0:
         log(f"git fetch {remote} {branch} in {game_dir} failed ({proc.returncode}): {proc.stderr.strip()[-200:]}")
         return False

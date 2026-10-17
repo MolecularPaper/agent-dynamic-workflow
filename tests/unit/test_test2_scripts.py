@@ -316,3 +316,64 @@ def test_watchdog_counts_every_usage_not_billed_to_a_subscription_towards_the_ap
     ]}]
     assert wd.api_spend(details, model_provider) == (15.0, {"x-ai-grok"})
     assert wd.api_spend(details, {}) == (25.0, {"claude-x", "gpt-x", "grok-x", "x-ai-grok"})  # an empty catalog fails towards the cap
+
+
+def test_watchdog_gh_failures_are_logged_and_read_as_not_ready(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+
+    def reset(*args, **kwargs):
+        raise urllib.error.URLError("connection reset by peer")
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", reset)
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    assert wd.pr_ready("o/g", 7) == (False, "pr lookup failed")  # the milestone loop breaks; the tick goes on
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+    assert wd.merge_pr("o/g", 7, dry_run=False) is False
+
+    class CutOff:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"merged": tr'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: CutOff())
+    assert wd.gh("PUT", "/repos/o/g/pulls/7/merge", {"merge_method": "merge"}) is None
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "github GET /repos/o/g/pulls/7 failed: <urlopen error connection reset by peer>" in log
+    assert "failed: timed out" in log and "merge o/g#7: failed" in log and "PUT /repos/o/g/pulls/7/merge failed" in log
+
+    monkeypatch.delenv("GITHUB_TOKEN")  # the gh CLI fallback
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "not json", ""))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(FileNotFoundError("gh")))
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "returned no JSON" in log and "timed out after 60 seconds" in log and "failed: gh" in log
+
+
+def test_watchdog_child_processes_have_timeouts_and_the_fetch_never_prompts(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    seen: list[dict] = []
+
+    def hang(cmd, **kw):
+        seen.append(kw)
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(wd.subprocess, "run", hang)
+    assert wd.refresh_base(str(tmp_path / "game"), "origin/main") is False  # deferred like any other fetch failure
+    assert seen[-1]["timeout"] == 300 and seen[-1]["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert wd.bootstrap("b.sh", force=True) != 0
+    assert seen[-1]["timeout"] == 1800
+    log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+    assert "git fetch origin main" in log and "timed out after 300 s" in log
+    assert "bootstrap --force timed out after 1800 s" in log
