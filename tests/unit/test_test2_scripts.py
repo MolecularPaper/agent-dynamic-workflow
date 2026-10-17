@@ -211,6 +211,15 @@ def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_pr
     monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: NotThisDashboard())
     assert wd.api("/api/overview") == {} and wd.probe() == "error"  # a failure to log and escalate, not a view to .get()
     assert "answered a list, not an object" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
+
+    class OtherService(NotThisDashboard):  # a JSON object, but not an overview: the probe must not call it ok
+        def read(self):
+            return b'{"status": "ok"}'
+
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: OtherService())
+    assert wd.probe() == "error" and wd.api("/api/overview") == {"status": "ok"}  # api() hands it back; the caller checks the shape
+    assert not wd.overview_shaped({"status": "ok"}) and not wd.overview_shaped({"runs": [], "health": "down"})
+    assert wd.overview_shaped({"runs": [], "health": {}}) and wd.overview_shaped({"runs": [{"run": "r1"}]})
     assert "IncompleteRead(1 bytes read, 190 more expected)" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
 
 
@@ -518,20 +527,22 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
 
     # the probe passes but the overview call itself fails: the tick gives up instead of recording an empty "ok" view
     before_lost = json.loads(path.read_text(encoding="utf-8"))
-    monkeypatch.setattr(wd, "api", lambda path, body=None: {})
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"status": "ok"})  # some other service on the port: an object, not an overview
     assert wd.main() == 1
     lost = json.loads(path.read_text(encoding="utf-8"))
     assert lost["status"] == "error" and lost["ok_ts"] == before_lost["ts"] and lost["runs"] == healthy["runs"]
     assert lost["ledger_mirror"] == {"last_push": "t0"} and lost["api_spend_usd"] == before_lost["api_spend_usd"]
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 1  # counts towards the forced restart
-    assert "gave nothing after a passing probe" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "gave no overview after a passing probe" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     forced: list[str | None] = []
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: forced.append(kw["env"].get("FORCE_RESTART")) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": "abc", "health": {}})  # the right keys, the wrong shapes
     assert wd.main() == 1 and forced == []  # two in a row
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {})
     assert wd.main() == 1 and forced == ["1"]  # the third lost overview escalates like the error branch: a forced restart
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["api_errors"] == 0 and state["restarts"] == 1  # the probe stub still says ok after the restart
-    assert "gave nothing 3 ticks in a row: forcing a restart" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "gave no overview 3 ticks in a row: forcing a restart" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
 
     path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal

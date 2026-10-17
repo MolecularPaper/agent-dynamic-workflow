@@ -67,6 +67,13 @@ def error_body(exc: urllib.error.HTTPError) -> str:
         return "<body unreadable>"
 
 
+def overview_shaped(body: object) -> bool:
+    """Whether a body is this dashboard's overview: the handler always sends ``runs`` (a list) and ``health`` (an
+    object). Anything else, however truthy ({"status": "ok"}, {"detail": "Not Found"}), is some other listener on the
+    port or a wrong ADW_DASHBOARD, and must be read as a failure rather than walked with .get()."""
+    return isinstance(body, dict) and isinstance(body.get("runs"), list) and isinstance(body.get("health", {}), dict)
+
+
 # ------------------------------------------------------------------ dashboard
 def api(path: str, body: dict | None = None) -> dict:
     """One dashboard call. Any failure is logged and answered with ``{}`` so a tick finishes: a 409 on an
@@ -102,8 +109,8 @@ def probe() -> str:
     try:
         with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
             parsed = json.loads(res.read().decode())
-        if not isinstance(parsed, dict):  # a listener on the port that is not this dashboard: it answers, wrongly
-            log(f"dashboard answers /api/overview with a {type(parsed).__name__}, not an object")
+        if not overview_shaped(parsed):  # a listener on the port that is not this dashboard: it answers, wrongly
+            log(f"dashboard answers /api/overview with a {type(parsed).__name__} that is not an overview")
             return "error"
         return "ok"
     except urllib.error.HTTPError as exc:
@@ -379,18 +386,18 @@ def main() -> int:
         return 1
 
     overview = api("/api/overview")
-    if not overview:
+    if not overview_shaped(overview):
         # The probe passed and this call did not: the process died in between, or answered 4xx/5xx once. A successful
         # overview always carries runs and health, so {} is a failure, never an idle dashboard. Giving up costs
         # nothing (no rows means no approval, merge or dispatch) and keeps the day's observations: the healthy
         # summary built from an empty view would replace the day's runs, spend, pauses, errors and ledger_mirror
         # with zeros under a fresh ok_ts. It counts as a failing tick, so three in a row still force a restart.
         state["api_errors"] = state.get("api_errors", 0) + 1
-        log("dashboard /api/overview gave nothing after a passing probe; giving up this tick")
+        log("dashboard /api/overview gave no overview after a passing probe; giving up this tick")
         # The probe answered ok, so the error branch above never ran: escalate the streak here too, or a listener
         # that holds the port while answering 200 with nothing usable is never restarted.
         if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
-            log(f"the dashboard gave nothing {state['api_errors']} ticks in a row: forcing a restart")
+            log(f"the dashboard gave no overview {state['api_errors']} ticks in a row: forcing a restart")
             bootstrap(args.bootstrap, force=True)
             state["api_errors"] = 0
             if probe() == "ok":
