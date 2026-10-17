@@ -184,10 +184,11 @@ async def test_a_timeout_kills_the_processes_the_command_started(tmp_path):
 
 
 def _running(pid: int) -> bool:
-    """True while ``pid`` runs; a killed orphan may linger as a zombie when PID 1 does not reap it."""
+    """True while ``pid`` runs; a killed orphan may linger as a zombie when PID 1 does not reap it. The process
+    may disappear between opening and reading ``/proc/<pid>/stat`` (ESRCH on the read): gone either way."""
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return state not in ("Z", "X")
 
