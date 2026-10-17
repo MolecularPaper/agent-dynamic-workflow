@@ -1,0 +1,256 @@
+"""ADW 2차 테스트 감시자(매시 1회 실행).
+
+- 서빙 프로세스 생존 확인(죽었으면 bootstrap.sh로 재기동)
+- 대시보드 API로 run 상태 수집: 예산 QUESTION 자동 응답(API 누계 < 상한), 명확화 QUESTION은 운영자 기록으로 남김
+- 끝난 마일스톤 run의 PR이 CI 통과·병합 가능이면 병합하고 다음 마일스톤 run 투입
+- 프로바이더 정지·오류·원장 미러 상태를 일일 요약 JSON에 기록
+
+표준 라이브러리만 사용한다. GitHub 호출은 GITHUB_TOKEN(REST)이 있으면 urllib, 없으면 `gh api`를 쓴다.
+사용: python scripts/test2/watchdog.py --milestones scripts/test2/milestones.yaml --repo OWNER/NAME [--dry-run]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
+STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "watchdog"
+API_PROVIDERS = {"openai", "gemini", "xai"}  # 과금 상한에 포함되는 프로바이더(Claude 구독은 제외)
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def log(msg: str) -> None:
+    line = f"{now().isoformat(timespec='seconds')} {msg}"
+    print(line)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with (STATE_DIR / "watchdog.log").open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+# ------------------------------------------------------------------ dashboard
+def api(path: str, body: dict | None = None) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(DASHBOARD + path, data=data, method="POST" if body is not None else "GET",
+                                 headers={"Content-Type": "application/json"} if body is not None else {})
+    with urllib.request.urlopen(req, timeout=60) as res:
+        return json.loads(res.read().decode())
+
+
+def alive() -> bool:
+    try:
+        api("/api/overview")
+        return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------ github
+def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        req = urllib.request.Request("https://api.github.com" + path, method=method,
+                                     data=json.dumps(body).encode() if body else None,
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                raw = res.read().decode()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            log(f"github {method} {path} -> {exc.code} {exc.read().decode()[:200]}")
+            return None
+    cmd = ["gh", "api", "-X", method, path]
+    if body:
+        for k, v in body.items():
+            cmd += ["-f", f"{k}={v}"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        log(f"gh api {method} {path} failed: {proc.stderr.strip()[:200]}")
+        return None
+    return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+
+def pr_number(pr_url: str) -> int | None:
+    try:
+        return int(pr_url.rstrip("/").rsplit("/", 1)[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def pr_ready(repo: str, number: int) -> tuple[bool, str]:
+    pr = gh("GET", f"/repos/{repo}/pulls/{number}")
+    if not isinstance(pr, dict):
+        return False, "pr lookup failed"
+    if pr.get("merged"):
+        return True, "already merged"
+    if pr.get("state") != "open":
+        return False, f"state {pr.get('state')}"
+    if pr.get("mergeable") is False:
+        return False, "merge conflict"
+    checks = gh("GET", f"/repos/{repo}/commits/{pr['head']['sha']}/check-runs")
+    runs = checks.get("check_runs", []) if isinstance(checks, dict) else []
+    if not runs:
+        return False, "no check runs yet"
+    pending = [c["name"] for c in runs if c["status"] != "completed"]
+    failed = [c["name"] for c in runs if c["status"] == "completed" and c["conclusion"] not in ("success", "neutral", "skipped")]
+    if pending:
+        return False, f"checks pending: {pending}"
+    if failed:
+        return False, f"checks failed: {failed}"
+    return True, "green"
+
+
+def merge_pr(repo: str, number: int, dry_run: bool) -> bool:
+    if dry_run:
+        log(f"[dry-run] would merge {repo}#{number}")
+        return True
+    res = gh("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "merge"})
+    ok = isinstance(res, dict) and bool(res.get("merged"))
+    log(f"merge {repo}#{number}: {'ok' if ok else 'failed'}")
+    return ok
+
+
+# ------------------------------------------------------------------ spend
+def provider_of_models(models: dict) -> dict[str, str]:
+    table: dict[str, str] = {}
+    for m in models.get("models", []) if isinstance(models, dict) else []:
+        if isinstance(m, dict) and "id" in m and "provider" in m:
+            table[m["id"]] = m["provider"]
+    return table
+
+
+def api_spend(details: list[dict], model_provider: dict[str, str]) -> float:
+    total = 0.0
+    for d in details:
+        for row in d.get("usage_by_agent", []):
+            models = row.get("models") or []
+            providers = {model_provider.get(m, "?") for m in models}
+            if providers & API_PROVIDERS and not providers - API_PROVIDERS:
+                total += float(row.get("usd", 0))
+            elif providers & API_PROVIDERS:  # mixed: count it all (conservative)
+                total += float(row.get("usd", 0))
+    return round(total, 4)
+
+
+# ------------------------------------------------------------------ main
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--milestones", required=True)
+    ap.add_argument("--repo", required=True, help="OWNER/NAME of the game repository")
+    ap.add_argument("--bootstrap", default=str(Path(__file__).with_name("bootstrap.sh")))
+    ap.add_argument("--days", type=int, default=14)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    plan = yaml.safe_load(Path(args.milestones).read_text(encoding="utf-8"))
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    state_path = STATE_DIR / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"started_at": None, "milestones": {}, "restarts": 0}
+
+    if not alive():
+        log("dashboard unreachable: running bootstrap")
+        if not args.dry_run:
+            subprocess.run(["bash", args.bootstrap], check=False)
+            time.sleep(10)
+        state["restarts"] += 1
+        if not alive():
+            log("still unreachable after bootstrap; giving up this tick")
+            state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+            return 1
+
+    overview = api("/api/overview")
+    rows = {r["run"]: r for r in overview.get("runs", [])}
+    health = overview.get("health", {})
+    models = api("/api/models")
+    model_provider = provider_of_models(models)
+    details = {run: api(f"/api/runs/{run}") for run in rows}
+    spend = api_spend(list(details.values()), model_provider)
+    cap = float(plan.get("api_spend_cap_usd", 500))
+
+    # questions
+    for run, row in rows.items():
+        q = row.get("open_question")
+        if not q:
+            continue
+        if q.get("kind") == "budget":
+            if spend + plan["budget_increase_usd"] <= cap:
+                log(f"{run}: budget question -> +{plan['budget_increase_usd']} USD (api spend {spend})")
+                if not args.dry_run:
+                    api(f"/api/runs/{run}/answer", {"text": "예산을 증액합니다. 계속 진행하세요.", "budget_usd": plan["budget_increase_usd"]})
+            else:
+                log(f"{run}: budget question left open: api spend cap {cap} would be exceeded (spend {spend})")
+        else:
+            with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
+            log(f"{run}: clarification question waits for the operator")
+
+    # milestones
+    ms = plan["milestones"]
+    started = datetime.fromisoformat(state["started_at"]) if state["started_at"] else None
+    within = started is None or now() < started + timedelta(days=args.days)
+    for i, m in enumerate(ms):
+        rec = state["milestones"].setdefault(m["id"], {"run": None, "merged": False})
+        if rec["run"] is None:
+            if i > 0 and not state["milestones"].get(ms[i - 1]["id"], {}).get("merged"):
+                break  # the previous milestone is not done
+            if not within:
+                log(f"{m['id']}: test window over, not started")
+                break
+            log(f"{m['id']}: starting run")
+            if args.dry_run:
+                break
+            res = api("/api/runs", {"base_branch": plan.get("base_branch", "main"), "instruction": m["instruction"]})
+            rec["run"] = res.get("run")
+            if state["started_at"] is None:
+                state["started_at"] = now().isoformat()
+            break
+        row = rows.get(rec["run"]) or {}
+        if row.get("state") != "finished":
+            break  # still working (or waiting): nothing to do for later milestones
+        detail = details.get(rec["run"]) or {}
+        report = detail.get("final_report") or {}
+        if report.get("delivery_error"):
+            log(f"{m['id']}: delivery error, operator needed: {report['delivery_error']}")
+            break
+        number = pr_number(report.get("pr_url") or row.get("pr_url") or "")
+        if number is None:
+            log(f"{m['id']}: finished without a PR url; operator needed")
+            break
+        ready, why = pr_ready(args.repo, number)
+        if not ready:
+            log(f"{m['id']}: PR #{number} not mergeable yet: {why}")
+            break
+        if why == "already merged" or merge_pr(args.repo, number, args.dry_run):
+            rec["merged"] = True
+            rec["pr"] = number
+            continue  # the next milestone starts in this tick
+        break
+
+    summary = {
+        "ts": now().isoformat(), "api_spend_usd": spend, "cap_usd": cap, "restarts": state["restarts"],
+        "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
+        "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
+        "milestones": state["milestones"],
+    }
+    (STATE_DIR / f"summary-{now():%Y%m%d}.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
