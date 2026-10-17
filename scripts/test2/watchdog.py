@@ -83,7 +83,9 @@ def api(path: str, body: dict | None = None) -> dict:
     except urllib.error.HTTPError as exc:
         log(f"dashboard {path} -> {exc.code} {error_body(exc)}")
         return {}
-    except (urllib.error.URLError, OSError, ValueError) as exc:  # the process died or stopped answering mid-tick
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        # the process died or stopped answering mid-tick: refused, reset, the 60 s timeout, a cut-off JSON body, or a
+        # body shorter than its Content-Length (IncompleteRead is an HTTPException, not an OSError)
         log(f"dashboard {path} failed: {exc}")
         return {}
 
@@ -99,7 +101,7 @@ def probe() -> str:
     except urllib.error.HTTPError as exc:
         log(f"dashboard answers /api/overview with {exc.code}")
         return "error"
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return "down"
 
 
@@ -138,7 +140,8 @@ def gh(method: str, path: str, body: dict | None = None) -> dict | list | None:
         except urllib.error.HTTPError as exc:
             log(f"github {method} {path} -> {exc.code} {error_body(exc)}")
             return None
-        except (urllib.error.URLError, OSError, ValueError) as exc:  # api.github.com is not loopback: reset, DNS, read timeout
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+            # api.github.com is not loopback: reset, DNS, the read timeout, a cut-off or short body
             log(f"github {method} {path} failed: {exc}")
             return None
     cmd = ["gh", "api", "-X", method, path]
@@ -311,8 +314,19 @@ def main() -> int:
         write_json(state_path, state)
 
     def write_summary(summary: dict) -> None:
-        name = f"summary-{'dryrun-' if args.dry_run else ''}{now():%Y%m%d}.json"
-        write_json(STATE_DIR / name, summary)
+        """Merge into the day's file. A tick that gives up early carries only status/restarts/api_errors, and
+        replacing the file would drop the runs, spend, pauses, errors and ledger_mirror an earlier tick recorded
+        (the mirror and error state live nowhere else). ``ok_ts`` names the tick those rich fields came from."""
+        path = STATE_DIR / f"summary-{'dryrun-' if args.dry_run else ''}{now():%Y%m%d}.json"
+        kept: dict = {}
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                kept = loaded if isinstance(loaded, dict) else {}
+            except ValueError:
+                kept = {}
+        ok_ts = summary["ts"] if summary.get("status") == "ok" else kept.get("ok_ts")
+        write_json(path, {**kept, **summary, "ok_ts": ok_ts})
 
     status = probe()
     if status == "down":

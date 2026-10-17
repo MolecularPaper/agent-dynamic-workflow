@@ -4,6 +4,7 @@ and a watchdog rehearsal (--dry-run) changes nothing the next real tick depends 
 from __future__ import annotations
 
 import csv
+import http.client
 import importlib.util
 import io
 import json
@@ -27,6 +28,20 @@ def load(name: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class ShortBody:
+    """A response whose body ends before its Content-Length: the serve process died mid-write and the socket saw a
+    clean FIN, so urllib raises IncompleteRead (an HTTPException, not an OSError) from read()."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise http.client.IncompleteRead(b"x", 190)
 
 
 def record(seq: int, env: Envelope) -> str:
@@ -180,6 +195,9 @@ def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_pr
     assert wd.api("/api/runs", {"instruction": "x"}) == {}
     monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
     assert wd.api("/api/overview") == {} and wd.probe() == "down"
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: ShortBody())
+    assert wd.api("/api/overview") == {} and wd.probe() == "down"  # the body stopped short of its Content-Length
+    assert "IncompleteRead(1 bytes read, 190 more expected)" in (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
 
 
 def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_summary(tmp_path, monkeypatch):
@@ -358,6 +376,8 @@ def test_watchdog_gh_failures_are_logged_and_read_as_not_ready(tmp_path, monkeyp
 
     monkeypatch.setattr(wd.urllib.request, "urlopen", bad_gateway)
     assert wd.gh("GET", "/repos/o/g/pulls/7") is None and wd.api("/api/overview") == {}
+    monkeypatch.setattr(wd.urllib.request, "urlopen", lambda *a, **kw: ShortBody())
+    assert wd.gh("GET", "/repos/o/g/pulls/7") is None and wd.pr_ready("o/g", 7) == (False, "pr lookup failed")
     log = (tmp_path / "wd" / "watchdog.log").read_text(encoding="utf-8")
     assert "github GET /repos/o/g/pulls/7 -> 502 <body unreadable>" in log and "dashboard /api/overview -> 502 <body unreadable>" in log
 
@@ -444,3 +464,36 @@ def test_watchdog_leaves_a_half_written_state_file_to_the_operator_and_writes_fi
     assert path.read_text(encoding="utf-8") == good
     wd.write_json(path, {"restarts": 9})
     assert json.loads(path.read_text(encoding="utf-8")) == {"restarts": 9} and not list(state_dir.glob("*.tmp"))
+
+
+def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(tmp_path, monkeypatch):
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    overview = {"runs": [{"run": "r1", "state": "in_progress", "cost_usd": 1.5}],
+                "health": {"pauses": [], "errors": ["mirror push failed"], "ledger_mirror": {"last_push": "t0"}}}
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    path = next(state_dir.glob("summary-2*.json"))
+    healthy = json.loads(path.read_text(encoding="utf-8"))
+    assert healthy["runs"]["r1"]["state"] == "in_progress" and healthy["ok_ts"] == healthy["ts"]
+
+    # the day's next tick gives up (dashboard down, neither bootstrap brings it back): the file keeps what it had
+    monkeypatch.setattr(wd, "probe", lambda: "down")
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    assert wd.main() == 1
+    merged = json.loads(path.read_text(encoding="utf-8"))
+    assert merged["status"] == "down" and merged["ok_ts"] == healthy["ts"]  # the rich fields are the 10:00 observation
+    assert merged["runs"] == healthy["runs"] and merged["ledger_mirror"] == {"last_push": "t0"} and merged["errors"] == ["mirror push failed"]
+
+    path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    assert wd.main() == 0
+    again = json.loads(path.read_text(encoding="utf-8"))
+    assert again["status"] == "ok" and again["ok_ts"] == again["ts"]
