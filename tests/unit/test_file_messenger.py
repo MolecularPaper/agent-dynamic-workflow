@@ -61,8 +61,9 @@ async def test_a_broken_last_line_is_dropped_and_the_file_cut_back(tmp_path, cap
     good = path.read_bytes()
     path.write_bytes(good + b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')  # the process died mid-write
     with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
-        messages, count, dropped, consumed = read_ledger(path)
+        messages, count, dropped, consumed, last_seq = read_ledger(path)
     assert [x.envelope.id for x in messages] == [a.id] and count == 1 and dropped == 1 and consumed == len(good)
+    assert last_seq == 1
     assert path.read_bytes() == good and "truncating" in caplog.text  # cut back to the last complete record
     m2 = FileMessenger(ledger, fsync=False)
     await m2.observe()
@@ -84,8 +85,8 @@ async def test_corrupt_middle_lines_and_unknown_records_are_skipped(tmp_path, ca
     path.write_text(rec(a, 1) + "\nnot json\n" + '{"k": "later", "x": 1}\n' + '{"k": "ack", "env_id": "nope"}\n'
                     + rec(b, 2) + "\n", encoding="utf-8")
     with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
-        messages, count, dropped, consumed = read_ledger(path)
-    assert [x.envelope.id for x in messages] == [a.id, b.id] and count == 2 and dropped == 1
+        messages, count, dropped, consumed, last_seq = read_ledger(path)
+    assert [x.envelope.id for x in messages] == [a.id, b.id] and count == 2 and dropped == 1 and last_seq == 2
     assert "unknown message" in caplog.text and "'later'" in caplog.text
     assert path.read_text(encoding="utf-8").count("\n") == 5  # nothing truncated: the last line was fine
     assert consumed == path.stat().st_size  # a corrupt line in the middle is seen, not re-read forever
@@ -274,3 +275,49 @@ async def test_a_reopened_serving_messenger_reads_what_happened_while_the_lock_w
     assert await panel.history("r1") == [] and [m.envelope.summary for m in await panel.history("r9")] == ["restored"]
     assert await panel.list_runs() == ["r9"]
     await panel.close()
+
+
+async def test_a_post_without_a_serving_process_repairs_a_torn_tail_first(tmp_path):
+    """`adw cancel` while no `adw serve` runs: the crash left a torn last line; the CANCEL must not merge into it."""
+    ledger = tmp_path / "ledger"
+    serving = FileMessenger(ledger, fsync=False)
+    await serving.observe()
+    a = env(type=MsgType.DIRECTIVE, sender="user", to="director", payload={"instruction": "x", "base_branch": "main"})
+    await serving.post(a)
+    await serving.close()
+    path = ledger / "r1.jsonl"
+    path.write_bytes(path.read_bytes() + b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')  # the process died mid-write
+
+    cancel = FileMessenger(ledger, exclusive=False)  # adw cancel: no lock, nobody else holds one either
+    await cancel.observe()
+    c = env(type=MsgType.CANCEL, sender="user", to="director", summary="stop")
+    await cancel.post(c)
+    await cancel.close()
+    assert [m.envelope.type for m in await FileMessenger(ledger).history("r1")] == [MsgType.DIRECTIVE, MsgType.CANCEL]
+    assert RunView(await FileMessenger(ledger).history("r1")).cancelled
+    assert read_ledger(path, repair=False).dropped == 0  # the torn bytes were cut back, every line parses
+
+    restarted = FileMessenger(ledger, fsync=False)  # adw serve comes back and sees the cancel
+    await restarted.observe()
+    history = await restarted.history("r1")
+    assert [m.message_id for m in history] == ["1", "2"] and RunView(history).cancelled
+    await restarted.close()
+
+
+async def test_ordinals_continue_from_the_highest_in_the_file_not_from_the_record_count(tmp_path):
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    path = ledger / "r1.jsonl"
+
+    def rec(seq: int) -> str:
+        return json.dumps({"v": 1, "k": "msg", "seq": seq, "ts": "t", "env": env(summary=str(seq)).model_dump(mode="json")})
+
+    path.write_text(rec(1) + "\n" + "CORRUPT\n" + rec(3) + "\n", encoding="utf-8")  # one line lost to corruption
+    m = FileMessenger(ledger, fsync=False)
+    await m.observe()
+    assert read_ledger(path, repair=False).last_seq == 3
+    await m.post(env(summary="four"))
+    ids = [x.message_id for x in await m.history("r1")]
+    assert ids == ["1", "3", "4"] and len(set(ids)) == len(ids)  # never a second record with ordinal 3
+    assert [json.loads(line)["seq"] for line in path.read_text().splitlines() if line.startswith("{")] == [1, 3, 4]
+    await m.close()

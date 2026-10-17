@@ -55,9 +55,10 @@ def _now() -> str:
 
 class LedgerRead(NamedTuple):
     messages: list[StoredMessage]  # with acks applied
-    records: int  # msg records (``count`` would shadow tuple.count)
+    records: int  # msg records that parsed (``count`` would shadow tuple.count)
     dropped: int  # unreadable lines
     consumed: int  # bytes the parse covered: what a reader may treat as "seen" (a partial tail is not)
+    last_seq: int  # highest ordinal seen in the file: the next record takes last_seq + 1, never a taken one
 
 
 def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
@@ -69,10 +70,10 @@ def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        return LedgerRead([], 0, 0, 0)
+        return LedgerRead([], 0, 0, 0, 0)
     messages: list[StoredMessage] = []
     by_id: dict[str, StoredMessage] = {}
-    count = dropped = 0
+    count = dropped = last_seq = 0
     pos = good_end = 0
     last_bad = False
     for line in raw.splitlines(keepends=True):
@@ -91,11 +92,12 @@ def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
                 raise ValueError("not an object")
             kind = record.get("k")
             if kind == "msg":
-                msg = StoredMessage(envelope=Envelope.model_validate(record["env"]),
-                                    message_id=str(record.get("seq") or count + 1))
+                seq = int(record.get("seq") or count + 1)
+                msg = StoredMessage(envelope=Envelope.model_validate(record["env"]), message_id=str(seq))
                 messages.append(msg)
                 by_id[msg.envelope.id] = msg
                 count += 1
+                last_seq = max(last_seq, seq)
             elif kind == "ack":
                 target = by_id.get(str(record.get("env_id")))
                 if target is None:
@@ -120,7 +122,7 @@ def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
         elif not raw.endswith(b"\n"):
             log.debug("%s: incomplete last line (%d bytes) ignored", path, len(raw) - good_end)
             consumed = good_end  # an append in progress: read it again once the line is complete
-    return LedgerRead(messages, count, dropped, consumed)
+    return LedgerRead(messages, count, dropped, consumed, last_seq)
 
 
 def _take_lock(directory: Path) -> int | None:
@@ -207,13 +209,16 @@ class FileMessenger(InMemoryMessenger):
         read = await asyncio.to_thread(read_ledger, path, repair=self.serving)
         if read.dropped and self.serving:
             log.warning("%s: %d unreadable line(s) dropped", path, read.dropped)
+        self._take(run, read)
+        self._loaded.add(run)
+
+    def _take(self, run: str, read: LedgerRead) -> None:
         if read.messages:  # the file is the truth: every post is appended to it before memory
             self._runs[run] = read.messages
         else:
             self._runs.pop(run, None)  # a missing or empty file is not a run (list_runs)
-        self._seq[run] = read.records
+        self._seq[run] = read.last_seq  # the highest ordinal in the file, not the count: a skipped line is not reused
         self._sizes[run] = read.consumed  # the bytes parsed, not a fresh stat: an append during the read stays unseen
-        self._loaded.add(run)
 
     @staticmethod
     def _size(path: Path) -> int:
@@ -247,8 +252,15 @@ class FileMessenger(InMemoryMessenger):
         run = msg.envelope.run
         async with self._io:
             await self._load_locked(run)
-            if not self.exclusive and self._lock_fd is None and _locked_elsewhere(self.ledger_dir):
-                raise SetupError("adw serve is running on this ledger: post through its dashboard or /adw commands")
+            if not self.serving:
+                if _locked_elsewhere(self.ledger_dir):
+                    raise SetupError("adw serve is running on this ledger: post through its dashboard or /adw commands")
+                # No process holds the lock, so this post is the only writer: a torn last line (a crash in the
+                # middle of a write) is cut back now, or the new record would land behind those bytes and merge
+                # with them into one unparseable line. A reader never does this (the tail may be an append in
+                # progress); a writer without a serving process beside it must.
+                path = self._path(run)
+                self._take(run, await asyncio.to_thread(read_ledger, path, repair=True))
             seq = self._seq.get(run, 0) + 1
             msg.message_id = str(seq)
             record = {"v": LEDGER_VERSION, "k": "msg", "seq": seq, "ts": _now(),
