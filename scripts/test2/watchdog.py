@@ -379,6 +379,14 @@ def main() -> int:
         # with zeros under a fresh ok_ts. It counts as a failing tick, so three in a row still force a restart.
         state["api_errors"] = state.get("api_errors", 0) + 1
         log("dashboard /api/overview gave nothing after a passing probe; giving up this tick")
+        # The probe answered ok, so the error branch above never ran: escalate the streak here too, or a listener
+        # that holds the port while answering 200 with nothing usable is never restarted.
+        if state["api_errors"] >= FORCE_RESTART_AFTER and not args.dry_run:
+            log(f"the dashboard gave nothing {state['api_errors']} ticks in a row: forcing a restart")
+            bootstrap(args.bootstrap, force=True)
+            state["api_errors"] = 0
+            if probe() == "ok":
+                state["restarts"] += 1
         write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
                        "api_errors": state["api_errors"], "milestones": state["milestones"]})
         save_state()

@@ -511,6 +511,13 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     assert lost["ledger_mirror"] == {"last_push": "t0"} and lost["api_spend_usd"] == before_lost["api_spend_usd"]
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["api_errors"] == 1  # counts towards the forced restart
     assert "gave nothing after a passing probe" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    forced: list[str | None] = []
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: forced.append(kw["env"].get("FORCE_RESTART")) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    assert wd.main() == 1 and forced == []  # two in a row
+    assert wd.main() == 1 and forced == ["1"]  # the third lost overview escalates like the error branch: a forced restart
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["api_errors"] == 0 and state["restarts"] == 1  # the probe stub still says ok after the restart
+    assert "gave nothing 3 ticks in a row: forcing a restart" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
 
     path.write_text("{not json", encoding="utf-8")  # an unreadable day file is replaced, not fatal
