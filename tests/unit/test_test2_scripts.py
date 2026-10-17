@@ -579,6 +579,17 @@ def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, mon
     assert state == {"milestones": {"M1": {"run": "r1", "merged": False}}, "started_at": None, "restarts": 0, "api_errors": 0}
     assert list(state_dir.glob("summary-2*.json"))
 
+    # values the operator may write by hand: a bare date (naive ISO), a typo, a cleared record, a null record
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-17", "milestones": {"M1": {}}, "restarts": 0}), encoding="utf-8")
+    assert wd.main() == 0  # the date is read as UTC and the cleared record is re-dispatched, not a TypeError/KeyError
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r1", "merged": False, "starting_at": state["milestones"]["M1"]["starting_at"]}
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "nope", "milestones": {"M1": None}, "restarts": 0}), encoding="utf-8")
+    assert wd.main() == 0  # the tick still finishes: the window is not enforced and the null record waits for the operator
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "started_at='nope' is unusable" in log and "M1: state.json holds a NoneType here, not a record; operator needed" in log
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"] is None  # left as it was
+
     for broken in ("[1, 2]", "null", '{"milestones": []}'):  # the wrong shape is left to the operator, like a half file
         (state_dir / "state.json").write_text(broken, encoding="utf-8")
         assert wd.main() == 1

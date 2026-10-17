@@ -403,11 +403,22 @@ def main() -> int:
 
     # milestones
     ms = plan["milestones"]
-    started = datetime.fromisoformat(state["started_at"]) if state["started_at"] else None
+    started = None
+    if state["started_at"]:
+        try:  # a value the operator wrote by hand: a bare date ("2026-10-17" is ISO too) is naive, a typo unparseable
+            started = datetime.fromisoformat(str(state["started_at"]))
+            started = started if started.tzinfo else started.replace(tzinfo=UTC)
+        except (TypeError, ValueError) as exc:
+            log(f"state.json started_at={state['started_at']!r} is unusable ({exc}); the day window is not enforced")
     within = started is None or now() < started + timedelta(days=args.days)
-    taken = {r["run"] for r in state["milestones"].values() if r.get("run")}
+    taken = {r["run"] for r in state["milestones"].values() if isinstance(r, dict) and r.get("run")}
     for i, m in enumerate(ms):
-        rec = state["milestones"].setdefault(m["id"], {"run": None, "merged": False})
+        rec = state["milestones"].setdefault(m["id"], {})
+        if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
+            log(f"{m['id']}: state.json holds a {type(rec).__name__} here, not a record; operator needed")
+            break
+        rec.setdefault("run", None)  # a record cleared by hand to re-dispatch the milestone
+        rec.setdefault("merged", False)
         if rec["run"] is None:
             if i > 0 and not state["milestones"].get(ms[i - 1]["id"], {}).get("merged"):
                 break  # the previous milestone is not done
