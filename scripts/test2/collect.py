@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import posixpath
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -128,10 +129,13 @@ def main() -> int:
                                          "summary": e.get("summary", "")[:200]})
             elif t == "SUBMISSION":
                 claimed = (e.get("payload") or {}).get("files_changed") or []
-                actual = writes.get((run, str(e.get("sender"))), set())
+                # Both sides are strings the agent wrote, and the audit records the raw `path` argument (tools/base.py)
+                # before the sandbox resolves it: "./a.py", "a/./b.py" and "a/../a/b.py" are one file to Sandbox.resolve
+                # but three strings here. Compare normalized paths, and count written files after normalizing too.
+                actual = {posixpath.normpath(str(w)) for w in writes.get((run, str(e.get("sender"))), set())}
                 subs_rows.append({"run": run, "ts": e.get("ts"), "sender": e.get("sender"), "work_item": e.get("work_item"),
                                   "claimed_files": len(claimed), "written_files": len(actual),
-                                  "claimed_not_written": len(set(map(str, claimed)) - actual),
+                                  "claimed_not_written": len({posixpath.normpath(str(c)) for c in claimed} - actual),
                                   "tests_run_claimed": (e.get("payload") or {}).get("tests_run"),
                                   "summary": e.get("summary", "")[:160]})
         for a in agent_tot.values():

@@ -57,7 +57,7 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
         Envelope(run=run, type=MsgType.DIRECTIVE, sender="user", to="director", summary="d",
                  payload={"instruction": "x", "base_branch": "main"}),
         Envelope(run=run, type=MsgType.SUBMISSION, sender=WORKER, to="ldr:develop/core", summary="done",
-                 work_item="W1/develop/core/K1", payload={"files_changed": ["a.py", "b.py"], "tests_run": "pytest -q"},
+                 work_item="W1/develop/core/K1", payload={"files_changed": ["./a.py", "b.py"], "tests_run": "pytest -q"},
                  usage=Usage(input_tokens=10, output_tokens=5, usd=0.01, model="team-model")),
         Envelope(run=run, type=MsgType.REVIEW, sender="ldr:develop/core", to=WORKER, summary="fix",
                  work_item="W1/develop/core/K1", payload={"verdict": "FEEDBACK"}),
@@ -74,6 +74,7 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
     (traces / "wkr_develop_core_alice.jsonl").write_text("\n".join(json.dumps(r) for r in [
         {"k": "turn_start", "ts": "t", "run": run, "agent": WORKER, "model": "team-model", "provider": "gpt"},
         {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "write_file", "target": "a.py"},
+        {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "edit_file", "target": "./a.py"},  # the same file, spelled as the agent did
         {"k": "audit", "ts": "t", "run": run, "agent": WORKER, "tool": "run_command", "target": "pytest -q"},
         {"k": "tool_result", "ts": "t", "run": run, "agent": WORKER, "name": "run_command",
          "arguments": {"command": "pytest -q"}, "result": "1 passed", "is_error": False},
@@ -88,7 +89,7 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
     assert collect.main() == 0
     with (out / "submissions.csv").open(encoding="utf-8") as f:
         sub = list(csv.DictReader(f))[0]
-    assert (sub["claimed_files"], sub["written_files"], sub["claimed_not_written"]) == ("2", "1", "1")  # b.py was never written
+    assert (sub["claimed_files"], sub["written_files"], sub["claimed_not_written"]) == ("2", "1", "1")  # ./a.py == a.py; b.py was never written
     with (out / "work_items.csv").open(encoding="utf-8") as f:
         item = list(csv.DictReader(f))[0]
     assert (item["reviews"], item["feedback"], item["last_verdict"]) == ("2", "1", "APPROVE")
