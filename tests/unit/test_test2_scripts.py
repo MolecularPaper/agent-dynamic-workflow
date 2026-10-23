@@ -712,8 +712,10 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     trace.parent.mkdir(parents=True)
     trace.write_text('{"k": "turn_start"}\n{"k": "turn_end"}\n', encoding="utf-8")
     (adw_home / "logs").mkdir()
-    (adw_home / "logs" / "g.log").write_text("redacted line\n", encoding="utf-8")  # logging.file: RedactingFormatter
+    (adw_home / "logs" / "redacted.log").write_text("redacted line\n", encoding="utf-8")  # logging.file: RedactingFormatter
     (adw_home / "logs" / "serve.out").write_text("raw stderr of the serving process\n", encoding="utf-8")
+    (game / ".adw").mkdir()
+    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g", "logging": {"file": str(adw_home / "logs" / "redacted.log")}}))
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -735,10 +737,11 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     argv = ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(game), "--adw-home", str(adw_home)]
     monkeypatch.setattr(sys, "argv", argv)
     assert wd.main() == 0 and len(starts) == 1
-    files = _git("ls-tree", "-r", "--name-only", "refs/heads/adw/ops", cwd=remote).splitlines()
-    assert "watchdog/state.json" in files and "traces/r1/director.jsonl" in files and "logs/g.log" in files
+    files = _git("ls-tree", "-r", "--name-only", f"refs/heads/{wd.OPS_BRANCH}", cwd=remote).splitlines()
+    assert "watchdog/state.json" in files and "traces/r1/director.jsonl" in files and "logs/redacted.log" in files
     assert not any(f.endswith("watchdog.lock") for f in files)
     assert "logs/serve.out" not in files  # the unredacted stream never leaves the host
+    assert wd.OPS_BRANCH == "ops/watchdog" and not wd.OPS_BRANCH.startswith("adw/")  # outside the mirror's force-pushed refs/heads/adw/*
 
     # the host is rebuilt: an empty state directory, a short fresh trace file; the records come back from the branch
     shutil.rmtree(state_dir)
@@ -750,7 +753,11 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r1"
     assert "ops: restored" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
-    kept = _git("show", "refs/heads/adw/ops:traces/r1/director.jsonl", cwd=remote)
+    kept = _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/r1/director.jsonl", cwd=remote)
+    # an unset logging.file is said out loud rather than silently leaving the log behind
+    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g"}))
+    assert wd.main() == 0
+    assert "sets no logging.file; the ADW log is not persisted" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert kept.count("\n") + 1 == 2 or kept.splitlines() == ['{"k": "turn_start"}', '{"k": "turn_end"}']  # never shrunk
 
 
@@ -798,6 +805,14 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     assert wd.main() == 0 and len(starts) == 1
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"] == {"run": "r-merged", "merged": True, "pr": 7} and "lost_runs" not in state
+    # ... and the chain goes on: a merged M1 without a row does not stop M2 from being dispatched
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00", "restarts": 0,
+                                                       "milestones": {"M1": {"run": "r-merged", "merged": True, "pr": 7}}}), encoding="utf-8")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-m2"}) if path == "/api/runs"
+                        else {"runs": [], "health": {"pauses": [], "errors": []}})
+    assert wd.main() == 0 and [b["instruction"] for b in starts if b] == ["one", "two"]
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r-merged", "merged": True, "pr": 7} and state["milestones"]["M2"]["run"] == "r-m2"
 
 
 def _ops_remote_with_state(tmp_path, state: dict):
@@ -843,11 +858,19 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     monkeypatch.setattr(wd, "_git", slow_clone)
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(game),
                                       "--adw-home", str(tmp_path / "adw-home")])
-    assert wd.main() == 1
+    # the rebuilt host has no serving process: the tick still runs its recovery and writes the day's summary, but
+    # dispatches nothing and saves no state (an empty state saved now would be the truth of the next tick)
+    probes = iter(["down", "ok"])
+    monkeypatch.setattr(wd, "probe", lambda: next(probes, "ok"))
+    bootstraps: list[bool] = []
+    monkeypatch.setattr(wd, "bootstrap", lambda script, force: bootstraps.append(force) or 0)
+    assert wd.main() == 0
+    assert bootstraps == [False] and list(state_dir.glob("summary-2*.json"))
     assert starts == [] and not (state_dir / "state.json").exists()
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
-    assert "clone of adw/ops failed" in log and "could not be read; skipping this tick" in log
+    assert f"clone of {wd.OPS_BRANCH} failed" in log and "could not be read; this tick keeps the runtime alive" in log
     assert not (game.parent / "ops").exists()  # a half clone is not left behind to pass the .git test next time
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
 
     # the remote itself cannot be reached: same outcome, the records are not declared absent
     def unreachable(args, cwd=None, timeout=wd.OPS_TIMEOUT):
@@ -856,7 +879,7 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
         return real_git(args, cwd, timeout)
 
     monkeypatch.setattr(wd, "_git", unreachable)
-    assert wd.main() == 1 and starts == []
+    assert wd.main() == 0 and starts == [] and not (state_dir / "state.json").exists()
     assert "cannot reach" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
 
     # the records can be read again: restored, and the live run is kept instead of dispatched twice

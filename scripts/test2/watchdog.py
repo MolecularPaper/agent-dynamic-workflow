@@ -36,7 +36,9 @@ SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
 BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
 FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
-OPS_BRANCH = "adw/ops"  # 게임 저장소의 운영 기록 브랜치: 상태 파일·요약·일지·트레이스·로그. 호스트 VM이 재생성되면 여기서 복원한다
+OPS_BRANCH = "ops/watchdog"  # 게임 저장소의 운영 기록 브랜치: 상태 파일·요약·일지·트레이스·로그. 호스트 VM이 재생성되면 여기서 복원한다.
+# adw/ 아래에 두면 안 된다: 원장 미러가 재생성된 호스트에서 refs/heads/adw/*를 로컬로 가져온 뒤 매 동기화마다
+# `push --force refs/heads/adw/*`(mirror.py)로 그 시점의 스냅샷으로 되돌려, 이후의 기록이 모두 사라진다
 OPS_TIMEOUT = 120  # 운영 기록 브랜치의 clone·fetch·push 상한
 
 
@@ -381,6 +383,17 @@ def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | No
     return True
 
 
+def redacted_log_path(game_dir: str) -> Path | None:
+    """``logging.file`` of the game's ``.adw/config.yaml`` (an operator path, ``~`` and env vars expanded), or None
+    when the setting is absent or the file cannot be read."""
+    try:
+        cfg = yaml.safe_load(Path(game_dir, ".adw", "config.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    value = ((cfg or {}).get("logging") or {}).get("file") if isinstance(cfg, dict) else None
+    return Path(os.path.expandvars(str(value))).expanduser() if value else None
+
+
 def provider_of_models(models: dict) -> dict[str, str]:
     table: dict[str, str] = {}
     for m in models.get("models", []) if isinstance(models, dict) else []:
@@ -431,12 +444,21 @@ def main() -> int:
         log("a previous tick is still running; skipping this one")
         return 1
     state_path = STATE_DIR / "state.json"
+    records_unreadable = False
     if not state_path.exists() and not args.dry_run:
         # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
         # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
-        if restore_ops(args.game_dir, f"https://github.com/{args.repo}") is None:
-            log(f"ops: the records in {OPS_BRANCH} could not be read; skipping this tick rather than starting over")
-            return 1
+        # bootstrap's own url comes first: before the first bootstrap there is no clone to read origin from, and
+        # the anonymous https url cannot read a private repository (GIT_TERMINAL_PROMPT=0 makes that a failure).
+        fallback = os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}"
+        if restore_ops(args.game_dir, fallback) is None:
+            # The runtime still gets its probe and bootstrap (this host may have no serving process at all) and
+            # the day's summary is still written; only what needs the records is held back: the milestone loop
+            # (an empty state would dispatch M1 again on top of its running organisation), the state file (a
+            # saved empty state would be taken for the truth by the next tick) and the records push.
+            log(f"ops: the records in {OPS_BRANCH} could not be read; this tick keeps the runtime alive, "
+                "dispatches nothing and saves no state")
+            records_unreadable = True
     try:
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
@@ -456,8 +478,8 @@ def main() -> int:
             state[key] = 0
 
     def save_state() -> None:
-        if args.dry_run:
-            return  # a rehearsal never changes what the next real tick will do
+        if args.dry_run or records_unreadable:
+            return  # a rehearsal never changes what the next real tick will do; nor does a tick without its records
         write_json(state_path, state)
 
     def write_summary(summary: dict) -> None:
@@ -480,12 +502,20 @@ def main() -> int:
     ledger_dir = adw_home / "ledger" / project
 
     def persist() -> None:
-        if args.dry_run:
+        if args.dry_run or records_unreadable:
             return
         # logging.file is the redacted stream (RedactingFormatter); serve.out next to it is the raw stdout/stderr of
-        # the serving process, where a provider error can quote a URL that carries a key, and it stays on the host
-        persist_ops(args.game_dir, {"traces": adw_home / "traces" / project, "logs": adw_home / "logs" / f"{project}.log"},
-                    f"https://github.com/{args.repo}")
+        # the serving process, where a provider error can quote a URL that carries a key, and it stays on the host.
+        # The path is the game's own setting (it has no default), read from the checkout the runtime started on.
+        evidence = {"traces": adw_home / "traces" / project}
+        log_file = redacted_log_path(args.game_dir)
+        if log_file is None:
+            log("ops: .adw/config.yaml sets no logging.file; the ADW log is not persisted")
+        elif not log_file.is_file():
+            log(f"ops: logging.file {log_file} does not exist yet; the ADW log is not persisted this tick")
+        else:
+            evidence["logs"] = log_file
+        persist_ops(args.game_dir, evidence, os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}")
 
     status = probe()
     if status == "down":
@@ -586,6 +616,8 @@ def main() -> int:
             log(f"state.json started_at={state['started_at']!r} is unusable ({exc}); the day window is not enforced")
     within = started is None or now() < started + timedelta(days=args.days)
     taken = {r["run"] for r in state["milestones"].values() if isinstance(r, dict) and r.get("run")}
+    if records_unreadable:
+        ms = []  # nothing is dispatched or written off until the records are back
     for i, m in enumerate(ms):
         rec = state["milestones"].setdefault(m["id"], {})
         if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
@@ -628,16 +660,18 @@ def main() -> int:
             if state["started_at"] is None:
                 state["started_at"] = rec["starting_at"]
             rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
+        if rec["merged"]:
+            continue  # already on main: the record holds its PR, nothing in the overview is needed
         row = rows.get(rec["run"]) or {}
         mirror_error = (health.get("ledger_mirror") or {}).get("last_error")
-        lost = not row and not rec["merged"] and ledger_dir.is_dir() and not mirror_error
+        lost = not row and ledger_dir.is_dir() and not mirror_error
         if lost and not (ledger_dir / f"{rec['run']}.jsonl").exists():
             # The runtime has never heard of the recorded run and the ledger (restored from the mirror on start) has
             # no file for it: the host was rebuilt before the mirror's first sync carried the run out. Nothing can
             # resume it; the record is cleared so the next tick dispatches the milestone again, and the loss stays
             # on file for the report. Not while the mirror reports an error (the restore may have failed and the
-            # file may still come back), not before the runtime has a ledger directory at all, and never for a
-            # merged milestone: its work is on main and a new run would only duplicate it.
+            # file may still come back) and not before the runtime has a ledger directory at all. A merged
+            # milestone never gets here: its work is on main and a new run would only duplicate it.
             log(f"{m['id']}: run {rec['run']} is unknown to the runtime and absent from {ledger_dir}: lost; "
                 "the next tick dispatches the milestone again")
             state.setdefault("lost_runs", []).append({"milestone": m["id"], "run": rec["run"], "at": now().isoformat()})
