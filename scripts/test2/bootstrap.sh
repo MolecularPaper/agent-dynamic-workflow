@@ -47,11 +47,16 @@ git -C "$GAME_DIR" config user.name "adw-runtime" >/dev/null
 git -C "$GAME_DIR" config user.email "adw-runtime@users.noreply.github.com" >/dev/null
 # The runtime reads .adw/config.yaml and .adw/models.yaml from this checkout when it starts (not from
 # origin/main, which is only the base of the work branches), so a checkout left at the clone-time commit runs
-# with stale settings and catalog. Fast-forward a clean main before every start; a failure only warns, the
-# runtime then starts on what is checked out and the watchdog log shows the warning.
-if [ "$(git -C "$GAME_DIR" symbolic-ref --short -q HEAD)" = "main" ] && [ -z "$(git -C "$GAME_DIR" status --porcelain)" ]; then
+# with stale settings and catalog. Fast-forward main before every start. No clean-tree precondition: the runtime
+# itself rewrites .adw/config.yaml here when settings are saved from the dashboard, and `adw models sync` rewrites
+# .adw/models.yaml, so a tree-wide check would switch the pull off for good after one save; `pull --ff-only`
+# already refuses to overwrite a locally modified file it would update. Every skipped or failed pull is said out
+# loud, because the watchdog log keeps only the last lines of this output.
+if [ "$(git -C "$GAME_DIR" symbolic-ref --short -q HEAD)" = "main" ]; then
   GIT_TERMINAL_PROMPT=0 git -C "$GAME_DIR" pull --ff-only --quiet origin main \
     || echo "warning: could not fast-forward $GAME_DIR to origin/main; starting on $(git -C "$GAME_DIR" rev-parse --short HEAD)"
+else
+  echo "warning: $GAME_DIR is not on main; starting on $(git -C "$GAME_DIR" rev-parse --short HEAD) with the config it has"
 fi
 
 # 2. 게임용 venv: Worker 명령(python, pytest, ruff, pyinstaller)이 PATH에서 먼저 찾는 인터프리터.

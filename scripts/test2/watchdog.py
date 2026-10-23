@@ -16,6 +16,7 @@ import fcntl
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -35,6 +36,8 @@ SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
 BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
 FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
+OPS_BRANCH = "adw/ops"  # 게임 저장소의 운영 기록 브랜치: 상태 파일·요약·일지·트레이스·로그. 호스트 VM이 재생성되면 여기서 복원한다
+OPS_TIMEOUT = 120  # 운영 기록 브랜치의 clone·fetch·push 상한
 
 
 def now() -> datetime:
@@ -269,6 +272,96 @@ def refresh_base(game_dir: str, base: str) -> bool:
 
 
 # ------------------------------------------------------------------ spend
+def _git(args: list[str], cwd: str | Path | None = None, timeout: int = OPS_TIMEOUT) -> subprocess.CompletedProcess | None:
+    """One git command for the ops branch; None on a timeout or a missing binary (logged, never raised)."""
+    cmd = ["git", *(["-C", str(cwd)] if cwd else []), *args]
+    try:
+        return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log(f"{' '.join(cmd[:4])} ...: {exc}")
+        return None
+
+
+def ops_clone(game_dir: str) -> Path | None:
+    """A checkout of OPS_BRANCH next to the game clone (``<TEST2_HOME>/ops``), created on first use and reset to the
+    remote branch on every call so that two hosts that took turns (the VM was rebuilt) never diverge: the remote is
+    the base, this host's files are laid over it by the caller."""
+    remote = _git(["remote", "get-url", "origin"], game_dir)
+    if remote is None or remote.returncode != 0 or not remote.stdout.strip():
+        log(f"ops: {game_dir} has no origin remote; nothing is persisted")
+        return None
+    url = remote.stdout.strip()
+    ops = Path(game_dir).parent / "ops"
+    if not (ops / ".git").is_dir():
+        ops.parent.mkdir(parents=True, exist_ok=True)
+        cloned = _git(["clone", "--quiet", "--branch", OPS_BRANCH, "--single-branch", url, str(ops)])
+        if cloned is None or cloned.returncode != 0:  # no such branch yet: start it empty
+            shutil.rmtree(ops, ignore_errors=True)
+            for args in (["init", "--quiet", str(ops)],):
+                if (res := _git(args)) is None or res.returncode != 0:
+                    return None
+            _git(["checkout", "--quiet", "--orphan", OPS_BRANCH], ops)
+            _git(["remote", "add", "origin", url], ops)
+            return ops
+    fetched = _git(["fetch", "--quiet", "origin", OPS_BRANCH], ops)
+    if fetched is not None and fetched.returncode == 0:
+        _git(["reset", "--quiet", "--hard", f"origin/{OPS_BRANCH}"], ops)
+    return ops
+
+
+def restore_ops(game_dir: str) -> int:
+    """Bring the watchdog's state directory back from OPS_BRANCH when it is empty (the host was rebuilt). Returns the
+    number of files restored. Without it a fresh host would dispatch the first milestone a second time."""
+    ops = ops_clone(game_dir)
+    if ops is None or not (ops / "watchdog").is_dir():
+        log(f"ops: nothing to restore from {OPS_BRANCH}")
+        return 0
+    count = 0
+    for src in (ops / "watchdog").rglob("*"):
+        if src.is_file():
+            dst = STATE_DIR / src.relative_to(ops / "watchdog")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            count += 1
+    log(f"ops: restored {count} file(s) from {OPS_BRANCH}")
+    return count
+
+
+def persist_ops(game_dir: str, extra_dirs: dict[str, Path]) -> bool:
+    """Commit the state directory and ``extra_dirs`` (traces, logs: evidence that lives nowhere else) to OPS_BRANCH and
+    push. Files only grow: a copy that is shorter than the one already in the branch (this host started a fresh
+    trace file after a rebuild) is kept as it was in the branch. Failures are logged; the tick still succeeds."""
+    ops = ops_clone(game_dir)
+    if ops is None:
+        return False
+    for name, src_dir in {"watchdog": STATE_DIR, **extra_dirs}.items():
+        if not src_dir.is_dir():
+            continue
+        for src in src_dir.rglob("*"):
+            if not src.is_file() or src.name == "watchdog.lock" or src.suffix == ".tmp":
+                continue
+            dst = ops / name / src.relative_to(src_dir)
+            if dst.exists() and dst.stat().st_size > src.stat().st_size:
+                continue  # never shrink a record
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    if (res := _git(["add", "-A", "--", "."], ops)) is None or res.returncode != 0:
+        log(f"ops: git add failed: {(res.stderr if res else '').strip()[:200]}")
+        return False
+    committed = _git(["-c", "user.name=adw-watchdog", "-c", "user.email=adw-watchdog@users.noreply.github.com",
+                      "commit", "--quiet", "-m", f"ops sync {now().isoformat(timespec='seconds')}"], ops)
+    if committed is None:
+        return False
+    if committed.returncode != 0:
+        return True  # nothing changed since the last push
+    pushed = _git(["push", "--quiet", "origin", f"HEAD:refs/heads/{OPS_BRANCH}"], ops)
+    if pushed is None or pushed.returncode != 0:
+        log(f"ops: push to {OPS_BRANCH} failed: {(pushed.stderr if pushed else '').strip()[:200]}")
+        return False
+    return True
+
+
 def provider_of_models(models: dict) -> dict[str, str]:
     table: dict[str, str] = {}
     for m in models.get("models", []) if isinstance(models, dict) else []:
@@ -301,6 +394,8 @@ def main() -> int:
     ap.add_argument("--bootstrap", default=str(Path(__file__).with_name("bootstrap.sh")))
     ap.add_argument("--game-dir", default=str(Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "adw-autofactory"),
                     help="the game clone adw serve runs in (bootstrap.sh's GAME_DIR); its base is fetched before a run starts")
+    ap.add_argument("--adw-home", default=os.environ.get("ADW_HOME", str(Path.home() / ".adw")),
+                    help="ADW home: <home>/ledger/<project> tells a lost run from an unloaded one; traces and logs are persisted")
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -317,6 +412,10 @@ def main() -> int:
         log("a previous tick is still running; skipping this one")
         return 1
     state_path = STATE_DIR / "state.json"
+    if not state_path.exists() and not args.dry_run:
+        # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
+        # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
+        restore_ops(args.game_dir)
     try:
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
@@ -355,6 +454,15 @@ def main() -> int:
         ok_ts = summary["ts"] if summary.get("status") == "ok" else kept.get("ok_ts")
         write_json(path, {**kept, **summary, "ok_ts": ok_ts})
 
+    project = str(plan.get("project") or Path(args.game_dir).name)
+    adw_home = Path(args.adw_home).expanduser()
+    ledger_dir = adw_home / "ledger" / project
+
+    def persist() -> None:
+        if args.dry_run:
+            return
+        persist_ops(args.game_dir, {"traces": adw_home / "traces" / project, "logs": adw_home / "logs"})
+
     status = probe()
     if status == "down":
         # "down" covers a closed port and a 60 s timeout alike (TimeoutError is an OSError), so the process may be
@@ -384,6 +492,7 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
                        "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
         save_state()
+        persist()
         return 1
 
     overview = api("/api/overview")
@@ -406,6 +515,7 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
                        "api_errors": state["api_errors"], "milestones": state["milestones"]})
         save_state()
+        persist()
         return 1
     state["api_errors"] = 0
     rows = {r["run"]: r for r in overview.get("runs", [])}
@@ -495,6 +605,19 @@ def main() -> int:
                 state["started_at"] = rec["starting_at"]
             rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
         row = rows.get(rec["run"]) or {}
+        mirror_error = (health.get("ledger_mirror") or {}).get("last_error")
+        if not row and ledger_dir.is_dir() and not (ledger_dir / f"{rec['run']}.jsonl").exists() and not mirror_error:
+            # The runtime has never heard of the recorded run and the ledger (restored from the mirror on start) has
+            # no file for it: the host was rebuilt before the mirror's first sync carried the run out. Nothing can
+            # resume it; the record is cleared so the next tick dispatches the milestone again, and the loss stays
+            # on file for the report. Not while the mirror reports an error (the restore may have failed and the
+            # file may still come back) and not before the runtime has a ledger directory at all.
+            log(f"{m['id']}: run {rec['run']} is unknown to the runtime and absent from {ledger_dir}: lost; "
+                "the next tick dispatches the milestone again")
+            state.setdefault("lost_runs", []).append({"milestone": m["id"], "run": rec["run"], "at": now().isoformat()})
+            rec["run"] = None
+            rec.pop("pr", None)
+            break
         if row.get("state") != "finished":
             break  # still working (or waiting): nothing to do for later milestones
         detail = details.get(rec["run"]) or {}
@@ -532,6 +655,7 @@ def main() -> int:
     write_summary(summary)
     save_state()
     log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
+    persist()
     return 0
 
 

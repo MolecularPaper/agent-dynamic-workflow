@@ -8,6 +8,7 @@ import http.client
 import importlib.util
 import io
 import json
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -225,7 +226,9 @@ def test_watchdog_api_errors_are_logged_not_raised_and_the_probe_tells_a_dead_pr
 
 
 def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_summary(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "adw-home"))  # no ledger directory: the lost-run rule stays inactive
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)  # the ops push is git traffic this test does not record
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -505,7 +508,9 @@ def test_watchdog_leaves_a_half_written_state_file_to_the_operator_and_writes_fi
 
 
 def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "adw-home"))  # no ledger directory: the lost-run rule stays inactive
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)  # the ops push is git traffic this test does not record
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -620,18 +625,22 @@ def test_bootstrap_provisions_the_game_venv_until_the_install_actually_finished(
     assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
 
 
-def test_bootstrap_fast_forwards_a_clean_main_checkout_before_the_runtime_reads_its_config():
+def test_bootstrap_fast_forwards_the_main_checkout_before_the_runtime_reads_its_config():
     """The runtime loads .adw/config.yaml and .adw/models.yaml from the checkout at start, so a clone left at the
     clone-time commit would run with a stale catalog (seen on 2026-10-23: a run staffed from the Claude-only
-    package catalog because the operator catalog commit was never checked out)."""
+    package catalog because the operator catalog commit was never checked out). The pull has no clean-tree
+    precondition (the dashboard's settings save and `adw models sync` dirty this checkout by design; git's own
+    ff-only merge refuses to clobber a modified file) and every skip or failure is printed."""
     text = (ROOT / "scripts" / "test2" / "bootstrap.sh").read_text(encoding="utf-8")
-    assert 'symbolic-ref --short -q HEAD)" = "main" ]' in text and 'status --porcelain)" ]' in text
+    assert 'symbolic-ref --short -q HEAD)" = "main" ]; then' in text and "status --porcelain" not in text
     pull = 'GIT_TERMINAL_PROMPT=0 git -C "$GAME_DIR" pull --ff-only --quiet origin main'
     assert pull in text and text.index("git clone -q") < text.index(pull) < text.index('serve --dashboard -C "$GAME_DIR"')
     assert "could not fast-forward" in text  # a failed pull warns and the runtime still starts
+    assert "is not on main; starting on" in text  # a skipped pull is never silent
 
 
 def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "adw-home"))  # no ledger directory: the lost-run rule stays inactive
     wd = load("watchdog")
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
@@ -670,3 +679,98 @@ def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, mon
         assert wd.main() == 1
         assert (state_dir / "state.json").read_text(encoding="utf-8") == broken
     assert "not an object with a milestones object" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+
+
+def _git(*args: str, cwd=None) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_rebuilt_host(tmp_path, monkeypatch):
+    """The session VM is reclaimed without notice: state.json, summaries, traces and logs live only in the game
+    repository's ops branch. A fresh host restores the state before its first tick (no second M1) and never shrinks a
+    record that an earlier host already pushed."""
+    wd = load("watchdog")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+    game = tmp_path / "game"
+    subprocess.run(["git", "clone", "--quiet", str(remote), str(game)], check=True, capture_output=True)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "init", cwd=game)
+    _git("push", "--quiet", "origin", "HEAD:refs/heads/main", cwd=game)
+    adw_home = tmp_path / "adw-home"
+    trace = adw_home / "traces" / "g" / "r1" / "director.jsonl"
+    trace.parent.mkdir(parents=True)
+    trace.write_text('{"k": "turn_start"}\n{"k": "turn_end"}\n', encoding="utf-8")
+    (adw_home / "logs").mkdir()
+    (adw_home / "logs" / "adw.log").write_text("line\n", encoding="utf-8")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": "one"}]}))
+    starts: list[dict | None] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r1"}) if path == "/api/runs"
+                        else {"runs": [{"run": "r1", "state": "in_progress"}] if starts else [], "health": {"pauses": [], "errors": []}})
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kw):  # the base fetch of the game clone is stubbed; the ops branch uses real git
+        if cmd[:2] == ["git", "-C"] and "fetch" in cmd and str(game) in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    argv = ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(game), "--adw-home", str(adw_home)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert wd.main() == 0 and len(starts) == 1
+    files = _git("ls-tree", "-r", "--name-only", "refs/heads/adw/ops", cwd=remote).splitlines()
+    assert "watchdog/state.json" in files and "traces/r1/director.jsonl" in files and "logs/adw.log" in files
+    assert not any(f.endswith("watchdog.lock") for f in files)
+
+    # the host is rebuilt: an empty state directory, a short fresh trace file; the records come back from the branch
+    shutil.rmtree(state_dir)
+    state_dir.mkdir()
+    trace.write_text('{"k": "turn_start"}\n', encoding="utf-8")
+    shutil.rmtree(game.parent / "ops")
+    assert wd.main() == 0
+    assert len(starts) == 1  # M1 was not dispatched a second time: its run id was restored
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"]["run"] == "r1"
+    assert "ops: restored" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    kept = _git("show", "refs/heads/adw/ops:traces/r1/director.jsonl", cwd=remote)
+    assert kept.count("\n") + 1 == 2 or kept.splitlines() == ['{"k": "turn_start"}', '{"k": "turn_end"}']  # never shrunk
+
+
+def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path, monkeypatch):
+    """A run recorded in state.json but unknown to the runtime and absent from the restored ledger died with its
+    host before the mirror carried it out: it is written off (lost_runs) and the milestone is dispatched again on
+    the next tick. A run that is in the ledger but not loaded is left alone."""
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    adw_home = tmp_path / "adw-home"
+    (adw_home / "ledger" / "g").mkdir(parents=True)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": "one"}, {"id": "M2", "instruction": "two"}]}))
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00",
+                                                       "milestones": {"M1": {"run": "r-gone", "merged": False}}, "restarts": 0}), encoding="utf-8")
+    starts: list[dict | None] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-new"}) if path == "/api/runs"
+                        else {"runs": [], "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(tmp_path / "game"),
+                                      "--adw-home", str(adw_home)])
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": None, "merged": False} and state["lost_runs"][0]["run"] == "r-gone"
+    assert starts == []  # the loss is recorded this tick; the dispatch is the next tick's (its own fetch and marker)
+    assert "r-gone is unknown to the runtime and absent from" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert wd.main() == 0 and len(starts) == 1  # next tick: dispatched again
+    # a run that has a ledger file is not written off: the runtime may not have loaded it yet
+    (adw_home / "ledger" / "g" / "r-new.jsonl").write_text("", encoding="utf-8")
+    assert wd.main() == 0 and len(starts) == 1
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"]["run"] == "r-new"
