@@ -41,6 +41,7 @@ OPS_BRANCH = "ops/watchdog"  # 게임 저장소의 운영 기록 브랜치: 상�
 # adw/ 아래에 두면 안 된다: 원장 미러가 재생성된 호스트에서 refs/heads/adw/*를 로컬로 가져온 뒤 매 동기화마다
 # `push --force refs/heads/adw/*`(mirror.py)로 그 시점의 스냅샷으로 되돌려, 이후의 기록이 모두 사라진다
 OPS_TIMEOUT = 120  # 운영 기록 브랜치의 clone·fetch·push 상한
+EPOCH = "1970-01-01T00:00:00+00:00"  # adopt_run marker that accepts a run of any age
 
 
 def now() -> datetime:
@@ -385,8 +386,8 @@ APPEND_ONLY = {"watchdog.log", "questions.jsonl"}
 
 def append_tail(restored: str, local: str) -> str:
     """``restored`` followed by whatever of ``local`` it does not already end with."""
-    if not local or restored.endswith(local):
-        return restored
+    if not local or restored.endswith(local) or restored.startswith(local):
+        return restored  # nothing new: the local copy is a tail or a prefix of what the branch already holds
     if local.startswith(restored):
         return local
     return restored + ("" if restored.endswith("\n") or not restored else "\n") + local
@@ -394,10 +395,10 @@ def append_tail(restored: str, local: str) -> str:
 
 def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | None = None) -> bool:
     """Commit the state directory and the ``evidence`` (traces and the redacted log: records that live nowhere
-    else; a value is a directory or a single file) to OPS_BRANCH and push. Evidence only grows, so a copy that is
-    shorter than the one already in the branch (this host started a fresh trace file after a rebuild) is kept as it
-    was in the branch; the state directory is always copied, its files are rewritten whole and may shrink (a
-    marker removed, a record repaired). Failures are logged; the tick still succeeds."""
+    else; a value is a directory or a single file) to OPS_BRANCH and push. Evidence files are merged by appending
+    this host's lines behind the branch copy (see the loop); the state directory is always copied, its files are
+    rewritten whole and may shrink (a marker removed, a record repaired). Failures are logged; the tick still
+    succeeds."""
     ops = ops_clone(game_dir, fallback_url)
     if ops is None:
         return False
@@ -407,9 +408,14 @@ def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | No
             if src.name == "watchdog.lock" or src.suffix == ".tmp":
                 continue
             dst = ops / name / (src.name if source.is_file() else src.relative_to(source))
-            if name != "watchdog" and dst.exists() and dst.stat().st_size > src.stat().st_size:
-                continue  # never shrink evidence
             dst.parent.mkdir(parents=True, exist_ok=True)
+            if name != "watchdog" and dst.exists():
+                # Evidence is append-only on one host and starts over on a rebuilt host under the same name (the
+                # ADW log, a run's trace): the branch copy is kept and this host's lines follow it, whether they
+                # extend it (same host) or are a new file (new host). A shorter prefix changes nothing.
+                dst.write_text(append_tail(dst.read_text(encoding="utf-8", errors="replace"),
+                                           src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+                continue
             shutil.copy2(src, dst)
     if (res := _git(["add", "-A", "--", "."], ops)) is None or res.returncode != 0:
         log(f"ops: git add failed: {(res.stderr if res else '').strip()[:200]}")
@@ -427,15 +433,36 @@ def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | No
     return True
 
 
-def redacted_log_path(game_dir: str) -> Path | None:
-    """``logging.file`` of the game's ``.adw/config.yaml`` (an operator path, ``~`` and env vars expanded), or None
-    when the setting is absent or the file cannot be read."""
+def game_config(game_dir: str) -> dict:
+    """The game's ``.adw/config.yaml`` as a dict ({} when absent or unreadable)."""
     try:
         cfg = yaml.safe_load(Path(game_dir, ".adw", "config.yaml").read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def operator_path(game_dir: str, value: object) -> Path | None:
+    """An operator path the way the runtime resolves it (Config._operator_path): ``~`` and env vars expanded, a
+    relative path relative to the project root, None when unset."""
+    if not value:
         return None
-    value = ((cfg or {}).get("logging") or {}).get("file") if isinstance(cfg, dict) else None
-    return Path(os.path.expandvars(str(value))).expanduser() if value else None
+    path = Path(os.path.expandvars(str(value))).expanduser()
+    return path if path.is_absolute() else (Path(game_dir) / path).resolve()
+
+
+def evidence_paths(game_dir: str, adw_home: Path) -> dict[str, Path | None]:
+    """Where the runtime of this game writes what the ops branch keeps: ``logging.trace_dir`` and ``logging.file``
+    (operator settings without defaults) and the ledger directory (``messenger.file.dir`` or the runtime's default
+    ``<ADW_HOME>/ledger/<project directory name>``)."""
+    cfg = game_config(game_dir)
+    logging_cfg = cfg.get("logging") if isinstance(cfg.get("logging"), dict) else {}
+    file_cfg = (cfg.get("messenger") or {}).get("file") if isinstance(cfg.get("messenger"), dict) else {}
+    return {
+        "traces": operator_path(game_dir, logging_cfg.get("trace_dir")),
+        "log": operator_path(game_dir, logging_cfg.get("file")),
+        "ledger": operator_path(game_dir, (file_cfg or {}).get("dir")) or adw_home / "ledger" / Path(game_dir).name,
+    }
 
 
 def provider_of_models(models: dict) -> dict[str, str]:
@@ -556,27 +583,31 @@ def main() -> int:
             except ValueError:
                 kept = {}
         ok_ts = summary["ts"] if summary.get("status") == "ok" else kept.get("ok_ts")
-        write_json(path, {**kept, **summary, "ok_ts": ok_ts})
+        merged = {**kept, **summary, "ok_ts": ok_ts}
+        if "records_unreadable" in summary:  # a per-tick boolean would be overwritten by the next healthy tick
+            merged["records_unreadable_ticks"] = int(kept.get("records_unreadable_ticks") or 0) + int(bool(summary["records_unreadable"]))
+        write_json(path, merged)
 
-    project = str(plan.get("project") or Path(args.game_dir).name)
     adw_home = Path(args.adw_home).expanduser()
-    ledger_dir = adw_home / "ledger" / project
+    paths = evidence_paths(args.game_dir, adw_home)
+    ledger_dir = paths["ledger"]
 
-    def persist() -> None:
+    def persist() -> bool:
         if args.dry_run or records_unreadable:
-            return
-        # logging.file is the redacted stream (RedactingFormatter); serve.out next to it is the raw stdout/stderr of
-        # the serving process, where a provider error can quote a URL that carries a key, and it stays on the host.
-        # The path is the game's own setting (it has no default), read from the checkout the runtime started on.
-        evidence = {"traces": adw_home / "traces" / project}
-        log_file = redacted_log_path(args.game_dir)
-        if log_file is None:
-            log("ops: .adw/config.yaml sets no logging.file; the ADW log is not persisted")
-        elif not log_file.is_file():
-            log(f"ops: logging.file {log_file} does not exist yet; the ADW log is not persisted this tick")
-        else:
-            evidence["logs"] = log_file
-        persist_ops(args.game_dir, evidence, os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}")
+            return False
+        # The paths are the game's own settings (neither has a default), read from the checkout the runtime
+        # started on and resolved as the runtime resolves them. logging.file is the redacted stream
+        # (RedactingFormatter); serve.out next to it is the raw stdout/stderr of the serving process, where a
+        # provider error can quote a URL that carries a key, and it stays on the host.
+        evidence: dict[str, Path] = {}
+        for name, path, what in (("traces", paths["traces"], "logging.trace_dir"), ("logs", paths["log"], "logging.file")):
+            if path is None:
+                log(f"ops: .adw/config.yaml sets no {what}; the {name} are not persisted")
+            elif not path.exists():
+                log(f"ops: {what} {path} does not exist yet; the {name} are not persisted this tick")
+            else:
+                evidence[name] = path
+        return persist_ops(args.game_dir, evidence, os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}")
 
     status = probe()
     if status == "down":
@@ -607,7 +638,8 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
                        "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
         save_state()
-        persist()
+        if not args.dry_run:
+            write_summary({"records_pushed": persist()})
         return 1
 
     overview = api("/api/overview")
@@ -630,7 +662,8 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
                        "api_errors": state["api_errors"], "milestones": state["milestones"]})
         save_state()
-        persist()
+        if not args.dry_run:
+            write_summary({"records_pushed": persist()})
         return 1
     state["api_errors"] = 0
     rows = {r["run"]: r for r in overview.get("runs", [])}
@@ -707,6 +740,19 @@ def main() -> int:
                     log(f"{m['id']}: adopting run {adopted}, started at {rec['starting_at']} without an answer")
                     rec["run"] = adopted
                     taken.add(adopted)
+            if rec["run"] is None and not rec.get("starting_at"):
+                # No record of this milestone at all, yet the runtime may already be working on it: the records
+                # never reached the branch (every push refused) or were lost with a host before they were pushed.
+                # A live run whose directive opens this instruction is adopted rather than doubled; a cancelled or
+                # finished one is not (the operator cancels a run precisely to dispatch the milestone again).
+                live = {r: row for r, row in rows.items() if row.get("state") not in ("cancelled", "finished")}
+                adopted = adopt_run(m["instruction"], live, taken, EPOCH)
+                if adopted:
+                    log(f"{m['id']}: adopting run {adopted}, already working on this milestone without a record of it")
+                    rec["run"] = adopted
+                    taken.add(adopted)
+                    if state["started_at"] is None:
+                        state["started_at"] = str(live[adopted].get("started_at") or now().isoformat())
             if rec["run"] is None:
                 log(f"{m['id']}: starting run")
                 if args.dry_run:
@@ -789,7 +835,10 @@ def main() -> int:
     write_summary(summary)
     save_state()
     log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
-    persist()
+    if not args.dry_run:
+        # A branch that never receives a push looks like "nothing to restore" to a rebuilt host: the day file says
+        # so before that happens (the local copy carries it; the next successful push carries it out).
+        write_summary({"records_pushed": persist()})
     return 0
 
 

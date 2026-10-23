@@ -332,14 +332,21 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
     assert state["milestones"]["M1"] == {"run": "r-new", "merged": False} and state["started_at"] == marker  # marker consumed
     assert "M2" not in state["milestones"] or state["milestones"]["M2"]["run"] is None
 
-    # the marker is gone once the run is recorded: when the operator clears "run" to re-dispatch the milestone (r-new
-    # stalled), the next tick starts a fresh run instead of adopting r-new again and reverting the edit
+    # the marker is gone once the run is recorded. When the operator clears "run" while r-new is still working, the
+    # live run is taken back rather than doubled (the records may simply have been lost); to re-dispatch the
+    # milestone the operator cancels the run first, as the intervention rule says, and then the tick starts afresh
+    state["milestones"]["M1"]["run"] = None
+    (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert len(starts) == 1 and state["milestones"]["M1"]["run"] == "r-new"
+    assert "adopting run r-new, already working on this milestone without a record of it" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    rows[1]["state"] = "cancelled"
     state["milestones"]["M1"]["run"] = None
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     assert wd.main() == 0
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert len(starts) == 2 and state["milestones"]["M1"]["run"] is None  # a new start was asked for (its answer was lost too)
-    assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-new") == 1  # not adopted a second time
 
     # a start that was never asked for is not adopted: a marker is required
     two = {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}
@@ -715,7 +722,8 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     (adw_home / "logs" / "redacted.log").write_text("redacted line\n", encoding="utf-8")  # logging.file: RedactingFormatter
     (adw_home / "logs" / "serve.out").write_text("raw stderr of the serving process\n", encoding="utf-8")
     (game / ".adw").mkdir()
-    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g", "logging": {"file": str(adw_home / "logs" / "redacted.log")}}))
+    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g", "logging": {
+        "file": str(adw_home / "logs" / "redacted.log"), "trace_dir": str(adw_home / "traces" / "g")}}))
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -746,7 +754,7 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     # the host is rebuilt: an empty state directory, a short fresh trace file; the records come back from the branch
     shutil.rmtree(state_dir)
     state_dir.mkdir()
-    trace.write_text('{"k": "turn_start"}\n', encoding="utf-8")
+    trace.write_text('{"k": "turn_start", "host": "b"}\n', encoding="utf-8")
     shutil.rmtree(game.parent / "ops")
     assert wd.main() == 0
     assert len(starts) == 1  # M1 was not dispatched a second time: its run id was restored
@@ -754,11 +762,18 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     assert state["milestones"]["M1"]["run"] == "r1"
     assert "ops: restored" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     kept = _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/r1/director.jsonl", cwd=remote)
-    # an unset logging.file is said out loud rather than silently leaving the log behind
-    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g"}))
+    assert kept.splitlines() == ['{"k": "turn_start"}', '{"k": "turn_end"}', '{"k": "turn_start", "host": "b"}']  # both hosts
+    summary = json.loads((state_dir / "summary-" + f"{wd.now():%Y%m%d}.json").read_text(encoding="utf-8")) if False else \
+        json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["records_pushed"] is True and summary["records_unreadable_ticks"] == 0
+    # unset settings are said out loud rather than silently leaving the evidence behind; a relative logging.file is
+    # resolved against the project like the runtime does
+    (game / ".adw" / "config.yaml").write_text(yaml.safe_dump({"project": "g", "logging": {"file": ".adw/adw.log"}}))
+    assert wd.evidence_paths(str(game), adw_home) == {"traces": None, "log": (game / ".adw" / "adw.log").resolve(),
+                                                      "ledger": adw_home / "ledger" / "game"}
     assert wd.main() == 0
-    assert "sets no logging.file; the ADW log is not persisted" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
-    assert kept.count("\n") + 1 == 2 or kept.splitlines() == ['{"k": "turn_start"}', '{"k": "turn_end"}']  # never shrunk
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "sets no logging.trace_dir; the traces are not persisted" in log and "adw.log does not exist yet" in log
 
 
 def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path, monkeypatch):
@@ -770,7 +785,7 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
     adw_home = tmp_path / "adw-home"
-    (adw_home / "ledger" / "g").mkdir(parents=True)
+    (adw_home / "ledger" / "game").mkdir(parents=True)  # the runtime's default: <ADW_HOME>/ledger/<project directory name>
     plan = tmp_path / "milestones.yaml"
     plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
                                     "milestones": [{"id": "M1", "instruction": "one"}, {"id": "M2", "instruction": "two"}]}))
@@ -791,7 +806,7 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     assert "r-gone is unknown to the runtime and absent from" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert wd.main() == 0 and len(starts) == 1  # next tick: dispatched again
     # a run that has a ledger file is not written off: the runtime may not have loaded it yet
-    (adw_home / "ledger" / "g" / "r-new.jsonl").write_text("", encoding="utf-8")
+    (adw_home / "ledger" / "game" / "r-new.jsonl").write_text("", encoding="utf-8")
     assert wd.main() == 0 and len(starts) == 1
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"]["run"] == "r-new"
     # a merged milestone needs nothing from its run: a merged record whose run has left the ledger (merged within the
@@ -799,7 +814,7 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00", "restarts": 0,
                                                        "milestones": {"M1": {"run": "r-merged", "merged": True, "pr": 7},
                                                                       "M2": {"run": "r2", "merged": False}}}), encoding="utf-8")
-    (adw_home / "ledger" / "g" / "r2.jsonl").write_text("", encoding="utf-8")
+    (adw_home / "ledger" / "game" / "r2.jsonl").write_text("", encoding="utf-8")
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
                         else {"runs": [{"run": "r2", "state": "in_progress"}], "health": {"pauses": [], "errors": []}})
     assert wd.main() == 0 and len(starts) == 1
@@ -873,6 +888,7 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     assert starts == [] and pending == {"records_pending": True, "restarts": 1, "api_errors": 0}  # counters only
     summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
     assert summary["records_unreadable"] is True and summary["milestones"] == {}
+    assert summary["records_unreadable_ticks"] == 1 and summary["records_pushed"] is False
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert f"clone of {wd.OPS_BRANCH} failed" in log and "could not be read; this tick keeps the runtime alive" in log
     assert not (game.parent / "ops").exists()  # a half clone is not left behind to pass the .git test next time
@@ -899,6 +915,8 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     assert wd.main() == 0 and starts == []
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 1  # the stall stays visible
     # the append-only files keep the stall ticks' tail behind the branch's history: the lines that explain why no
     # milestone moved, and the question a stall tick recorded, survive the restore
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
@@ -947,6 +965,13 @@ def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path
     assert wd.persist_ops(str(game), {"traces": traces})
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote) == shorter
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3"
+    # the ADW log is one file per host under a stable name: a rebuilt host's lines follow the previous host's
+    log_a = tmp_path / "adw.log"
+    log_a.write_text("host A line 1\nhost A line 2\n", encoding="utf-8")
+    assert wd.persist_ops(str(game), {"logs": log_a})
+    log_a.write_text("host B line 1\n", encoding="utf-8")
+    assert wd.persist_ops(str(game), {"logs": log_a})
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:logs/adw.log", cwd=remote) == "host A line 1\nhost A line 2\nhost B line 1"
 
 
 def test_watchdog_redacts_the_runtimes_free_text_before_it_is_written(tmp_path, monkeypatch):
@@ -979,3 +1004,33 @@ def test_watchdog_redacts_the_runtimes_free_text_before_it_is_written(tmp_path, 
     question = json.loads((state_dir / "questions.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert question["question"]["text"] == "see https://h/x?api_token=<redacted>" and question["question"]["id"] == "q1"
     assert wd.scrub("Bearer abc.def-ghi, token=plain") == "Bearer <redacted>, token=plain"  # a bare word is left alone
+
+
+def test_watchdog_adopts_a_live_run_before_dispatching_a_milestone_it_has_no_record_of(tmp_path, monkeypatch):
+    """The records never reached the branch (every push refused) or died with a host: a rebuilt watchdog starts from
+    an empty state while the runtime, restored from the ledger mirror, is still working on M1. The live run whose
+    directive opens the instruction is adopted; a cancelled one is not (the operator cancels to re-dispatch)."""
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    instruction = "AutoFactory M1: " + "x" * 600
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": instruction}, {"id": "M2", "instruction": "two"}]}))
+    rows = [{"run": "r-cancelled", "state": "cancelled", "directive": instruction[:500], "started_at": "2026-10-23T13:11:34+00:00"},
+            {"run": "r-live", "state": "in_progress", "directive": instruction[:500], "started_at": "2026-10-23T13:50:34+00:00"}]
+    starts: list[dict | None] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
+                        else {"runs": rows, "health": {"pauses": [], "errors": []}})
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(tmp_path / "game")])
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert starts == [] and state["milestones"]["M1"]["run"] == "r-live" and state["started_at"] == "2026-10-23T13:50:34+00:00"
+    assert "adopting run r-live, already working on this milestone without a record of it" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    # with only the cancelled run in the overview the milestone is dispatched
+    rows[:] = rows[:1]
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {}}), encoding="utf-8")
+    assert wd.main() == 0 and [b["instruction"] for b in starts if b] == [instruction]
