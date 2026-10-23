@@ -67,8 +67,10 @@ if [ ! -f "$VENV/.provisioned" ]; then
   touch "$VENV/.provisioned"
 fi
 
-# 3. ADW: uv sync(gemini·claude-code extra 포함)를 한 번 보장하고, ADW venv의 adw를 게임 venv PATH 앞에서 실행
-(cd "$ADW_REPO" && uv sync --frozen --extra gemini --extra claude-code -q)
+# 3. ADW: uv sync(gemini·claude-code extra 포함)를 한 번 보장하고, ADW venv의 adw를 게임 venv PATH 앞에서 실행.
+#    --inexact: 같은 venv로 테스트도 돌리는 개발 환경에서 dev·browser extra를 지우지 않는다(지우면 `uv run pytest`가
+#    venv 밖의 pytest로 떨어져 adw 모듈을 찾지 못한다). 운영 전용 venv에서는 차이가 없다.
+(cd "$ADW_REPO" && uv sync --frozen --inexact --extra gemini --extra claude-code -q)
 ADW_BIN=$ADW_REPO/.venv/bin/adw
 [ -x "$ADW_BIN" ] || { echo "adw not found at $ADW_BIN"; exit 1; }
 [ -f "$GAME_DIR/.adw/config.yaml" ] || "$ADW_BIN" init -C "$GAME_DIR"
