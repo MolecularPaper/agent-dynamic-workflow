@@ -647,6 +647,14 @@ def main() -> int:
         log(f"no detail for {missing}: api spend {spend} is incomplete, budget questions wait for the next tick")
 
     # questions
+    logged_questions: set[tuple[str, str]] = set()
+    if (STATE_DIR / "questions.jsonl").exists():
+        for line in (STATE_DIR / "questions.jsonl").read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+                logged_questions.add((str(rec.get("run")), str((rec.get("question") or {}).get("id"))))
+            except (ValueError, AttributeError):
+                continue
     for run, row in rows.items():
         q = row.get("open_question")
         if not q:
@@ -661,7 +669,8 @@ def main() -> int:
             else:
                 log(f"{run}: budget question left open: api spend cap {cap} would be exceeded (spend {spend})")
         else:
-            if not args.dry_run:
+            if not args.dry_run and (run, str(q.get("id"))) not in logged_questions:
+                # once per question: an open question is seen by every hourly tick until the operator answers it
                 with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
                     f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": scrub_deep(q)}, ensure_ascii=False) + "\n")
             log(f"{run}: clarification question waits for the operator")
