@@ -620,6 +620,17 @@ def test_bootstrap_provisions_the_game_venv_until_the_install_actually_finished(
     assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
 
 
+def test_bootstrap_fast_forwards_a_clean_main_checkout_before_the_runtime_reads_its_config():
+    """The runtime loads .adw/config.yaml and .adw/models.yaml from the checkout at start, so a clone left at the
+    clone-time commit would run with a stale catalog (seen on 2026-10-23: a run staffed from the Claude-only
+    package catalog because the operator catalog commit was never checked out)."""
+    text = (ROOT / "scripts" / "test2" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert 'symbolic-ref --short -q HEAD)" = "main" ]' in text and 'status --porcelain)" ]' in text
+    pull = 'GIT_TERMINAL_PROMPT=0 git -C "$GAME_DIR" pull --ff-only --quiet origin main'
+    assert pull in text and text.index("git clone -q") < text.index(pull) < text.index('serve --dashboard -C "$GAME_DIR"')
+    assert "could not fast-forward" in text  # a failed pull warns and the runtime still starts
+
+
 def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, monkeypatch):
     wd = load("watchdog")
     state_dir = tmp_path / "wd"

@@ -45,6 +45,14 @@ if [ ! -d "$GAME_DIR/.git" ]; then
 fi
 git -C "$GAME_DIR" config user.name "adw-runtime" >/dev/null
 git -C "$GAME_DIR" config user.email "adw-runtime@users.noreply.github.com" >/dev/null
+# The runtime reads .adw/config.yaml and .adw/models.yaml from this checkout when it starts (not from
+# origin/main, which is only the base of the work branches), so a checkout left at the clone-time commit runs
+# with stale settings and catalog. Fast-forward a clean main before every start; a failure only warns, the
+# runtime then starts on what is checked out and the watchdog log shows the warning.
+if [ "$(git -C "$GAME_DIR" symbolic-ref --short -q HEAD)" = "main" ] && [ -z "$(git -C "$GAME_DIR" status --porcelain)" ]; then
+  GIT_TERMINAL_PROMPT=0 git -C "$GAME_DIR" pull --ff-only --quiet origin main \
+    || echo "warning: could not fast-forward $GAME_DIR to origin/main; starting on $(git -C "$GAME_DIR" rev-parse --short HEAD)"
+fi
 
 # 2. 게임용 venv: Worker 명령(python, pytest, ruff, pyinstaller)이 PATH에서 먼저 찾는 인터프리터.
 #    조건은 설치 완료 표식이다: `bin/python`은 venv 생성 직후 생기므로, pip 단계가 실패하거나(set -e)
