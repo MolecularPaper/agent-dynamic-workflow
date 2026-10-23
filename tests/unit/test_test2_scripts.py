@@ -23,11 +23,16 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKER = "wkr:develop/core/alice"
 
 
-def load(name: str):
+def load(name: str, *, real_ops: bool = False):
+    """Load a script as a module. The watchdog's ops-branch functions reach a git remote (the --repo url when the
+    game clone is missing), which a unit test must never do: they are stubbed unless the test asks for the real ones."""
     spec = importlib.util.spec_from_file_location(f"test2_{name}", ROOT / "scripts" / "test2" / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if name == "watchdog" and not real_ops:
+        module.restore_ops = lambda *a, **k: 0  # a fresh test start: no records to bring back
+        module.persist_ops = lambda *a, **k: True
     return module
 
 
@@ -695,7 +700,7 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     """The session VM is reclaimed without notice: state.json, summaries, traces and logs live only in the game
     repository's ops branch. A fresh host restores the state before its first tick (no second M1) and never shrinks a
     record that an earlier host already pushed."""
-    wd = load("watchdog")
+    wd = load("watchdog", real_ops=True)
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
     game = tmp_path / "game"
@@ -797,7 +802,7 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
 
 def _ops_remote_with_state(tmp_path, state: dict):
     """A bare game remote whose adw/ops branch already holds a watchdog state file, plus a game clone of it."""
-    wd = load("watchdog")
+    wd = load("watchdog", real_ops=True)
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
     seed = tmp_path / "seed"
