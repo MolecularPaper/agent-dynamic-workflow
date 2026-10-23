@@ -825,6 +825,8 @@ def _ops_remote_with_state(tmp_path, state: dict):
     _git("checkout", "--quiet", "--orphan", wd.OPS_BRANCH, cwd=seed)
     (seed / "watchdog").mkdir()
     (seed / "watchdog" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (seed / "watchdog" / "watchdog.log").write_text("2026-10-23T09:00:00+00:00 the previous host's lines\n", encoding="utf-8")
+    (seed / "watchdog" / "questions.jsonl").write_text('{"run": "r-live", "question": {"id": "q-old"}}\n', encoding="utf-8")
     _git("add", "-A", cwd=seed)
     _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "records", cwd=seed)
     _git("push", "--quiet", "origin", f"HEAD:refs/heads/{wd.OPS_BRANCH}", cwd=seed)
@@ -846,8 +848,9 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
                                     "milestones": [{"id": "M1", "instruction": "one"}]}))
     starts: list[dict | None] = []
     monkeypatch.setattr(wd, "probe", lambda: "ok")
+    live = {"run": "r-live", "state": "waiting_question", "open_question": {"kind": "clarification", "id": "q-new", "text": "which map size?"}}
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
-                        else {"runs": [{"run": "r-live", "state": "in_progress"}], "health": {"pauses": [], "errors": []}})
+                        else {"runs": [live], "health": {"pauses": [], "errors": []}})
     real_git = wd._git
 
     def slow_clone(args, cwd=None, timeout=wd.OPS_TIMEOUT):
@@ -896,6 +899,14 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     assert wd.main() == 0 and starts == []
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
+    # the append-only files keep the stall ticks' tail behind the branch's history: the lines that explain why no
+    # milestone moved, and the question a stall tick recorded, survive the restore
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert log.startswith("2026-10-23T09:00:00+00:00 the previous host's lines\n")
+    assert "could not be read; this tick keeps the runtime alive" in log and "cannot reach" in log
+    questions = [json.loads(line) for line in (state_dir / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [q["question"]["id"] for q in questions] == ["q-old", "q-new"]
+    assert wd.append_tail("a\nb\n", "b\n") == "a\nb\n" and wd.append_tail("a\n", "a\nc\n") == "a\nc\n" and wd.append_tail("a", "c\n") == "a\nc\n"
 
 
 def test_watchdog_never_logs_the_credential_of_the_ops_url(tmp_path, monkeypatch):
@@ -936,3 +947,35 @@ def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path
     assert wd.persist_ops(str(game), {"traces": traces})
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote) == shorter
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3"
+
+
+def test_watchdog_redacts_the_runtimes_free_text_before_it_is_written(tmp_path, monkeypatch):
+    """The day summary and the question log sit in the state directory that is pushed to the game repository; the
+    runtime's error strings are the plain str() of what a provider raised and a question is agent-authored text."""
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
+    err = ("wkr:develop/core/alice SUBMISSION: openai 401 Unauthorized for url "
+           "https://api.openai.com/v1/responses?key=sk-proj-SECRET123&x=1 (Authorization: Bearer ghs_TOKEN456)")
+    overview = {"runs": [{"run": "r0", "state": "waiting_question",
+                          "open_question": {"kind": "clarification", "id": "q1", "text": "see https://u:p@h/x?api_token=ABC"}}],
+                "health": {"pauses": [{"provider": "openai", "kind": "retry", "until": "t", "attempt": 1, "runs": ["r0"]}],
+                           "errors": [err], "ledger_mirror": {"last_error": "push https://x-access-token:ghs_SECRET@github.com/o/g failed"}}}
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
+    assert wd.main() == 0
+    pushed = "".join(f.read_text(encoding="utf-8") for f in state_dir.iterdir() if f.is_file() and f.name != "watchdog.lock")
+    for secret in ("SECRET123", "TOKEN456", "api_token=ABC", "u:p@", "ghs_SECRET"):
+        assert secret not in pushed, secret
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["errors"] == ["wkr:develop/core/alice SUBMISSION: openai 401 Unauthorized for url "
+                                 "https://api.openai.com/v1/responses?key=<redacted>&x=1 (Authorization: Bearer <redacted>)"]
+    assert summary["runs"]["r0"]["open_question"]["text"] == "see https://h/x?api_token=<redacted>"
+    assert summary["ledger_mirror"]["last_error"] == "push https://github.com/o/g failed"
+    question = json.loads((state_dir / "questions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert question["question"]["text"] == "see https://h/x?api_token=<redacted>" and question["question"]["id"] == "q1"
+    assert wd.scrub("Bearer abc.def-ghi, token=plain") == "Bearer <redacted>, token=plain"  # a bare word is left alone

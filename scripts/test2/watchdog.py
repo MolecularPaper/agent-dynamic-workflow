@@ -48,12 +48,29 @@ def now() -> datetime:
 
 
 USERINFO = re.compile(r"(?<=://)[^/\s@]+@")  # user:token@ in a url
+QUERY_SECRET = re.compile(r"([?&][^=&\s]*(?:key|token|secret|sig|password|passwd)[^=&\s]*=)[^&\s'\"]+", re.I)  # ?key=sk-...
+BEARER = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)  # Authorization: Bearer <token>
 
 
 def scrub(text: str) -> str:
-    """``text`` with the userinfo of every url removed. The ops url is the one bootstrap cloned with (GAME_REPO_URL
-    or the clone's origin) and carries a token for a private repository; this log is pushed to that repository."""
-    return USERINFO.sub("", text)
+    """``text`` with the secrets a url or a provider message can carry removed: the userinfo of a url (the ops url
+    is the one bootstrap cloned with and carries a token for a private repository), the value of a key/token/secret
+    query parameter and a bearer token. Everything the watchdog writes to files that are pushed to the game
+    repository (its log, the day summary, the question log) passes through it. The watchdog cannot use
+    ``adw.secrets.redact`` (standard library only, and the provider keys may live in secrets.yaml rather than in
+    cron's environment), so the redaction is by pattern."""
+    return BEARER.sub("Bearer <redacted>", QUERY_SECRET.sub(r"\1<redacted>", USERINFO.sub("", text)))
+
+
+def scrub_deep(obj: object) -> object:
+    """``scrub`` applied to every string inside a JSON-like value (the runtime's health snapshot, a question)."""
+    if isinstance(obj, str):
+        return scrub(obj)
+    if isinstance(obj, dict):
+        return {k: scrub_deep(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [scrub_deep(v) for v in obj]
+    return obj
 
 
 def log(msg: str) -> None:
@@ -352,10 +369,27 @@ def restore_ops(game_dir: str, fallback_url: str | None = None) -> int | None:
         if src.is_file():
             dst = STATE_DIR / src.relative_to(ops / "watchdog")
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if dst.name in APPEND_ONLY and dst.is_file():
+                # The branch copy is this host's history prefix; the local tail (the ticks that ran while the records
+                # were unreadable: their log lines and the questions they recorded) was never pushed and is kept.
+                dst.write_text(append_tail(src.read_text(encoding="utf-8"), dst.read_text(encoding="utf-8")), encoding="utf-8")
+            else:
+                shutil.copy2(src, dst)  # state.json and the summaries must not fork: the branch copy replaces them
             count += 1
     log(f"ops: restored {count} file(s) from {OPS_BRANCH}")
     return count
+
+
+APPEND_ONLY = {"watchdog.log", "questions.jsonl"}
+
+
+def append_tail(restored: str, local: str) -> str:
+    """``restored`` followed by whatever of ``local`` it does not already end with."""
+    if not local or restored.endswith(local):
+        return restored
+    if local.startswith(restored):
+        return local
+    return restored + ("" if restored.endswith("\n") or not restored else "\n") + local
 
 
 def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | None = None) -> bool:
@@ -629,7 +663,7 @@ def main() -> int:
         else:
             if not args.dry_run:
                 with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
-                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
+                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": scrub_deep(q)}, ensure_ascii=False) + "\n")
             log(f"{run}: clarification question waits for the operator")
 
     # milestones
@@ -735,8 +769,12 @@ def main() -> int:
         # api_errors is written by the give-up summary too; the healthy tick must overwrite it in the merged day file,
         # or the file keeps the pre-reset streak next to "status": "ok" while state.json says 0
         "restarts": state["restarts"], "api_errors": state.get("api_errors", 0),
-        "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
-        "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
+        # The runtime's free text (its error strings are the plain str() of what a provider raised, a question is
+        # authored by an agent) goes through scrub: the day file is pushed to the game repository with the state dir.
+        "runs": {r: scrub_deep({k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")})
+                 for r, row in rows.items()},
+        "pauses": scrub_deep(health.get("pauses")), "errors": [scrub(str(e)) for e in health.get("errors", [])[-10:]],
+        "ledger_mirror": scrub_deep(health.get("ledger_mirror")),
         "milestones": state["milestones"],
     }
     write_summary(summary)
