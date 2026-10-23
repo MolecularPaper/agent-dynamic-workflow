@@ -866,26 +866,56 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     monkeypatch.setattr(wd, "bootstrap", lambda script, force: bootstraps.append(force) or 0)
     assert wd.main() == 0
     assert bootstraps == [False] and list(state_dir.glob("summary-2*.json"))
-    assert starts == [] and not (state_dir / "state.json").exists()
+    pending = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert starts == [] and pending == {"records_pending": True, "restarts": 1, "api_errors": 0}  # counters only
+    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
+    assert summary["records_unreadable"] is True and summary["milestones"] == {}
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert f"clone of {wd.OPS_BRANCH} failed" in log and "could not be read; this tick keeps the runtime alive" in log
     assert not (game.parent / "ops").exists()  # a half clone is not left behind to pass the .git test next time
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
 
-    # the remote itself cannot be reached: same outcome, the records are not declared absent
+    # the remote itself cannot be reached: same outcome, the records are not declared absent; and the error streak
+    # keeps counting across these ticks, so the forced restart still escalates on the third
     def unreachable(args, cwd=None, timeout=wd.OPS_TIMEOUT):
         if args and args[0] == "ls-remote":
             return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: unable to access")
         return real_git(args, cwd, timeout)
 
     monkeypatch.setattr(wd, "_git", unreachable)
-    assert wd.main() == 0 and starts == [] and not (state_dir / "state.json").exists()
+    monkeypatch.setattr(wd, "probe", lambda: "error")
+    bootstraps.clear()
+    for _ in range(3):
+        assert wd.main() == 1 and starts == []
+    assert bootstraps == [True]  # FORCE_RESTART_AFTER reached on the third failing tick
     assert "cannot reach" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
 
-    # the records can be read again: restored, and the live run is kept instead of dispatched twice
+    # the records can be read again: restored over the pending counters, and the live run is kept instead of
+    # dispatched twice
     monkeypatch.setattr(wd, "_git", real_git)
     assert wd.main() == 0 and starts == []
-    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"]["run"] == "r-live"
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
+
+
+def test_watchdog_never_logs_the_credential_of_the_ops_url(tmp_path, monkeypatch):
+    """The ops url is bootstrap's credentialed url (GAME_REPO_URL or the clone's origin) and watchdog.log is pushed
+    to that repository: the userinfo never reaches the log, from the f-string or from a tool's message."""
+    wd = load("watchdog", real_ops=True)
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    url = "https://x-access-token:ghs_SECRET123@127.0.0.1:9/o/game.git"  # port 9: nothing listens, refused at once
+    assert wd.ops_clone(str(tmp_path / "nogame"), url) is None
+    real_git = wd._git
+    monkeypatch.setattr(wd, "_git", lambda args, cwd=None, timeout=wd.OPS_TIMEOUT:
+                        subprocess.CompletedProcess(["git", *args], 128, "", f"fatal: unable to access '{url}'") if args[0] == "ls-remote"
+                        else real_git(args, cwd, timeout))
+    assert wd.ops_clone(str(tmp_path / "nogame"), url) is None  # a tool that echoes the url unmasked
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "ghs_SECRET123" not in log and "x-access-token" not in log
+    assert "cannot reach https://127.0.0.1:9/o/game.git" in log
+    assert wd.scrub("git ls-remote --heads https://u:p@h/x and ssh://u@h/y") == "git ls-remote --heads https://h/x and ssh://h/y"
 
 
 def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path, monkeypatch):

@@ -16,6 +16,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,8 +47,17 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
+USERINFO = re.compile(r"(?<=://)[^/\s@]+@")  # user:token@ in a url
+
+
+def scrub(text: str) -> str:
+    """``text`` with the userinfo of every url removed. The ops url is the one bootstrap cloned with (GAME_REPO_URL
+    or the clone's origin) and carries a token for a private repository; this log is pushed to that repository."""
+    return USERINFO.sub("", text)
+
+
 def log(msg: str) -> None:
-    line = f"{now().isoformat(timespec='seconds')} {msg}"
+    line = f"{now().isoformat(timespec='seconds')} {scrub(msg)}"
     print(line)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "watchdog.log").open("a", encoding="utf-8") as f:
@@ -300,7 +310,7 @@ def ops_clone(game_dir: str, fallback_url: str | None = None) -> Path | None:
     if not (ops / ".git").is_dir():
         heads = _git(["ls-remote", "--heads", url, OPS_BRANCH])
         if heads is None or heads.returncode != 0:
-            log(f"ops: cannot reach {url} to look for {OPS_BRANCH}: {(heads.stderr if heads else '').strip()[:200]}")
+            log(f"ops: cannot reach {scrub(url)} to look for {OPS_BRANCH}: {(heads.stderr if heads else '').strip()[:200]}")
             return None
         ops.parent.mkdir(parents=True, exist_ok=True)
         if heads.stdout.strip():  # the branch exists: a shallow clone keeps two weeks of records inside OPS_TIMEOUT
@@ -445,20 +455,30 @@ def main() -> int:
         return 1
     state_path = STATE_DIR / "state.json"
     records_unreadable = False
-    if not state_path.exists() and not args.dry_run:
+    pending = False  # the file holds only the counters of ticks that ran without their records, not the records
+    if state_path.exists():
+        try:
+            peek = json.loads(state_path.read_text(encoding="utf-8"))
+            pending = isinstance(peek, dict) and bool(peek.get("records_pending"))
+        except ValueError:
+            pending = False  # the unreadable-file branch below reports it
+    if (not state_path.exists() or pending) and not args.dry_run:
         # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
         # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
         # bootstrap's own url comes first: before the first bootstrap there is no clone to read origin from, and
         # the anonymous https url cannot read a private repository (GIT_TERMINAL_PROMPT=0 makes that a failure).
         fallback = os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}"
-        if restore_ops(args.game_dir, fallback) is None:
+        restored = restore_ops(args.game_dir, fallback)
+        if restored is None:
             # The runtime still gets its probe and bootstrap (this host may have no serving process at all) and
             # the day's summary is still written; only what needs the records is held back: the milestone loop
             # (an empty state would dispatch M1 again on top of its running organisation), the state file (a
             # saved empty state would be taken for the truth by the next tick) and the records push.
             log(f"ops: the records in {OPS_BRANCH} could not be read; this tick keeps the runtime alive, "
-                "dispatches nothing and saves no state")
+                "dispatches nothing and keeps only its counters")
             records_unreadable = True
+        elif restored == 0 and pending:
+            pending = False  # the branch holds no records: the counters kept so far are the start of the test
     try:
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
@@ -476,10 +496,17 @@ def main() -> int:
         if not isinstance(state[key], int) or isinstance(state[key], bool):
             log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
             state[key] = 0
+    state.pop("records_pending", None)  # restored records replaced the pending file, or the test starts from it
 
     def save_state() -> None:
-        if args.dry_run or records_unreadable:
-            return  # a rehearsal never changes what the next real tick will do; nor does a tick without its records
+        if args.dry_run:
+            return  # a rehearsal never changes what the next real tick will do
+        if records_unreadable:
+            # Only the per-host counters: the restart escalation (FORCE_RESTART_AFTER) must keep counting across
+            # ticks that could not read the records, while the flag makes the next tick restore over this file
+            # instead of taking it for the records.
+            write_json(state_path, {"records_pending": True, "restarts": state["restarts"], "api_errors": state["api_errors"]})
+            return
         write_json(state_path, state)
 
     def write_summary(summary: dict) -> None:
@@ -704,7 +731,7 @@ def main() -> int:
 
     summary = {
         "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
-        "spend_incomplete_runs": missing,
+        "spend_incomplete_runs": missing, "records_unreadable": records_unreadable,
         # api_errors is written by the give-up summary too; the healthy tick must overwrite it in the merged day file,
         # or the file keeps the pre-reset streak next to "status": "ok" while state.json says 0
         "restarts": state["restarts"], "api_errors": state.get("api_errors", 0),
