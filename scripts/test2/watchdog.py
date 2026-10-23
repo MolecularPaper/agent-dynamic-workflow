@@ -283,38 +283,56 @@ def _git(args: list[str], cwd: str | Path | None = None, timeout: int = OPS_TIME
         return None
 
 
-def ops_clone(game_dir: str) -> Path | None:
+def ops_clone(game_dir: str, fallback_url: str | None = None) -> Path | None:
     """A checkout of OPS_BRANCH next to the game clone (``<TEST2_HOME>/ops``), created on first use and reset to the
     remote branch on every call so that two hosts that took turns (the VM was rebuilt) never diverge: the remote is
-    the base, this host's files are laid over it by the caller."""
-    remote = _git(["remote", "get-url", "origin"], game_dir)
-    if remote is None or remote.returncode != 0 or not remote.stdout.strip():
-        log(f"ops: {game_dir} has no origin remote; nothing is persisted")
+    the base, this host's files are laid over it by the caller. None whenever the remote could not be consulted
+    (unreachable, refused, timed out): a branch that cannot be read is not a branch that does not exist, and the
+    caller must not start the records over on that mistake."""
+    remote = _git(["remote", "get-url", "origin"], game_dir) if Path(game_dir, ".git").exists() else None
+    url = remote.stdout.strip() if remote is not None and remote.returncode == 0 else (fallback_url or "")
+    if not url:  # a rebuilt host has no game clone before bootstrap runs: the --repo url stands in for it
+        log(f"ops: {game_dir} has no origin remote and no --repo url; nothing is persisted or restored")
         return None
-    url = remote.stdout.strip()
     ops = Path(game_dir).parent / "ops"
     if not (ops / ".git").is_dir():
+        heads = _git(["ls-remote", "--heads", url, OPS_BRANCH])
+        if heads is None or heads.returncode != 0:
+            log(f"ops: cannot reach {url} to look for {OPS_BRANCH}: {(heads.stderr if heads else '').strip()[:200]}")
+            return None
         ops.parent.mkdir(parents=True, exist_ok=True)
-        cloned = _git(["clone", "--quiet", "--branch", OPS_BRANCH, "--single-branch", url, str(ops)])
-        if cloned is None or cloned.returncode != 0:  # no such branch yet: start it empty
-            shutil.rmtree(ops, ignore_errors=True)
-            for args in (["init", "--quiet", str(ops)],):
-                if (res := _git(args)) is None or res.returncode != 0:
-                    return None
-            _git(["checkout", "--quiet", "--orphan", OPS_BRANCH], ops)
-            _git(["remote", "add", "origin", url], ops)
+        if heads.stdout.strip():  # the branch exists: a shallow clone keeps two weeks of records inside OPS_TIMEOUT
+            cloned = _git(["clone", "--quiet", "--depth", "1", "--branch", OPS_BRANCH, "--single-branch", url, str(ops)])
+            if cloned is None or cloned.returncode != 0:
+                shutil.rmtree(ops, ignore_errors=True)  # a half clone must not pass the .git test next time
+                log(f"ops: clone of {OPS_BRANCH} failed: {(cloned.stderr if cloned else 'timed out').strip()[:200]}")
+                return None
             return ops
+        # the remote answered and has no such branch: this is the first host of the test, start it empty
+        if (res := _git(["init", "--quiet", str(ops)])) is None or res.returncode != 0:
+            return None
+        _git(["checkout", "--quiet", "--orphan", OPS_BRANCH], ops)
+        _git(["remote", "add", "origin", url], ops)
+        return ops
     fetched = _git(["fetch", "--quiet", "origin", OPS_BRANCH], ops)
-    if fetched is not None and fetched.returncode == 0:
-        _git(["reset", "--quiet", "--hard", f"origin/{OPS_BRANCH}"], ops)
+    if fetched is None or fetched.returncode != 0:
+        if fetched is not None and "couldn't find remote ref" in fetched.stderr:
+            return ops  # the branch is not on the remote yet (first push still ahead): the local orphan is current
+        log(f"ops: fetch of {OPS_BRANCH} failed: {(fetched.stderr if fetched else 'timed out').strip()[:200]}")
+        return None
+    _git(["reset", "--quiet", "--hard", f"origin/{OPS_BRANCH}"], ops)
     return ops
 
 
-def restore_ops(game_dir: str) -> int:
+def restore_ops(game_dir: str, fallback_url: str | None = None) -> int | None:
     """Bring the watchdog's state directory back from OPS_BRANCH when it is empty (the host was rebuilt). Returns the
-    number of files restored. Without it a fresh host would dispatch the first milestone a second time."""
-    ops = ops_clone(game_dir)
-    if ops is None or not (ops / "watchdog").is_dir():
+    number of files restored, 0 when the branch holds no records yet (the test's first host), and None when the
+    records could not be read: the caller then skips the tick, because a fresh host that starts from an empty
+    state dispatches the first milestone a second time on top of the run that is still working."""
+    ops = ops_clone(game_dir, fallback_url)
+    if ops is None:
+        return None
+    if not (ops / "watchdog").is_dir():
         log(f"ops: nothing to restore from {OPS_BRANCH}")
         return 0
     count = 0
@@ -328,22 +346,23 @@ def restore_ops(game_dir: str) -> int:
     return count
 
 
-def persist_ops(game_dir: str, extra_dirs: dict[str, Path]) -> bool:
-    """Commit the state directory and ``extra_dirs`` (traces, logs: evidence that lives nowhere else) to OPS_BRANCH and
-    push. Files only grow: a copy that is shorter than the one already in the branch (this host started a fresh
-    trace file after a rebuild) is kept as it was in the branch. Failures are logged; the tick still succeeds."""
-    ops = ops_clone(game_dir)
+def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | None = None) -> bool:
+    """Commit the state directory and the ``evidence`` (traces and the redacted log: records that live nowhere
+    else; a value is a directory or a single file) to OPS_BRANCH and push. Evidence only grows, so a copy that is
+    shorter than the one already in the branch (this host started a fresh trace file after a rebuild) is kept as it
+    was in the branch; the state directory is always copied, its files are rewritten whole and may shrink (a
+    marker removed, a record repaired). Failures are logged; the tick still succeeds."""
+    ops = ops_clone(game_dir, fallback_url)
     if ops is None:
         return False
-    for name, src_dir in {"watchdog": STATE_DIR, **extra_dirs}.items():
-        if not src_dir.is_dir():
-            continue
-        for src in src_dir.rglob("*"):
-            if not src.is_file() or src.name == "watchdog.lock" or src.suffix == ".tmp":
+    for name, source in {"watchdog": STATE_DIR, **evidence}.items():
+        files = [source] if source.is_file() else [f for f in source.rglob("*") if f.is_file()] if source.is_dir() else []
+        for src in files:
+            if src.name == "watchdog.lock" or src.suffix == ".tmp":
                 continue
-            dst = ops / name / src.relative_to(src_dir)
-            if dst.exists() and dst.stat().st_size > src.stat().st_size:
-                continue  # never shrink a record
+            dst = ops / name / (src.name if source.is_file() else src.relative_to(source))
+            if name != "watchdog" and dst.exists() and dst.stat().st_size > src.stat().st_size:
+                continue  # never shrink evidence
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     if (res := _git(["add", "-A", "--", "."], ops)) is None or res.returncode != 0:
@@ -415,7 +434,9 @@ def main() -> int:
     if not state_path.exists() and not args.dry_run:
         # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
         # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
-        restore_ops(args.game_dir)
+        if restore_ops(args.game_dir, f"https://github.com/{args.repo}") is None:
+            log(f"ops: the records in {OPS_BRANCH} could not be read; skipping this tick rather than starting over")
+            return 1
     try:
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
@@ -461,7 +482,10 @@ def main() -> int:
     def persist() -> None:
         if args.dry_run:
             return
-        persist_ops(args.game_dir, {"traces": adw_home / "traces" / project, "logs": adw_home / "logs"})
+        # logging.file is the redacted stream (RedactingFormatter); serve.out next to it is the raw stdout/stderr of
+        # the serving process, where a provider error can quote a URL that carries a key, and it stays on the host
+        persist_ops(args.game_dir, {"traces": adw_home / "traces" / project, "logs": adw_home / "logs" / f"{project}.log"},
+                    f"https://github.com/{args.repo}")
 
     status = probe()
     if status == "down":
@@ -606,12 +630,14 @@ def main() -> int:
             rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
         row = rows.get(rec["run"]) or {}
         mirror_error = (health.get("ledger_mirror") or {}).get("last_error")
-        if not row and ledger_dir.is_dir() and not (ledger_dir / f"{rec['run']}.jsonl").exists() and not mirror_error:
+        lost = not row and not rec["merged"] and ledger_dir.is_dir() and not mirror_error
+        if lost and not (ledger_dir / f"{rec['run']}.jsonl").exists():
             # The runtime has never heard of the recorded run and the ledger (restored from the mirror on start) has
             # no file for it: the host was rebuilt before the mirror's first sync carried the run out. Nothing can
             # resume it; the record is cleared so the next tick dispatches the milestone again, and the loss stays
             # on file for the report. Not while the mirror reports an error (the restore may have failed and the
-            # file may still come back) and not before the runtime has a ledger directory at all.
+            # file may still come back), not before the runtime has a ledger directory at all, and never for a
+            # merged milestone: its work is on main and a new run would only duplicate it.
             log(f"{m['id']}: run {rec['run']} is unknown to the runtime and absent from {ledger_dir}: lost; "
                 "the next tick dispatches the milestone again")
             state.setdefault("lost_runs", []).append({"milestone": m["id"], "run": rec["run"], "at": now().isoformat()})

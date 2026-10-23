@@ -256,6 +256,8 @@ def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_
 
 def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tick(tmp_path, monkeypatch):
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "restore_ops", lambda *a, **k: 0)  # a fresh test start: git traffic this test stubs
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -286,6 +288,8 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
 
 def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_starting_a_second_one(tmp_path, monkeypatch):
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "restore_ops", lambda *a, **k: 0)  # a fresh test start: git traffic this test stubs
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -344,6 +348,8 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
 
 def test_watchdog_does_not_start_a_run_on_a_base_it_could_not_refresh(tmp_path, monkeypatch):
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "restore_ops", lambda *a, **k: 0)  # a fresh test start: git traffic this test stubs
+    monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -701,7 +707,8 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     trace.parent.mkdir(parents=True)
     trace.write_text('{"k": "turn_start"}\n{"k": "turn_end"}\n', encoding="utf-8")
     (adw_home / "logs").mkdir()
-    (adw_home / "logs" / "adw.log").write_text("line\n", encoding="utf-8")
+    (adw_home / "logs" / "g.log").write_text("redacted line\n", encoding="utf-8")  # logging.file: RedactingFormatter
+    (adw_home / "logs" / "serve.out").write_text("raw stderr of the serving process\n", encoding="utf-8")
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -724,8 +731,9 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     monkeypatch.setattr(sys, "argv", argv)
     assert wd.main() == 0 and len(starts) == 1
     files = _git("ls-tree", "-r", "--name-only", "refs/heads/adw/ops", cwd=remote).splitlines()
-    assert "watchdog/state.json" in files and "traces/r1/director.jsonl" in files and "logs/adw.log" in files
+    assert "watchdog/state.json" in files and "traces/r1/director.jsonl" in files and "logs/g.log" in files
     assert not any(f.endswith("watchdog.lock") for f in files)
+    assert "logs/serve.out" not in files  # the unredacted stream never leaves the host
 
     # the host is rebuilt: an empty state directory, a short fresh trace file; the records come back from the branch
     shutil.rmtree(state_dir)
@@ -774,3 +782,99 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     (adw_home / "ledger" / "g" / "r-new.jsonl").write_text("", encoding="utf-8")
     assert wd.main() == 0 and len(starts) == 1
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"]["run"] == "r-new"
+    # a merged milestone needs nothing from its run: a merged record whose run has left the ledger (merged within the
+    # mirror interval of a rebuild) keeps its run and PR, and the milestone is not dispatched again
+    (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00", "restarts": 0,
+                                                       "milestones": {"M1": {"run": "r-merged", "merged": True, "pr": 7},
+                                                                      "M2": {"run": "r2", "merged": False}}}), encoding="utf-8")
+    (adw_home / "ledger" / "g" / "r2.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
+                        else {"runs": [{"run": "r2", "state": "in_progress"}], "health": {"pauses": [], "errors": []}})
+    assert wd.main() == 0 and len(starts) == 1
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r-merged", "merged": True, "pr": 7} and "lost_runs" not in state
+
+
+def _ops_remote_with_state(tmp_path, state: dict):
+    """A bare game remote whose adw/ops branch already holds a watchdog state file, plus a game clone of it."""
+    wd = load("watchdog")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "--quiet", str(remote), str(seed)], check=True, capture_output=True)
+    _git("checkout", "--quiet", "--orphan", wd.OPS_BRANCH, cwd=seed)
+    (seed / "watchdog").mkdir()
+    (seed / "watchdog" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    _git("add", "-A", cwd=seed)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "records", cwd=seed)
+    _git("push", "--quiet", "origin", f"HEAD:refs/heads/{wd.OPS_BRANCH}", cwd=seed)
+    game = tmp_path / "game"
+    subprocess.run(["git", "clone", "--quiet", str(remote), str(game)], check=True, capture_output=True)
+    return wd, remote, game
+
+
+def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(tmp_path, monkeypatch):
+    """A clone that times out or a remote that refuses is not a branch that does not exist: starting from an empty
+    state would dispatch a second run on the milestone that is still working."""
+    wd, remote, game = _ops_remote_with_state(tmp_path, {"started_at": "2026-10-23T13:50:34+00:00", "restarts": 0,
+                                                          "milestones": {"M1": {"run": "r-live", "merged": False}}})
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
+                                    "milestones": [{"id": "M1", "instruction": "one"}]}))
+    starts: list[dict | None] = []
+    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
+                        else {"runs": [{"run": "r-live", "state": "in_progress"}], "health": {"pauses": [], "errors": []}})
+    real_git = wd._git
+
+    def slow_clone(args, cwd=None, timeout=wd.OPS_TIMEOUT):
+        if args and args[0] == "clone":
+            return None  # subprocess.TimeoutExpired inside _git
+        return real_git(args, cwd, timeout)
+
+    monkeypatch.setattr(wd, "_git", slow_clone)
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--game-dir", str(game),
+                                      "--adw-home", str(tmp_path / "adw-home")])
+    assert wd.main() == 1
+    assert starts == [] and not (state_dir / "state.json").exists()
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "clone of adw/ops failed" in log and "could not be read; skipping this tick" in log
+    assert not (game.parent / "ops").exists()  # a half clone is not left behind to pass the .git test next time
+
+    # the remote itself cannot be reached: same outcome, the records are not declared absent
+    def unreachable(args, cwd=None, timeout=wd.OPS_TIMEOUT):
+        if args and args[0] == "ls-remote":
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: unable to access")
+        return real_git(args, cwd, timeout)
+
+    monkeypatch.setattr(wd, "_git", unreachable)
+    assert wd.main() == 1 and starts == []
+    assert "cannot reach" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+
+    # the records can be read again: restored, and the live run is kept instead of dispatched twice
+    monkeypatch.setattr(wd, "_git", real_git)
+    assert wd.main() == 0 and starts == []
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["milestones"]["M1"]["run"] == "r-live"
+
+
+def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path, monkeypatch):
+    """state.json is rewritten whole and legitimately gets shorter (an adopted run drops its starting_at marker);
+    traces only grow, so a shorter copy from a rebuilt host must not replace the longer one in the branch."""
+    wd, remote, game = _ops_remote_with_state(tmp_path, {"milestones": {}})
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {"M1": {"run": None, "merged": False, "starting_at": "2026-10-23T13:50:00+00:00"}}}), encoding="utf-8")
+    (traces / "director.jsonl").write_text("1\n2\n3\n", encoding="utf-8")
+    assert wd.persist_ops(str(game), {"traces": traces})
+    shorter = json.dumps({"milestones": {"M1": {"run": "r1", "merged": False}}})
+    (state_dir / "state.json").write_text(shorter, encoding="utf-8")
+    (traces / "director.jsonl").write_text("1\n", encoding="utf-8")  # a fresh host started the file over
+    assert wd.persist_ops(str(game), {"traces": traces})
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote) == shorter
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3"
