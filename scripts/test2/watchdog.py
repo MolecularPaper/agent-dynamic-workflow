@@ -16,6 +16,8 @@ import fcntl
 import http.client
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -35,14 +37,45 @@ SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
 BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
 FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
+OPS_BRANCH = "ops/watchdog"  # 게임 저장소의 운영 기록 브랜치: 상태 파일·요약·일지·트레이스·로그. 호스트 VM이 재생성되면 여기서 복원한다.
+# adw/ 아래에 두면 안 된다: 원장 미러가 재생성된 호스트에서 refs/heads/adw/*를 로컬로 가져온 뒤 매 동기화마다
+# `push --force refs/heads/adw/*`(mirror.py)로 그 시점의 스냅샷으로 되돌려, 이후의 기록이 모두 사라진다
+OPS_TIMEOUT = 120  # 운영 기록 브랜치의 clone·fetch·push 상한
+EPOCH = "1970-01-01T00:00:00+00:00"  # adopt_run marker that accepts a run of any age
 
 
 def now() -> datetime:
     return datetime.now(UTC)
 
 
+USERINFO = re.compile(r"(?<=://)[^/\s@]+@")  # user:token@ in a url
+QUERY_SECRET = re.compile(r"([?&][^=&\s]*(?:key|token|secret|sig|password|passwd)[^=&\s]*=)[^&\s'\"]+", re.I)  # ?key=sk-...
+BEARER = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)  # Authorization: Bearer <token>
+
+
+def scrub(text: str) -> str:
+    """``text`` with the secrets a url or a provider message can carry removed: the userinfo of a url (the ops url
+    is the one bootstrap cloned with and carries a token for a private repository), the value of a key/token/secret
+    query parameter and a bearer token. Everything the watchdog writes to files that are pushed to the game
+    repository (its log, the day summary, the question log) passes through it. The watchdog cannot use
+    ``adw.secrets.redact`` (standard library only, and the provider keys may live in secrets.yaml rather than in
+    cron's environment), so the redaction is by pattern."""
+    return BEARER.sub("Bearer <redacted>", QUERY_SECRET.sub(r"\1<redacted>", USERINFO.sub("", text)))
+
+
+def scrub_deep(obj: object) -> object:
+    """``scrub`` applied to every string inside a JSON-like value (the runtime's health snapshot, a question)."""
+    if isinstance(obj, str):
+        return scrub(obj)
+    if isinstance(obj, dict):
+        return {k: scrub_deep(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [scrub_deep(v) for v in obj]
+    return obj
+
+
 def log(msg: str) -> None:
-    line = f"{now().isoformat(timespec='seconds')} {msg}"
+    line = f"{now().isoformat(timespec='seconds')} {scrub(msg)}"
     print(line)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "watchdog.log").open("a", encoding="utf-8") as f:
@@ -269,6 +302,203 @@ def refresh_base(game_dir: str, base: str) -> bool:
 
 
 # ------------------------------------------------------------------ spend
+def _git(args: list[str], cwd: str | Path | None = None, timeout: int = OPS_TIMEOUT) -> subprocess.CompletedProcess | None:
+    """One git command for the ops branch; None on a timeout or a missing binary (logged, never raised)."""
+    cmd = ["git", *(["-C", str(cwd)] if cwd else []), *args]
+    try:
+        return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log(f"{' '.join(cmd[:4])} ...: {exc}")
+        return None
+
+
+def ops_clone(game_dir: str, fallback_url: str | None = None) -> Path | None:
+    """A checkout of OPS_BRANCH next to the game clone (``<TEST2_HOME>/ops``), created on first use and reset to the
+    remote branch on every call so that two hosts that took turns (the VM was rebuilt) never diverge: the remote is
+    the base, this host's files are laid over it by the caller. None whenever the remote could not be consulted
+    (unreachable, refused, timed out): a branch that cannot be read is not a branch that does not exist, and the
+    caller must not start the records over on that mistake."""
+    remote = _git(["remote", "get-url", "origin"], game_dir) if Path(game_dir, ".git").exists() else None
+    url = remote.stdout.strip() if remote is not None and remote.returncode == 0 else (fallback_url or "")
+    if not url:  # a rebuilt host has no game clone before bootstrap runs: the --repo url stands in for it
+        log(f"ops: {game_dir} has no origin remote and no --repo url; nothing is persisted or restored")
+        return None
+    ops = Path(game_dir).parent / "ops"
+    if not (ops / ".git").is_dir():
+        heads = _git(["ls-remote", "--heads", url, OPS_BRANCH])
+        if heads is None or heads.returncode != 0:
+            log(f"ops: cannot reach {scrub(url)} to look for {OPS_BRANCH}: {(heads.stderr if heads else '').strip()[:200]}")
+            return None
+        ops.parent.mkdir(parents=True, exist_ok=True)
+        if heads.stdout.strip():  # the branch exists: a shallow clone keeps two weeks of records inside OPS_TIMEOUT
+            cloned = _git(["clone", "--quiet", "--depth", "1", "--branch", OPS_BRANCH, "--single-branch", url, str(ops)])
+            if cloned is None or cloned.returncode != 0:
+                shutil.rmtree(ops, ignore_errors=True)  # a half clone must not pass the .git test next time
+                log(f"ops: clone of {OPS_BRANCH} failed: {(cloned.stderr if cloned else 'timed out').strip()[:200]}")
+                return None
+            return ops
+        # the remote answered and has no such branch: this is the first host of the test, start it empty
+        if (res := _git(["init", "--quiet", str(ops)])) is None or res.returncode != 0:
+            return None
+        _git(["checkout", "--quiet", "--orphan", OPS_BRANCH], ops)
+        _git(["remote", "add", "origin", url], ops)
+        return ops
+    fetched = _git(["fetch", "--quiet", "origin", OPS_BRANCH], ops)
+    if fetched is None or fetched.returncode != 0:
+        if fetched is not None and "couldn't find remote ref" in fetched.stderr:
+            return ops  # the branch is not on the remote yet (first push still ahead): the local orphan is current
+        log(f"ops: fetch of {OPS_BRANCH} failed: {(fetched.stderr if fetched else 'timed out').strip()[:200]}")
+        return None
+    _git(["reset", "--quiet", "--hard", f"origin/{OPS_BRANCH}"], ops)
+    return ops
+
+
+def restore_ops(game_dir: str, fallback_url: str | None = None) -> int | None:
+    """Bring the watchdog's state directory back from OPS_BRANCH when it is empty (the host was rebuilt). Returns the
+    number of files restored, 0 when the branch holds no records yet (the test's first host), and None when the
+    records could not be read: the caller then skips the tick, because a fresh host that starts from an empty
+    state dispatches the first milestone a second time on top of the run that is still working."""
+    ops = ops_clone(game_dir, fallback_url)
+    if ops is None:
+        return None
+    if not (ops / "watchdog").is_dir():
+        log(f"ops: nothing to restore from {OPS_BRANCH}")
+        return 0
+    count = 0
+    for src in (ops / "watchdog").rglob("*"):
+        if src.is_file():
+            dst = STATE_DIR / src.relative_to(ops / "watchdog")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.name in APPEND_ONLY and dst.is_file():
+                # The branch copy is this host's history prefix; the local tail (the ticks that ran while the records
+                # were unreadable: their log lines and the questions they recorded) was never pushed and is kept.
+                dst.write_text(append_tail(src.read_text(encoding="utf-8"), dst.read_text(encoding="utf-8")), encoding="utf-8")
+            elif dst.name.startswith("summary-") and dst.is_file():
+                # A day file is merged, not owned: the counters of the ticks that ran without their records
+                # (records_unreadable_ticks, restarts) exist only in the local copy, since those ticks never pushed.
+                # Everything else is the branch copy's, as for state.json, which must not fork.
+                try:
+                    branch_day, local_day = json.loads(src.read_text(encoding="utf-8")), json.loads(dst.read_text(encoding="utf-8"))
+                except ValueError:
+                    branch_day = local_day = None
+                if isinstance(branch_day, dict) and isinstance(local_day, dict):
+                    # Two disjoint tallies: the branch copy counted the previous host's ticks, the local copy counts
+                    # this host's since it was rebuilt (from 0), so the day's total is their sum, not the larger one.
+                    for counter in ("records_unreadable_ticks", "restarts"):
+                        if isinstance(local_day.get(counter), int) and not isinstance(local_day.get(counter), bool):
+                            branch_day[counter] = local_day[counter] + (branch_day[counter] if isinstance(branch_day.get(counter), int) else 0)
+                    write_json(dst, branch_day)
+                else:
+                    shutil.copy2(src, dst)
+            else:
+                shutil.copy2(src, dst)  # state.json must not fork: the branch copy replaces it
+            count += 1
+    log(f"ops: restored {count} file(s) from {OPS_BRANCH}")
+    return count
+
+
+APPEND_ONLY = {"watchdog.log", "questions.jsonl"}
+
+
+def append_tail(restored: str, local: str) -> str:
+    """``restored`` followed by whatever of ``local`` it does not already end with."""
+    if not local or restored.endswith(local) or restored.startswith(local):
+        return restored  # nothing new: the local copy is a tail or a prefix of what the branch already holds
+    if local.startswith(restored):
+        return local
+    return restored + ("" if restored.endswith("\n") or not restored else "\n") + local
+
+
+def merge_evidence(branch: str, local: str) -> str:
+    """``branch`` followed by the lines of ``local`` that do not already end it. The same host's extension appends
+    only its new lines; a rebuilt host's file (started over under the same name) is appended once and then
+    extended: the longest tail of the branch copy that opens the local file is what was already pushed."""
+    pushed, mine = branch.splitlines(keepends=True), local.splitlines(keepends=True)
+    for i in range(min(len(pushed), len(mine)), 0, -1):
+        if pushed[-i:] == mine[:i]:
+            return branch + "".join(mine[i:])
+    return (branch if not branch or branch.endswith("\n") else branch + "\n") + local
+
+
+def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | None = None) -> bool:
+    """Commit the state directory and the ``evidence`` (traces and the redacted log: records that live nowhere
+    else; a value is a directory or a single file) to OPS_BRANCH and push. Evidence files are merged by appending
+    this host's lines behind the branch copy (see the loop); the state directory is always copied, its files are
+    rewritten whole and may shrink (a marker removed, a record repaired). Failures are logged; the tick still
+    succeeds."""
+    ops = ops_clone(game_dir, fallback_url)
+    if ops is None:
+        return False
+    for name, source in {"watchdog": STATE_DIR, **evidence}.items():
+        files = [source] if source.is_file() else [f for f in source.rglob("*") if f.is_file()] if source.is_dir() else []
+        for src in files:
+            if src.name == "watchdog.lock" or src.suffix == ".tmp":
+                continue
+            dst = ops / name / (src.name if source.is_file() else src.relative_to(source))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if name != "watchdog" and dst.exists():
+                # Evidence is append-only on one host and starts over on a rebuilt host under the same name (the
+                # ADW log, a run's trace). src is this host's whole file, so only what follows its overlap with
+                # the branch copy is new: appending all of it would repeat every line once per tick.
+                dst.write_text(merge_evidence(dst.read_text(encoding="utf-8", errors="replace"),
+                                              src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+                continue
+            shutil.copy2(src, dst)
+    if (res := _git(["add", "-A", "--", "."], ops)) is None or res.returncode != 0:
+        log(f"ops: git add failed: {(res.stderr if res else '').strip()[:200]}")
+        return False
+    committed = _git(["-c", "user.name=adw-watchdog", "-c", "user.email=adw-watchdog@users.noreply.github.com",
+                      "commit", "--quiet", "-m", f"ops sync {now().isoformat(timespec='seconds')}"], ops)
+    if committed is None:
+        return False
+    if committed.returncode != 0:
+        # git commit exits non-zero for the no-op and for every real failure (a global commit.gpgsign without a
+        # key, a global hook): only an empty index means nothing changed since the last push.
+        staged = _git(["diff", "--cached", "--quiet"], ops)
+        if staged is not None and staged.returncode == 0:
+            return True  # nothing was staged: the branch already holds this tick's files
+        log(f"ops: commit to {OPS_BRANCH} failed: {(committed.stderr or committed.stdout).strip()[:200]}")
+        return False
+    pushed = _git(["push", "--quiet", "origin", f"HEAD:refs/heads/{OPS_BRANCH}"], ops)
+    if pushed is None or pushed.returncode != 0:
+        log(f"ops: push to {OPS_BRANCH} failed: {(pushed.stderr if pushed else '').strip()[:200]}")
+        return False
+    return True
+
+
+def game_config(game_dir: str) -> dict:
+    """The game's ``.adw/config.yaml`` as a dict ({} when absent or unreadable)."""
+    try:
+        cfg = yaml.safe_load(Path(game_dir, ".adw", "config.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def operator_path(game_dir: str, value: object) -> Path | None:
+    """An operator path the way the runtime resolves it (Config._operator_path): ``~`` and env vars expanded, a
+    relative path relative to the project root, None when unset."""
+    if not value:
+        return None
+    path = Path(os.path.expandvars(str(value))).expanduser()
+    return path if path.is_absolute() else (Path(game_dir) / path).resolve()
+
+
+def evidence_paths(game_dir: str, adw_home: Path) -> dict[str, Path | None]:
+    """Where the runtime of this game writes what the ops branch keeps: ``logging.trace_dir`` and ``logging.file``
+    (operator settings without defaults) and the ledger directory (``messenger.file.dir`` or the runtime's default
+    ``<ADW_HOME>/ledger/<project directory name>``)."""
+    cfg = game_config(game_dir)
+    logging_cfg = cfg.get("logging") if isinstance(cfg.get("logging"), dict) else {}
+    file_cfg = (cfg.get("messenger") or {}).get("file") if isinstance(cfg.get("messenger"), dict) else {}
+    return {
+        "traces": operator_path(game_dir, logging_cfg.get("trace_dir")),
+        "log": operator_path(game_dir, logging_cfg.get("file")),
+        "ledger": operator_path(game_dir, (file_cfg or {}).get("dir")) or adw_home / "ledger" / Path(game_dir).name,
+    }
+
+
 def provider_of_models(models: dict) -> dict[str, str]:
     table: dict[str, str] = {}
     for m in models.get("models", []) if isinstance(models, dict) else []:
@@ -301,6 +531,8 @@ def main() -> int:
     ap.add_argument("--bootstrap", default=str(Path(__file__).with_name("bootstrap.sh")))
     ap.add_argument("--game-dir", default=str(Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "adw-autofactory"),
                     help="the game clone adw serve runs in (bootstrap.sh's GAME_DIR); its base is fetched before a run starts")
+    ap.add_argument("--adw-home", default=os.environ.get("ADW_HOME", str(Path.home() / ".adw")),
+                    help="ADW home: <home>/ledger/<project> tells a lost run from an unloaded one; traces and logs are persisted")
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -317,6 +549,32 @@ def main() -> int:
         log("a previous tick is still running; skipping this one")
         return 1
     state_path = STATE_DIR / "state.json"
+    records_unreadable = False
+    pending = False  # the file holds only the counters of ticks that ran without their records, not the records
+    if state_path.exists():
+        try:
+            peek = json.loads(state_path.read_text(encoding="utf-8"))
+            pending = isinstance(peek, dict) and bool(peek.get("records_pending"))
+        except ValueError:
+            pending = False  # the unreadable-file branch below reports it
+    restored: int | None = 0  # a positive count means the branch copy replaced the pending file this tick
+    if (not state_path.exists() or pending) and not args.dry_run:
+        # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
+        # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
+        # bootstrap's own url comes first: before the first bootstrap there is no clone to read origin from, and
+        # the anonymous https url cannot read a private repository (GIT_TERMINAL_PROMPT=0 makes that a failure).
+        fallback = os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}"
+        restored = restore_ops(args.game_dir, fallback)
+        if restored is None:
+            # The runtime still gets its probe and bootstrap (this host may have no serving process at all) and
+            # the day's summary is still written; only what needs the records is held back: the milestone loop
+            # (an empty state would dispatch M1 again on top of its running organisation), the state file (a
+            # saved empty state would be taken for the truth by the next tick) and the records push.
+            log(f"ops: the records in {OPS_BRANCH} could not be read; this tick keeps the runtime alive, "
+                "dispatches nothing and keeps only its counters")
+            records_unreadable = True
+        elif restored == 0 and pending:
+            pending = False  # the branch holds no records: the counters kept so far are the start of the test
     try:
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     except ValueError as exc:  # a half-written file must leave a record and wait for the operator, not a traceback;
@@ -334,10 +592,26 @@ def main() -> int:
         if not isinstance(state[key], int) or isinstance(state[key], bool):
             log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
             state[key] = 0
+    state.pop("records_pending", None)  # restored records replaced the pending file, or the test starts from it
+    if pending and restored and isinstance(peek, dict):
+        # The branch copy replaced the pending file: that file held what the ticks that ran without their records
+        # counted since the branch copy was written (a rebuilt host counts from 0), so the two tallies are disjoint
+        # and restarts add up (a restart during the stall belongs to this host's count and to the previous host's
+        # together). api_errors is the current streak, not a tally, so the longer one stands. On a tick that could
+        # not read the branch nothing was replaced and state *is* the pending file: adding would double it.
+        for key in ("restarts", "api_errors"):
+            if isinstance(peek.get(key), int) and not isinstance(peek.get(key), bool):
+                state[key] = state[key] + peek[key] if key == "restarts" else max(state[key], peek[key])
 
     def save_state() -> None:
         if args.dry_run:
             return  # a rehearsal never changes what the next real tick will do
+        if records_unreadable:
+            # Only the per-host counters: the restart escalation (FORCE_RESTART_AFTER) must keep counting across
+            # ticks that could not read the records, while the flag makes the next tick restore over this file
+            # instead of taking it for the records.
+            write_json(state_path, {"records_pending": True, "restarts": state["restarts"], "api_errors": state["api_errors"]})
+            return
         write_json(state_path, state)
 
     def write_summary(summary: dict) -> None:
@@ -353,7 +627,31 @@ def main() -> int:
             except ValueError:
                 kept = {}
         ok_ts = summary["ts"] if summary.get("status") == "ok" else kept.get("ok_ts")
-        write_json(path, {**kept, **summary, "ok_ts": ok_ts})
+        merged = {**kept, **summary, "ok_ts": ok_ts}
+        if "records_unreadable" in summary:  # a per-tick boolean would be overwritten by the next healthy tick
+            merged["records_unreadable_ticks"] = int(kept.get("records_unreadable_ticks") or 0) + int(bool(summary["records_unreadable"]))
+        write_json(path, merged)
+
+    adw_home = Path(args.adw_home).expanduser()
+    paths = evidence_paths(args.game_dir, adw_home)
+    ledger_dir = paths["ledger"]
+
+    def persist() -> bool:
+        if args.dry_run or records_unreadable:
+            return False
+        # The paths are the game's own settings (neither has a default), read from the checkout the runtime
+        # started on and resolved as the runtime resolves them. logging.file is the redacted stream
+        # (RedactingFormatter); serve.out next to it is the raw stdout/stderr of the serving process, where a
+        # provider error can quote a URL that carries a key, and it stays on the host.
+        evidence: dict[str, Path] = {}
+        for name, path, what in (("traces", paths["traces"], "logging.trace_dir"), ("logs", paths["log"], "logging.file")):
+            if path is None:
+                log(f"ops: .adw/config.yaml sets no {what}; the {name} are not persisted")
+            elif not path.exists():
+                log(f"ops: {what} {path} does not exist yet; the {name} are not persisted this tick")
+            else:
+                evidence[name] = path
+        return persist_ops(args.game_dir, evidence, os.environ.get("GAME_REPO_URL") or f"https://github.com/{args.repo}")
 
     status = probe()
     if status == "down":
@@ -384,6 +682,8 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": status, "restarts": state["restarts"],
                        "api_errors": state.get("api_errors", 0), "milestones": state["milestones"]})
         save_state()
+        if not args.dry_run:
+            write_summary({"records_pushed": persist()})
         return 1
 
     overview = api("/api/overview")
@@ -406,6 +706,8 @@ def main() -> int:
         write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
                        "api_errors": state["api_errors"], "milestones": state["milestones"]})
         save_state()
+        if not args.dry_run:
+            write_summary({"records_pushed": persist()})
         return 1
     state["api_errors"] = 0
     rows = {r["run"]: r for r in overview.get("runs", [])}
@@ -422,6 +724,14 @@ def main() -> int:
         log(f"no detail for {missing}: api spend {spend} is incomplete, budget questions wait for the next tick")
 
     # questions
+    logged_questions: set[tuple[str, str]] = set()
+    if (STATE_DIR / "questions.jsonl").exists():
+        for line in (STATE_DIR / "questions.jsonl").read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+                logged_questions.add((str(rec.get("run")), str((rec.get("question") or {}).get("id"))))
+            except (ValueError, AttributeError):
+                continue
     for run, row in rows.items():
         q = row.get("open_question")
         if not q:
@@ -436,9 +746,10 @@ def main() -> int:
             else:
                 log(f"{run}: budget question left open: api spend cap {cap} would be exceeded (spend {spend})")
         else:
-            if not args.dry_run:
+            if not args.dry_run and (run, str(q.get("id"))) not in logged_questions:
+                # once per question: an open question is seen by every hourly tick until the operator answers it
                 with (STATE_DIR / "questions.jsonl").open("a", encoding="utf-8") as f:
-                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": q}, ensure_ascii=False) + "\n")
+                    f.write(json.dumps({"ts": now().isoformat(), "run": run, "question": scrub_deep(q)}, ensure_ascii=False) + "\n")
             log(f"{run}: clarification question waits for the operator")
 
     # milestones
@@ -452,7 +763,10 @@ def main() -> int:
             log(f"state.json started_at={state['started_at']!r} is unusable ({exc}); the day window is not enforced")
     within = started is None or now() < started + timedelta(days=args.days)
     taken = {r["run"] for r in state["milestones"].values() if isinstance(r, dict) and r.get("run")}
+    if records_unreadable:
+        ms = []  # nothing is dispatched or written off until the records are back
     for i, m in enumerate(ms):
+        recordless = m["id"] not in state["milestones"]  # never recorded here, not a record the operator cleared
         rec = state["milestones"].setdefault(m["id"], {})
         if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
             log(f"{m['id']}: state.json holds a {type(rec).__name__} here, not a record; operator needed")
@@ -471,7 +785,27 @@ def main() -> int:
                     log(f"{m['id']}: adopting run {adopted}, started at {rec['starting_at']} without an answer")
                     rec["run"] = adopted
                     taken.add(adopted)
+            if recordless and rec["run"] is None and not rec.get("starting_at"):
+                # No record of this milestone at all, yet the runtime may already be working on it or be done: the
+                # records never reached the branch (every push refused) or died with a host. A run whose directive
+                # opens this instruction is adopted rather than doubled; a cancelled one is not (the operator
+                # cancels a run precisely to dispatch the milestone again) and neither is any run when the record
+                # exists with "run": null (the operator cleared it to re-dispatch, PLAN.md); a finished one is, so
+                # the chain picks up its PR instead of repeating work that is already written.
+                live = {r: row for r, row in rows.items() if row.get("state") != "cancelled"}
+                adopted = adopt_run(m["instruction"], live, taken, EPOCH)
+                if adopted:
+                    log(f"{m['id']}: adopting run {adopted}, already working on this milestone without a record of it")
+                    rec["run"] = adopted
+                    taken.add(adopted)
+                    if state["started_at"] is None:
+                        state["started_at"] = str(live[adopted].get("started_at") or now().isoformat())
             if rec["run"] is None:
+                if (double := adopt_run(m["instruction"], {r: w for r, w in rows.items()
+                                                           if w.get("state") not in ("cancelled", "finished")}, taken, EPOCH)):
+                    # a cleared record (PLAN.md) does not cancel the run it named: the operator must, and is told
+                    log(f"{m['id']}: run {double} is still working on this milestone and is not in any record; "
+                        "starting a second one (cancel it from the dashboard if that is not intended)")
                 log(f"{m['id']}: starting run")
                 if args.dry_run:
                     break
@@ -494,7 +828,24 @@ def main() -> int:
             if state["started_at"] is None:
                 state["started_at"] = rec["starting_at"]
             rec.pop("starting_at", None)  # the adopted run is recorded: it must not be adopted a second time
+        if rec["merged"]:
+            continue  # already on main: the record holds its PR, nothing in the overview is needed
         row = rows.get(rec["run"]) or {}
+        mirror_error = (health.get("ledger_mirror") or {}).get("last_error")
+        lost = not row and ledger_dir.is_dir() and not mirror_error
+        if lost and not (ledger_dir / f"{rec['run']}.jsonl").exists():
+            # The runtime has never heard of the recorded run and the ledger (restored from the mirror on start) has
+            # no file for it: the host was rebuilt before the mirror's first sync carried the run out. Nothing can
+            # resume it; the record is cleared so the next tick dispatches the milestone again, and the loss stays
+            # on file for the report. Not while the mirror reports an error (the restore may have failed and the
+            # file may still come back) and not before the runtime has a ledger directory at all. A merged
+            # milestone never gets here: its work is on main and a new run would only duplicate it.
+            log(f"{m['id']}: run {rec['run']} is unknown to the runtime and absent from {ledger_dir}: lost; "
+                "the next tick dispatches the milestone again")
+            state.setdefault("lost_runs", []).append({"milestone": m["id"], "run": rec["run"], "at": now().isoformat()})
+            rec["run"] = None
+            rec.pop("pr", None)
+            break
         if row.get("state") != "finished":
             break  # still working (or waiting): nothing to do for later milestones
         detail = details.get(rec["run"]) or {}
@@ -521,17 +872,25 @@ def main() -> int:
 
     summary = {
         "ts": now().isoformat(), "status": "ok", "api_spend_usd": spend, "cap_usd": cap, "unmapped_models": sorted(unmapped),
-        "spend_incomplete_runs": missing,
+        "spend_incomplete_runs": missing, "records_unreadable": records_unreadable,
         # api_errors is written by the give-up summary too; the healthy tick must overwrite it in the merged day file,
         # or the file keeps the pre-reset streak next to "status": "ok" while state.json says 0
         "restarts": state["restarts"], "api_errors": state.get("api_errors", 0),
-        "runs": {r: {k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")} for r, row in rows.items()},
-        "pauses": health.get("pauses"), "errors": health.get("errors", [])[-10:], "ledger_mirror": health.get("ledger_mirror"),
+        # The runtime's free text (its error strings are the plain str() of what a provider raised, a question is
+        # authored by an agent) goes through scrub: the day file is pushed to the game repository with the state dir.
+        "runs": {r: scrub_deep({k: row.get(k) for k in ("state", "cost_usd", "messages", "pr_url", "open_question")})
+                 for r, row in rows.items()},
+        "pauses": scrub_deep(health.get("pauses")), "errors": [scrub(str(e)) for e in health.get("errors", [])[-10:]],
+        "ledger_mirror": scrub_deep(health.get("ledger_mirror")),
         "milestones": state["milestones"],
     }
     write_summary(summary)
     save_state()
     log(f"tick done: runs={len(rows)} spend={spend} pauses={len(health.get('pauses') or [])} errors={len(health.get('errors') or [])}")
+    if not args.dry_run:
+        # A branch that never receives a push looks like "nothing to restore" to a rebuilt host: the day file says
+        # so before that happens (the local copy carries it; the next successful push carries it out).
+        write_summary({"records_pushed": persist()})
     return 0
 
 
