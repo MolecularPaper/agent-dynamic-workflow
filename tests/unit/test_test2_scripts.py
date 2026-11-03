@@ -863,9 +863,11 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     state would dispatch a second run on the milestone that is still working."""
     wd0 = load("watchdog")
     today = f"summary-{wd0.now():%Y%m%d}.json"  # the previous host pushed today's day file before the records stalled
-    wd, remote, game = _ops_remote_with_state(tmp_path, {"started_at": "2026-10-23T13:50:34+00:00", "restarts": 0,
+    # the previous host restarted the dashboard 7 times and ran 3 ticks without its records today: both counts are
+    # on the branch, and this host's own stall ticks add to them rather than compete with them
+    wd, remote, game = _ops_remote_with_state(tmp_path, {"started_at": "2026-10-23T13:50:34+00:00", "restarts": 7,
                                                           "milestones": {"M1": {"run": "r-live", "merged": False}}},
-                                              {today: json.dumps({"status": "ok", "records_unreadable_ticks": 0, "restarts": 0,
+                                              {today: json.dumps({"status": "ok", "records_unreadable_ticks": 3, "restarts": 7,
                                                                   "api_spend_usd": 1.5})})
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
@@ -923,14 +925,17 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
 
     # the records can be read again: restored over the pending counters, and the live run is kept instead of
     # dispatched twice
+    stalled = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"]  # this host's, counted from 0
+    assert stalled >= 1
     monkeypatch.setattr(wd, "_git", real_git)
     assert wd.main() == 0 and starts == []
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
+    assert state["restarts"] == 7 + stalled  # the previous host's restarts and this host's stall restarts, both counted
     summary = json.loads((state_dir / today).read_text(encoding="utf-8"))
-    # the stall stays visible: the branch's day file (pushed before the stall, counters 0) is merged with the local
-    # one, not copied over it, so the ticks that ran without their records keep their counters in the day file
-    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 1 and summary["restarts"] >= 1
+    # the stall stays visible: the branch's day file (pushed by the previous host) is merged with the local one, not
+    # copied over it, and the two hosts' tallies are disjoint, so they add: 3 ticks there + 1 here
+    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 4 and summary["restarts"] == 7 + stalled
     # the append-only files keep the stall ticks' tail behind the branch's history: the lines that explain why no
     # milestone moved, and the question a stall tick recorded, survive the restore
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")

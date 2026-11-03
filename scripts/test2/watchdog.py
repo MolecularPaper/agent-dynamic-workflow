@@ -383,9 +383,11 @@ def restore_ops(game_dir: str, fallback_url: str | None = None) -> int | None:
                 except ValueError:
                     branch_day = local_day = None
                 if isinstance(branch_day, dict) and isinstance(local_day, dict):
+                    # Two disjoint tallies: the branch copy counted the previous host's ticks, the local copy counts
+                    # this host's since it was rebuilt (from 0), so the day's total is their sum, not the larger one.
                     for counter in ("records_unreadable_ticks", "restarts"):
-                        if isinstance(local_day.get(counter), int):
-                            branch_day[counter] = max(local_day[counter], branch_day[counter] if isinstance(branch_day.get(counter), int) else 0)
+                        if isinstance(local_day.get(counter), int) and not isinstance(local_day.get(counter), bool):
+                            branch_day[counter] = local_day[counter] + (branch_day[counter] if isinstance(branch_day.get(counter), int) else 0)
                     write_json(dst, branch_day)
                 else:
                     shutil.copy2(src, dst)
@@ -585,12 +587,13 @@ def main() -> int:
             state[key] = 0
     state.pop("records_pending", None)  # restored records replaced the pending file, or the test starts from it
     if pending and isinstance(peek, dict):
-        # The pending file held only the counters of the ticks that ran without their records; the restored copy
-        # predates those ticks, so the counters carry on from whichever side is further (a restart during the stall
-        # must be counted somewhere).
+        # The pending file holds what the ticks that ran without their records counted since the branch copy was
+        # written: a rebuilt host counts from 0, so the two tallies are disjoint and restarts add up (a restart
+        # during the stall belongs to this host's count and to the previous host's together). api_errors is the
+        # current streak, not a tally, so the longer one stands.
         for key in ("restarts", "api_errors"):
             if isinstance(peek.get(key), int) and not isinstance(peek.get(key), bool):
-                state[key] = max(state[key], peek[key])
+                state[key] = state[key] + peek[key] if key == "restarts" else max(state[key], peek[key])
 
     def save_state() -> None:
         if args.dry_run:
