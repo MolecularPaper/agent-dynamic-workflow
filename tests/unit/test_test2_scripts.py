@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,7 @@ def test_collect_matches_submission_claims_with_the_agents_recorded_writes_and_c
 
 def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_next_milestone(tmp_path, monkeypatch):
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "now", lambda: datetime(2026, 10, 20, 12, tzinfo=UTC))  # a clock inside the 14-day window of the fixture's started_at (2026-10-17): the wall clock must not decide the test
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -332,21 +334,23 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
     assert state["milestones"]["M1"] == {"run": "r-new", "merged": False} and state["started_at"] == marker  # marker consumed
     assert "M2" not in state["milestones"] or state["milestones"]["M2"]["run"] is None
 
-    # the marker is gone once the run is recorded. When the operator clears "run" while r-new is still working, the
-    # live run is taken back rather than doubled (the records may simply have been lost); to re-dispatch the
-    # milestone the operator cancels the run first, as the intervention rule says, and then the tick starts afresh
+    # the marker is gone once the run is recorded. A record the operator clears to null is the manual's way to
+    # re-dispatch the milestone (PLAN.md): it is a record, not the absence of one, so r-new is not taken back and a
+    # new start follows (the intervention rule cancels the old run first). Adoption is for the records that were
+    # lost: a milestone with no record at all (see test_watchdog_adopts_a_live_run_before_dispatching_...).
     state["milestones"]["M1"]["run"] = None
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     assert wd.main() == 0
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    assert len(starts) == 1 and state["milestones"]["M1"]["run"] == "r-new"
-    assert "adopting run r-new, already working on this milestone without a record of it" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert len(starts) == 2 and state["milestones"]["M1"]["run"] is None and state["milestones"]["M1"]["starting_at"]
+    # the operator cancels the run and clears the record (the intervention rule): a cancelled run is never adopted,
+    # with or without a marker, and the milestone is started again
     rows[1]["state"] = "cancelled"
-    state["milestones"]["M1"]["run"] = None
+    state["milestones"]["M1"] = {"run": None, "merged": False}
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     assert wd.main() == 0
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    assert len(starts) == 2 and state["milestones"]["M1"]["run"] is None  # a new start was asked for (its answer was lost too)
+    assert len(starts) == 3 and state["milestones"]["M1"]["run"] is None  # a new start was asked for (its answer was lost too)
 
     # a start that was never asked for is not adopted: a marker is required
     two = {"r-two": {"directive": "two", "started_at": "2099-01-01T00:00:00+00:00"}}
@@ -660,6 +664,7 @@ def test_bootstrap_fast_forwards_the_main_checkout_before_the_runtime_reads_its_
 def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, monkeypatch):
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "adw-home"))  # no ledger directory: the lost-run rule stays inactive
     wd = load("watchdog")
+    monkeypatch.setattr(wd, "now", lambda: datetime(2026, 10, 20, 12, tzinfo=UTC))  # a clock inside the 14-day window of the fixture's started_at (2026-10-17): the wall clock must not decide the test
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -964,14 +969,22 @@ def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path
     (traces / "director.jsonl").write_text("1\n", encoding="utf-8")  # a fresh host started the file over
     assert wd.persist_ops(str(game), {"traces": traces})
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote) == shorter
-    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3"
-    # the ADW log is one file per host under a stable name: a rebuilt host's lines follow the previous host's
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3\n1"  # the new host's line is kept
+    (traces / "director.jsonl").write_text("1\n2\n", encoding="utf-8")  # the new host's file grows: only its new line follows
+    assert wd.persist_ops(str(game), {"traces": traces})
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:traces/director.jsonl", cwd=remote) == "1\n2\n3\n1\n2"
+    # the ADW log is one file per host under a stable name: a rebuilt host's lines follow the previous host's, and
+    # every later tick of the rebuilt host appends only what it added (not its whole file again)
     log_a = tmp_path / "adw.log"
     log_a.write_text("host A line 1\nhost A line 2\n", encoding="utf-8")
     assert wd.persist_ops(str(game), {"logs": log_a})
     log_a.write_text("host B line 1\n", encoding="utf-8")
     assert wd.persist_ops(str(game), {"logs": log_a})
     assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:logs/adw.log", cwd=remote) == "host A line 1\nhost A line 2\nhost B line 1"
+    log_a.write_text("host B line 1\nhost B line 2\n", encoding="utf-8")
+    assert wd.persist_ops(str(game), {"logs": log_a})
+    assert wd.persist_ops(str(game), {"logs": log_a})  # a tick with nothing new changes nothing
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:logs/adw.log", cwd=remote) == "host A line 1\nhost A line 2\nhost B line 1\nhost B line 2"
 
 
 def test_watchdog_redacts_the_runtimes_free_text_before_it_is_written(tmp_path, monkeypatch):
@@ -1034,3 +1047,25 @@ def test_watchdog_adopts_a_live_run_before_dispatching_a_milestone_it_has_no_rec
     rows[:] = rows[:1]
     (state_dir / "state.json").write_text(json.dumps({"milestones": {}}), encoding="utf-8")
     assert wd.main() == 0 and [b["instruction"] for b in starts if b] == [instruction]
+    # a run that finished while the records were stranded is adopted too: the chain picks up its PR instead of
+    # implementing the milestone again from the same base
+    rows[:] = [{"run": "r-done", "state": "finished", "directive": instruction[:500], "started_at": "2026-10-23T13:50:34+00:00",
+                "pr_url": "https://github.com/o/g/pull/7"}]
+    starts.clear()
+    merged: list[tuple[str, str]] = []
+    monkeypatch.setattr(wd, "pr_ready", lambda repo, number: (True, "green"))
+    monkeypatch.setattr(wd, "gh", lambda method, path, body=None: merged.append((method, path)) or {"merged": True})
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {}}), encoding="utf-8")
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["milestones"]["M1"] == {"run": "r-done", "merged": True, "pr": 7} and merged == [("PUT", "/repos/o/g/pulls/7/merge")]
+    assert [b["instruction"] for b in starts if b] == ["two"] and state["milestones"]["M2"]["run"] == "r-dup"  # M2 follows in the same tick
+    # a record the operator cleared to null (PLAN.md: the way to re-dispatch a milestone) is not an absent record:
+    # the live run is left alone and the milestone is dispatched again, as the manual says
+    rows[:] = [{"run": "r-live", "state": "in_progress", "directive": instruction[:500], "started_at": "2026-10-23T13:50:34+00:00"}]
+    starts.clear()
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {"M1": {"run": None, "merged": False}}}), encoding="utf-8")
+    assert wd.main() == 0
+    state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+    assert [b["instruction"] for b in starts if b] == [instruction] and state["milestones"]["M1"]["run"] == "r-dup"
+    assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-live") == 1  # only the recordless tick adopted it

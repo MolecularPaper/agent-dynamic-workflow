@@ -393,6 +393,17 @@ def append_tail(restored: str, local: str) -> str:
     return restored + ("" if restored.endswith("\n") or not restored else "\n") + local
 
 
+def merge_evidence(branch: str, local: str) -> str:
+    """``branch`` followed by the lines of ``local`` that do not already end it. The same host's extension appends
+    only its new lines; a rebuilt host's file (started over under the same name) is appended once and then
+    extended: the longest tail of the branch copy that opens the local file is what was already pushed."""
+    b, l = branch.splitlines(keepends=True), local.splitlines(keepends=True)
+    for i in range(min(len(b), len(l)), 0, -1):
+        if b[-i:] == l[:i]:
+            return branch + "".join(l[i:])
+    return (branch if not branch or branch.endswith("\n") else branch + "\n") + local
+
+
 def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | None = None) -> bool:
     """Commit the state directory and the ``evidence`` (traces and the redacted log: records that live nowhere
     else; a value is a directory or a single file) to OPS_BRANCH and push. Evidence files are merged by appending
@@ -411,10 +422,10 @@ def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | No
             dst.parent.mkdir(parents=True, exist_ok=True)
             if name != "watchdog" and dst.exists():
                 # Evidence is append-only on one host and starts over on a rebuilt host under the same name (the
-                # ADW log, a run's trace): the branch copy is kept and this host's lines follow it, whether they
-                # extend it (same host) or are a new file (new host). A shorter prefix changes nothing.
-                dst.write_text(append_tail(dst.read_text(encoding="utf-8", errors="replace"),
-                                           src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+                # ADW log, a run's trace). src is this host's whole file, so only what follows its overlap with
+                # the branch copy is new: appending all of it would repeat every line once per tick.
+                dst.write_text(merge_evidence(dst.read_text(encoding="utf-8", errors="replace"),
+                                              src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
                 continue
             shutil.copy2(src, dst)
     if (res := _git(["add", "-A", "--", "."], ops)) is None or res.returncode != 0:
@@ -722,6 +733,7 @@ def main() -> int:
     if records_unreadable:
         ms = []  # nothing is dispatched or written off until the records are back
     for i, m in enumerate(ms):
+        recordless = m["id"] not in state["milestones"]  # never recorded here, not a record the operator cleared
         rec = state["milestones"].setdefault(m["id"], {})
         if not isinstance(rec, dict):  # a hand-edited record (null, a string): the operator must finish the repair
             log(f"{m['id']}: state.json holds a {type(rec).__name__} here, not a record; operator needed")
@@ -740,12 +752,14 @@ def main() -> int:
                     log(f"{m['id']}: adopting run {adopted}, started at {rec['starting_at']} without an answer")
                     rec["run"] = adopted
                     taken.add(adopted)
-            if rec["run"] is None and not rec.get("starting_at"):
-                # No record of this milestone at all, yet the runtime may already be working on it: the records
-                # never reached the branch (every push refused) or were lost with a host before they were pushed.
-                # A live run whose directive opens this instruction is adopted rather than doubled; a cancelled or
-                # finished one is not (the operator cancels a run precisely to dispatch the milestone again).
-                live = {r: row for r, row in rows.items() if row.get("state") not in ("cancelled", "finished")}
+            if recordless and rec["run"] is None and not rec.get("starting_at"):
+                # No record of this milestone at all, yet the runtime may already be working on it or be done: the
+                # records never reached the branch (every push refused) or died with a host. A run whose directive
+                # opens this instruction is adopted rather than doubled; a cancelled one is not (the operator
+                # cancels a run precisely to dispatch the milestone again) and neither is any run when the record
+                # exists with "run": null (the operator cleared it to re-dispatch, PLAN.md); a finished one is, so
+                # the chain picks up its PR instead of repeating work that is already written.
+                live = {r: row for r, row in rows.items() if row.get("state") != "cancelled"}
                 adopted = adopt_run(m["instruction"], live, taken, EPOCH)
                 if adopted:
                     log(f"{m['id']}: adopting run {adopted}, already working on this milestone without a record of it")
