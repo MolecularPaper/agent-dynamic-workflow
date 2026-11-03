@@ -551,6 +551,7 @@ def main() -> int:
             pending = isinstance(peek, dict) and bool(peek.get("records_pending"))
         except ValueError:
             pending = False  # the unreadable-file branch below reports it
+    restored: int | None = 0  # a positive count means the branch copy replaced the pending file this tick
     if (not state_path.exists() or pending) and not args.dry_run:
         # An empty state directory on a host that has a game clone means the host was rebuilt (the session VM is
         # reclaimed without notice): the record of which run belongs to which milestone lives in OPS_BRANCH.
@@ -586,11 +587,12 @@ def main() -> int:
             log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
             state[key] = 0
     state.pop("records_pending", None)  # restored records replaced the pending file, or the test starts from it
-    if pending and isinstance(peek, dict):
-        # The pending file holds what the ticks that ran without their records counted since the branch copy was
-        # written: a rebuilt host counts from 0, so the two tallies are disjoint and restarts add up (a restart
-        # during the stall belongs to this host's count and to the previous host's together). api_errors is the
-        # current streak, not a tally, so the longer one stands.
+    if pending and restored and isinstance(peek, dict):
+        # The branch copy replaced the pending file: that file held what the ticks that ran without their records
+        # counted since the branch copy was written (a rebuilt host counts from 0), so the two tallies are disjoint
+        # and restarts add up (a restart during the stall belongs to this host's count and to the previous host's
+        # together). api_errors is the current streak, not a tally, so the longer one stands. On a tick that could
+        # not read the branch nothing was replaced and state *is* the pending file: adding would double it.
         for key in ("restarts", "api_errors"):
             if isinstance(peek.get(key), int) and not isinstance(peek.get(key), bool):
                 state[key] = state[key] + peek[key] if key == "restarts" else max(state[key], peek[key])

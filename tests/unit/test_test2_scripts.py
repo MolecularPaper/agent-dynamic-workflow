@@ -925,17 +925,18 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
 
     # the records can be read again: restored over the pending counters, and the live run is kept instead of
     # dispatched twice
-    stalled = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"]  # this host's, counted from 0
-    assert stalled >= 1
+    # the one restart that brought the dashboard back is counted once, however many stall ticks follow it: a tick
+    # that could not read the branch keeps the pending counters as they are (nothing replaced them, so nothing adds)
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1
     monkeypatch.setattr(wd, "_git", real_git)
     assert wd.main() == 0 and starts == []
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
-    assert state["restarts"] == 7 + stalled  # the previous host's restarts and this host's stall restarts, both counted
+    assert state["restarts"] == 8  # the previous host's 7 and this host's 1 during the stall, both counted, neither twice
     summary = json.loads((state_dir / today).read_text(encoding="utf-8"))
     # the stall stays visible: the branch's day file (pushed by the previous host) is merged with the local one, not
     # copied over it, and the two hosts' tallies are disjoint, so they add: 3 ticks there + 1 here
-    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 4 and summary["restarts"] == 7 + stalled
+    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 4 and summary["restarts"] == 8
     # the append-only files keep the stall ticks' tail behind the branch's history: the lines that explain why no
     # milestone moved, and the question a stall tick recorded, survive the restore
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
