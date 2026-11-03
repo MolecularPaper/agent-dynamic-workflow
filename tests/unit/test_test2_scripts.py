@@ -967,6 +967,32 @@ def test_watchdog_never_logs_the_credential_of_the_ops_url(tmp_path, monkeypatch
     assert wd.scrub("git ls-remote --heads https://u:p@h/x and ssh://u@h/y") == "git ls-remote --heads https://h/x and ssh://h/y"
 
 
+def test_persist_ops_reports_a_commit_that_fails_instead_of_a_push_that_never_happened(tmp_path, monkeypatch):
+    """git commit exits non-zero for the no-op and for a real failure alike (the operator's global commit.gpgsign
+    without a key, a global hook): a failed commit must not be taken for "nothing changed", or the day file says
+    records_pushed while the branch receives nothing until the host is reclaimed."""
+    wd, remote, game = _ops_remote_with_state(tmp_path, {"milestones": {}})
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    (state_dir / "state.json").write_text(json.dumps({"milestones": {"M1": {"run": "r1", "merged": False}}}), encoding="utf-8")
+    real_git = wd._git
+
+    def signing_fails(args, cwd=None, timeout=wd.OPS_TIMEOUT):
+        if "commit" in args:
+            return subprocess.CompletedProcess(["git", *args], 128, "", "error: gpg failed to sign the data\nfatal: failed to write commit object")
+        return real_git(args, cwd, timeout)
+
+    monkeypatch.setattr(wd, "_git", signing_fails)
+    assert wd.persist_ops(str(game), {}) is False  # the index held the new state: this is a failure, not a no-op
+    assert "ops: commit to ops/watchdog failed: error: gpg failed to sign the data" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert _git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote) == '{"milestones": {}}'  # the branch is as it was
+    monkeypatch.setattr(wd, "_git", real_git)
+    assert wd.persist_ops(str(game), {}) is True  # the same files commit and push once git works again
+    assert wd.persist_ops(str(game), {}) is True  # and a tick with nothing new is still a no-op, not a failure
+    assert json.loads(_git("show", f"refs/heads/{wd.OPS_BRANCH}:watchdog/state.json", cwd=remote))["milestones"]["M1"]["run"] == "r1"
+
+
 def test_persist_ops_always_copies_the_state_but_never_shrinks_evidence(tmp_path, monkeypatch):
     """state.json is rewritten whole and legitimately gets shorter (an adopted run drops its starting_at marker);
     traces only grow, so a shorter copy from a rebuilt host must not replace the longer one in the branch."""

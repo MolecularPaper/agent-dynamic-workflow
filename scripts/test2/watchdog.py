@@ -453,7 +453,13 @@ def persist_ops(game_dir: str, evidence: dict[str, Path], fallback_url: str | No
     if committed is None:
         return False
     if committed.returncode != 0:
-        return True  # nothing changed since the last push
+        # git commit exits non-zero for the no-op and for every real failure (a global commit.gpgsign without a
+        # key, a global hook): only an empty index means nothing changed since the last push.
+        staged = _git(["diff", "--cached", "--quiet"], ops)
+        if staged is not None and staged.returncode == 0:
+            return True  # nothing was staged: the branch already holds this tick's files
+        log(f"ops: commit to {OPS_BRANCH} failed: {(committed.stderr or committed.stdout).strip()[:200]}")
+        return False
     pushed = _git(["push", "--quiet", "origin", f"HEAD:refs/heads/{OPS_BRANCH}"], ops)
     if pushed is None or pushed.returncode != 0:
         log(f"ops: push to {OPS_BRANCH} failed: {(pushed.stderr if pushed else '').strip()[:200]}")
