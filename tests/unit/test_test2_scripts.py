@@ -1068,4 +1068,6 @@ def test_watchdog_adopts_a_live_run_before_dispatching_a_milestone_it_has_no_rec
     assert wd.main() == 0
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert [b["instruction"] for b in starts if b] == [instruction] and state["milestones"]["M1"]["run"] == "r-dup"
-    assert (state_dir / "watchdog.log").read_text(encoding="utf-8").count("adopting run r-live") == 1  # only the recordless tick adopted it
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert log.count("adopting run r-live") == 1  # only the recordless tick adopted it
+    assert "M1: run r-live is still working on this milestone and is not in any record; starting a second one" in log

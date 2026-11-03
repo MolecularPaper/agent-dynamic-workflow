@@ -397,10 +397,10 @@ def merge_evidence(branch: str, local: str) -> str:
     """``branch`` followed by the lines of ``local`` that do not already end it. The same host's extension appends
     only its new lines; a rebuilt host's file (started over under the same name) is appended once and then
     extended: the longest tail of the branch copy that opens the local file is what was already pushed."""
-    b, l = branch.splitlines(keepends=True), local.splitlines(keepends=True)
-    for i in range(min(len(b), len(l)), 0, -1):
-        if b[-i:] == l[:i]:
-            return branch + "".join(l[i:])
+    pushed, mine = branch.splitlines(keepends=True), local.splitlines(keepends=True)
+    for i in range(min(len(pushed), len(mine)), 0, -1):
+        if pushed[-i:] == mine[:i]:
+            return branch + "".join(mine[i:])
     return (branch if not branch or branch.endswith("\n") else branch + "\n") + local
 
 
@@ -768,6 +768,11 @@ def main() -> int:
                     if state["started_at"] is None:
                         state["started_at"] = str(live[adopted].get("started_at") or now().isoformat())
             if rec["run"] is None:
+                if (double := adopt_run(m["instruction"], {r: w for r, w in rows.items()
+                                                           if w.get("state") not in ("cancelled", "finished")}, taken, EPOCH)):
+                    # a cleared record (PLAN.md) does not cancel the run it named: the operator must, and is told
+                    log(f"{m['id']}: run {double} is still working on this milestone and is not in any record; "
+                        "starting a second one (cancel it from the dashboard if that is not intended)")
                 log(f"{m['id']}: starting run")
                 if args.dry_run:
                     break
