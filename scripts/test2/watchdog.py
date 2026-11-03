@@ -374,8 +374,23 @@ def restore_ops(game_dir: str, fallback_url: str | None = None) -> int | None:
                 # The branch copy is this host's history prefix; the local tail (the ticks that ran while the records
                 # were unreadable: their log lines and the questions they recorded) was never pushed and is kept.
                 dst.write_text(append_tail(src.read_text(encoding="utf-8"), dst.read_text(encoding="utf-8")), encoding="utf-8")
+            elif dst.name.startswith("summary-") and dst.is_file():
+                # A day file is merged, not owned: the counters of the ticks that ran without their records
+                # (records_unreadable_ticks, restarts) exist only in the local copy, since those ticks never pushed.
+                # Everything else is the branch copy's, as for state.json, which must not fork.
+                try:
+                    branch_day, local_day = json.loads(src.read_text(encoding="utf-8")), json.loads(dst.read_text(encoding="utf-8"))
+                except ValueError:
+                    branch_day = local_day = None
+                if isinstance(branch_day, dict) and isinstance(local_day, dict):
+                    for counter in ("records_unreadable_ticks", "restarts"):
+                        if isinstance(local_day.get(counter), int):
+                            branch_day[counter] = max(local_day[counter], branch_day[counter] if isinstance(branch_day.get(counter), int) else 0)
+                    write_json(dst, branch_day)
+                else:
+                    shutil.copy2(src, dst)
             else:
-                shutil.copy2(src, dst)  # state.json and the summaries must not fork: the branch copy replaces them
+                shutil.copy2(src, dst)  # state.json must not fork: the branch copy replaces it
             count += 1
     log(f"ops: restored {count} file(s) from {OPS_BRANCH}")
     return count
@@ -569,6 +584,13 @@ def main() -> int:
             log(f"state.json {key}={state[key]!r} is not a number; counting from 0")
             state[key] = 0
     state.pop("records_pending", None)  # restored records replaced the pending file, or the test starts from it
+    if pending and isinstance(peek, dict):
+        # The pending file held only the counters of the ticks that ran without their records; the restored copy
+        # predates those ticks, so the counters carry on from whichever side is further (a restart during the stall
+        # must be counted somewhere).
+        for key in ("restarts", "api_errors"):
+            if isinstance(peek.get(key), int) and not isinstance(peek.get(key), bool):
+                state[key] = max(state[key], peek[key])
 
     def save_state() -> None:
         if args.dry_run:

@@ -835,8 +835,9 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     assert state["milestones"]["M1"] == {"run": "r-merged", "merged": True, "pr": 7} and state["milestones"]["M2"]["run"] == "r-m2"
 
 
-def _ops_remote_with_state(tmp_path, state: dict):
-    """A bare game remote whose adw/ops branch already holds a watchdog state file, plus a game clone of it."""
+def _ops_remote_with_state(tmp_path, state: dict, extra: dict[str, str] | None = None):
+    """A bare game remote whose adw/ops branch already holds a watchdog state file (and ``extra`` files of the state
+    directory, by name), plus a game clone of it."""
     wd = load("watchdog", real_ops=True)
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
@@ -845,6 +846,8 @@ def _ops_remote_with_state(tmp_path, state: dict):
     _git("checkout", "--quiet", "--orphan", wd.OPS_BRANCH, cwd=seed)
     (seed / "watchdog").mkdir()
     (seed / "watchdog" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    for name, text in (extra or {}).items():
+        (seed / "watchdog" / name).write_text(text, encoding="utf-8")
     (seed / "watchdog" / "watchdog.log").write_text("2026-10-23T09:00:00+00:00 the previous host's lines\n", encoding="utf-8")
     (seed / "watchdog" / "questions.jsonl").write_text('{"run": "r-live", "question": {"id": "q-old"}}\n', encoding="utf-8")
     _git("add", "-A", cwd=seed)
@@ -858,8 +861,12 @@ def _ops_remote_with_state(tmp_path, state: dict):
 def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(tmp_path, monkeypatch):
     """A clone that times out or a remote that refuses is not a branch that does not exist: starting from an empty
     state would dispatch a second run on the milestone that is still working."""
+    wd0 = load("watchdog")
+    today = f"summary-{wd0.now():%Y%m%d}.json"  # the previous host pushed today's day file before the records stalled
     wd, remote, game = _ops_remote_with_state(tmp_path, {"started_at": "2026-10-23T13:50:34+00:00", "restarts": 0,
-                                                          "milestones": {"M1": {"run": "r-live", "merged": False}}})
+                                                          "milestones": {"M1": {"run": "r-live", "merged": False}}},
+                                              {today: json.dumps({"status": "ok", "records_unreadable_ticks": 0, "restarts": 0,
+                                                                  "api_spend_usd": 1.5})})
     state_dir = tmp_path / "wd"
     state_dir.mkdir()
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
@@ -920,8 +927,10 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     assert wd.main() == 0 and starts == []
     state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     assert state["milestones"]["M1"]["run"] == "r-live" and "records_pending" not in state
-    summary = json.loads(next(state_dir.glob("summary-2*.json")).read_text(encoding="utf-8"))
-    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 1  # the stall stays visible
+    summary = json.loads((state_dir / today).read_text(encoding="utf-8"))
+    # the stall stays visible: the branch's day file (pushed before the stall, counters 0) is merged with the local
+    # one, not copied over it, so the ticks that ran without their records keep their counters in the day file
+    assert summary["records_unreadable"] is False and summary["records_unreadable_ticks"] == 1 and summary["restarts"] >= 1
     # the append-only files keep the stall ticks' tail behind the branch's history: the lines that explain why no
     # milestone moved, and the question a stall tick recorded, survive the restore
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
