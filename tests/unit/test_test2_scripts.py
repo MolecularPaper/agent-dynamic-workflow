@@ -271,7 +271,8 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
     plan = tmp_path / "milestones.yaml"
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
     runs: list[str | None] = []
-    probes = iter(["down", "down", "ok", "ok"])  # down; still down after the plain bootstrap; back after the forced one
+    monkeypatch.setattr(wd, "STARTUP_WINDOW", 2 * wd.STARTUP_POLL)  # two probes per bootstrap keep the sequences short
+    probes = iter(["down"])  # the rehearsal probes once and bootstraps nothing
     monkeypatch.setattr(wd, "probe", lambda: next(probes))
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
@@ -285,12 +286,52 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh", "--dry-run"])
     assert wd.main() == 1 and runs == []  # a rehearsal neither restarts nor records
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
-    probes = iter(["down", "down", "ok", "ok"])
+    probes = iter(["down", "down", "down", "ok", "ok"])  # down; still down for the whole window after the plain bootstrap; back after the forced one
     assert wd.main() == 0
     assert runs == [None, "1"]  # plain bootstrap declined (a live pid), then the forced restart
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert "bootstrap exit=0: adw serve already running (pid 7)" in log and "bootstrap --force exit=0: adw serve started (pid 9)" in log
+    assert f"did not bring the dashboard back within {2 * wd.STARTUP_POLL} s" in log
+
+
+def test_watchdog_waits_for_a_restarted_dashboard_instead_of_forcing_a_second_restart(tmp_path, monkeypatch):
+    """After bootstrap the new serve restores its ledger and auto-resumes its runs before it listens: a minute
+    or more on a cold host. One probe read 'down' for that process and forced a second restart, which killed the
+    auto-resumed handlers mid-start; the CLI starts that then timed out on initialize were acked and lost."""
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    runs: list[str | None] = []
+    slept: list[float] = []
+    probes = iter(["down", "down", "down", "ok", "ok"])  # down; coming up for two polls after the plain bootstrap; then listening
+    monkeypatch.setattr(wd, "probe", lambda: next(probes))
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        runs.append(kw["env"].get("FORCE_RESTART"))
+        return subprocess.CompletedProcess(cmd, 0, "adw serve started (pid 9)", "")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    monkeypatch.setattr(wd.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
+    assert wd.main() == 0
+    assert runs == [None]  # the plain bootstrap was enough: no forced restart
+    assert slept.count(wd.STARTUP_POLL) == 2  # two polls while the process came up (bootstrap's own 10 s wait aside)
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1  # and the restart is counted
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "forcing a restart" not in log
+    # the window is bounded: a dashboard that never comes up still ends in a forced restart, then a give-up
+    monkeypatch.setattr(wd, "STARTUP_WINDOW", 3 * wd.STARTUP_POLL)
+    monkeypatch.setattr(wd, "probe", lambda: "down")
+    runs.clear()
+    assert wd.main() == 1 and runs == [None, "1"]
+    assert f"did not bring the dashboard back within {3 * wd.STARTUP_POLL} s" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1  # a restart that did not come back is not counted
 
 
 def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_starting_a_second_one(tmp_path, monkeypatch):
