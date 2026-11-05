@@ -37,6 +37,15 @@ def load(name: str, *, real_ops: bool = False):
     return module
 
 
+def fake_clock(monkeypatch, wd) -> dict[str, float]:
+    """A monotonic clock the watchdog's sleeps advance: the dashboard startup window is wall-clock time, so a test
+    that stubs ``time.sleep`` must also move the clock or ``wait_for_dashboard`` spins until real seconds pass."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(wd.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(wd.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    return clock
+
+
 class ShortBody:
     """A response whose body ends before its Content-Length: the serve process died mid-write and the socket saw a
     clean FIN, so urllib raises IncompleteRead (an HTTPException, not an OSError) from read()."""
@@ -143,7 +152,7 @@ def test_watchdog_dry_run_changes_nothing_and_a_real_tick_merges_and_starts_the_
         raise AssertionError(path)
 
     merged: list[tuple[str, str]] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", fake_api)
     monkeypatch.setattr(wd, "pr_ready", lambda repo, number: (True, "green"))
     monkeypatch.setattr(wd, "gh", lambda method, path, body=None: merged.append((method, path)) or {"merged": True})
@@ -243,13 +252,13 @@ def test_watchdog_forces_a_restart_after_repeated_api_errors_and_still_writes_a_
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
     (state_dir / "state.json").write_text(json.dumps({"started_at": None, "milestones": {}, "restarts": 0, "api_errors": 2}))
     runs: list[dict] = []
-    monkeypatch.setattr(wd, "probe", lambda: "error")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "error")
     def fake_run(cmd, **kw):
         runs.append({"cmd": cmd, "force": kw["env"].get("FORCE_RESTART")})
         return subprocess.CompletedProcess(cmd, 0, "stopping adw serve (pid 7) for a forced restart\nadw serve started (pid 9)", "")
 
     monkeypatch.setattr(wd.subprocess, "run", fake_run)
-    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    fake_clock(monkeypatch, wd)
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "bootstrap.sh"])
     assert wd.main() == 1
     assert runs == [{"cmd": ["bash", "bootstrap.sh"], "force": "1"}]  # the third failing tick restarts by force
@@ -271,8 +280,9 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
     plan = tmp_path / "milestones.yaml"
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
     runs: list[str | None] = []
-    probes = iter(["down", "down", "ok", "ok"])  # down; still down after the plain bootstrap; back after the forced one
-    monkeypatch.setattr(wd, "probe", lambda: next(probes))
+    monkeypatch.setattr(wd, "STARTUP_WINDOW", 2 * wd.STARTUP_POLL)  # two probes per bootstrap keep the sequences short
+    probes = iter(["down"])  # the rehearsal probes once and bootstraps nothing
+    monkeypatch.setattr(wd, "probe", lambda **kw: next(probes))
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
             return subprocess.CompletedProcess(cmd, 0, "", "")  # the base fetch before M1 starts
@@ -280,17 +290,76 @@ def test_watchdog_escalates_a_down_dashboard_to_a_forced_restart_in_the_same_tic
         return subprocess.CompletedProcess(cmd, 0, "adw serve already running (pid 7)" if len(runs) == 1 else "adw serve started (pid 9)", "")
 
     monkeypatch.setattr(wd.subprocess, "run", fake_run)
-    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    fake_clock(monkeypatch, wd)
     monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {})
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh", "--dry-run"])
     assert wd.main() == 1 and runs == []  # a rehearsal neither restarts nor records
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
-    probes = iter(["down", "down", "ok", "ok"])
+    probes = iter(["down", "down", "down", "ok", "ok"])  # down; still down for the whole window after the plain bootstrap; back after the forced one
     assert wd.main() == 0
     assert runs == [None, "1"]  # plain bootstrap declined (a live pid), then the forced restart
     assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1
     log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
     assert "bootstrap exit=0: adw serve already running (pid 7)" in log and "bootstrap --force exit=0: adw serve started (pid 9)" in log
+    assert f"did not bring the dashboard back within {2 * wd.STARTUP_POLL} s" in log
+
+
+def test_watchdog_waits_for_a_restarted_dashboard_instead_of_forcing_a_second_restart(tmp_path, monkeypatch):
+    """After bootstrap the new serve restores its ledger and auto-resumes its runs before it listens: a minute
+    or more on a cold host. One probe read 'down' for that process and forced a second restart, which killed the
+    auto-resumed handlers mid-start; the CLI starts that then timed out on initialize were acked and lost."""
+    wd = load("watchdog")
+    state_dir = tmp_path / "wd"
+    state_dir.mkdir()
+    monkeypatch.setattr(wd, "STATE_DIR", state_dir)
+    plan = tmp_path / "milestones.yaml"
+    plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
+    runs: list[str | None] = []
+    slept: list[float] = []
+    clock = fake_clock(monkeypatch, wd)
+    probes = iter(["down", "down", "down", "ok", "ok"])  # down; coming up for two polls after the plain bootstrap; then listening
+    timeouts: list[float] = []
+    def fake_probe(timeout=60):
+        timeouts.append(timeout)
+        return next(probes)
+
+    monkeypatch.setattr(wd, "probe", fake_probe)
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        runs.append(kw["env"].get("FORCE_RESTART"))
+        return subprocess.CompletedProcess(cmd, 0, "adw serve started (pid 9)", "")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    real_sleep = wd.time.sleep
+    monkeypatch.setattr(wd.time, "sleep", lambda s: (slept.append(s), real_sleep(s)))
+    monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {})
+    monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g", "--bootstrap", "b.sh"])
+    assert wd.main() == 0
+    assert runs == [None]  # the plain bootstrap was enough: no forced restart
+    assert slept.count(wd.STARTUP_POLL) == 2  # two polls while the process came up (bootstrap's own 10 s wait aside)
+    assert timeouts == [60, wd.STARTUP_POLL, wd.STARTUP_POLL, wd.STARTUP_POLL]  # the tick's probe, then short ones while waiting
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1  # and the restart is counted
+    log = (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert "forcing a restart" not in log
+    # the window is wall-clock time: a process that holds the port but never answers burns a probe timeout per
+    # probe, and the wait must still end at the window (plus at most one short probe), not after 36 probes
+    monkeypatch.setattr(wd, "STARTUP_WINDOW", 180)
+    probed: list[float] = []
+    def wedged_probe(timeout=60):
+        probed.append(timeout)
+        clock["t"] += timeout  # the connection is accepted but nothing answers: urlopen waits the whole timeout
+        return "down"
+
+    monkeypatch.setattr(wd, "probe", wedged_probe)
+    runs.clear()
+    start = clock["t"]
+    assert wd.main() == 1 and runs == [None, "1"]  # plain bootstrap, then the forced restart, then a give-up
+    waited = clock["t"] - start - 2 * 10 - 60  # minus bootstrap's two 10 s waits and the tick's own 60 s probe
+    assert waited <= 2 * (wd.STARTUP_WINDOW + wd.STARTUP_POLL)  # two windows, each overshooting by at most one short probe
+    assert len(probed) < 2 * (wd.STARTUP_WINDOW // wd.STARTUP_POLL)  # fewer probes than the count a probe-counting loop would make
+    assert "did not bring the dashboard back within 180 s" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
+    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["restarts"] == 1  # a restart that did not come back is not counted
 
 
 def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_starting_a_second_one(tmp_path, monkeypatch):
@@ -315,7 +384,7 @@ def test_watchdog_adopts_the_run_of_a_start_whose_answer_was_lost_instead_of_sta
             return {}  # Runtime.start_run posted the DIRECTIVE, then the connection dropped
         return {}
 
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", fake_api)
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))  # the base fetch
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
@@ -373,7 +442,7 @@ def test_watchdog_does_not_start_a_run_on_a_base_it_could_not_refresh(tmp_path, 
     plan.write_text(yaml.safe_dump({"base_branch": "origin/main", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
                                     "milestones": [{"id": "M1", "instruction": "one"}]}))
     starts: list[dict | None] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: starts.append(body) or {} if path == "/api/runs"
                         else {"runs": [], "health": {"pauses": [], "errors": []}})
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to access"))
@@ -458,7 +527,7 @@ def test_watchdog_gh_failures_are_logged_and_read_as_not_ready(tmp_path, monkeyp
 def test_watchdog_child_processes_have_timeouts_and_the_fetch_never_prompts(tmp_path, monkeypatch):
     wd = load("watchdog")
     monkeypatch.setattr(wd, "STATE_DIR", tmp_path / "wd")
-    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    fake_clock(monkeypatch, wd)
     seen: list[dict] = []
 
     def hang(cmd, **kw):
@@ -482,7 +551,7 @@ def test_watchdog_runs_one_tick_at_a_time(tmp_path, monkeypatch):
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
     plan = tmp_path / "milestones.yaml"
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
     held = (state_dir / "watchdog.lock").open("w")  # the previous hourly tick, still in its 62-minute recovery path
@@ -503,7 +572,7 @@ def test_watchdog_leaves_a_half_written_state_file_to_the_operator_and_writes_fi
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
     good = json.dumps({"started_at": "2026-10-17T00:00:00+00:00", "milestones": {"M1": {"run": "r1", "merged": False}}, "restarts": 0}, indent=2)
     (state_dir / "state.json").write_text(good[: len(good) // 2], encoding="utf-8")  # a tick was killed mid-write
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}})
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
     assert wd.main() == 1
@@ -540,7 +609,7 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": []}))
     overview = {"runs": [{"run": "r1", "state": "in_progress", "cost_usd": 1.5}],
                 "health": {"pauses": [], "errors": ["mirror push failed"], "ledger_mirror": {"last_push": "t0"}}}
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
     assert wd.main() == 0
@@ -549,19 +618,19 @@ def test_watchdog_summary_of_a_failed_tick_keeps_the_days_earlier_observations(t
     assert healthy["runs"]["r1"]["state"] == "in_progress" and healthy["ok_ts"] == healthy["ts"]
 
     # the day's next tick gives up (dashboard down, neither bootstrap brings it back): the file keeps what it had
-    monkeypatch.setattr(wd, "probe", lambda: "down")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "down")
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
-    monkeypatch.setattr(wd.time, "sleep", lambda s: None)
+    fake_clock(monkeypatch, wd)
     assert wd.main() == 1
     merged = json.loads(path.read_text(encoding="utf-8"))
     assert merged["status"] == "down" and merged["ok_ts"] == healthy["ts"]  # the rich fields are the 10:00 observation
     assert merged["runs"] == healthy["runs"] and merged["ledger_mirror"] == {"last_push": "t0"} and merged["errors"] == ["mirror push failed"]
 
     # two error ticks, then the dashboard recovers: the streak counter in the day file follows state.json back to 0
-    monkeypatch.setattr(wd, "probe", lambda: "error")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "error")
     assert wd.main() == 1 and wd.main() == 1
     assert json.loads(path.read_text(encoding="utf-8"))["api_errors"] == 2
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     assert wd.main() == 0
     recovered = json.loads(path.read_text(encoding="utf-8"))
     assert recovered["status"] == "ok" and recovered["api_errors"] == 0
@@ -614,7 +683,7 @@ def test_watchdog_does_not_approve_a_budget_question_while_a_runs_spend_is_unkno
             return {"result": "answered"}
         return details.get(path.rsplit("/", 1)[1], {})
 
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", fake_api)
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
     assert wd.main() == 0
@@ -670,7 +739,7 @@ def test_watchdog_fills_the_defaults_of_a_hand_repaired_state_file(tmp_path, mon
     monkeypatch.setattr(wd, "STATE_DIR", state_dir)
     plan = tmp_path / "milestones.yaml"
     plan.write_text(yaml.safe_dump({"budget_increase_usd": 30, "api_spend_cap_usd": 500, "milestones": [{"id": "M1", "instruction": "one"}]}))
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: {"runs": [], "health": {"pauses": [], "errors": []}} if path == "/api/overview" else {"run": "r1"})
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
@@ -736,7 +805,7 @@ def test_watchdog_persists_its_records_to_the_ops_branch_and_restores_them_on_a_
     plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
                                     "milestones": [{"id": "M1", "instruction": "one"}]}))
     starts: list[dict | None] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r1"}) if path == "/api/runs"
                         else {"runs": [{"run": "r1", "state": "in_progress"}] if starts else [], "health": {"pauses": [], "errors": []}})
     real_run = subprocess.run
@@ -797,7 +866,7 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00",
                                                        "milestones": {"M1": {"run": "r-gone", "merged": False}}, "restarts": 0}), encoding="utf-8")
     starts: list[dict | None] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-new"}) if path == "/api/runs"
                         else {"runs": [], "health": {"pauses": [], "errors": []}})
     monkeypatch.setattr(wd, "persist_ops", lambda *a, **k: True)
@@ -876,7 +945,7 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     plan.write_text(yaml.safe_dump({"project": "g", "budget_increase_usd": 30, "api_spend_cap_usd": 500,
                                     "milestones": [{"id": "M1", "instruction": "one"}]}))
     starts: list[dict | None] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     live = {"run": "r-live", "state": "waiting_question", "open_question": {"kind": "clarification", "id": "q-new", "text": "which map size?"}}
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
                         else {"runs": [live], "health": {"pauses": [], "errors": []}})
@@ -893,7 +962,7 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
     # the rebuilt host has no serving process: the tick still runs its recovery and writes the day's summary, but
     # dispatches nothing and saves no state (an empty state saved now would be the truth of the next tick)
     probes = iter(["down", "ok"])
-    monkeypatch.setattr(wd, "probe", lambda: next(probes, "ok"))
+    monkeypatch.setattr(wd, "probe", lambda **kw: next(probes, "ok"))
     bootstraps: list[bool] = []
     monkeypatch.setattr(wd, "bootstrap", lambda script, force: bootstraps.append(force) or 0)
     assert wd.main() == 0
@@ -915,13 +984,13 @@ def test_watchdog_skips_the_tick_when_the_ops_records_exist_but_cannot_be_read(t
         return real_git(args, cwd, timeout)
 
     monkeypatch.setattr(wd, "_git", unreachable)
-    monkeypatch.setattr(wd, "probe", lambda: "error")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "error")
     bootstraps.clear()
     for _ in range(3):
         assert wd.main() == 1 and starts == []
     assert bootstraps == [True]  # FORCE_RESTART_AFTER reached on the third failing tick
     assert "cannot reach" in (state_dir / "watchdog.log").read_text(encoding="utf-8")
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
 
     # the records can be read again: restored over the pending counters, and the live run is kept instead of
     # dispatched twice
@@ -1043,7 +1112,7 @@ def test_watchdog_redacts_the_runtimes_free_text_before_it_is_written(tmp_path, 
                           "open_question": {"kind": "clarification", "id": "q1", "text": "see https://u:p@h/x?api_token=ABC"}}],
                 "health": {"pauses": [{"provider": "openai", "kind": "retry", "until": "t", "attempt": 1, "runs": ["r0"]}],
                            "errors": [err], "ledger_mirror": {"last_error": "push https://x-access-token:ghs_SECRET@github.com/o/g failed"}}}
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: overview if path == "/api/overview" else {})
     monkeypatch.setattr(sys, "argv", ["watchdog.py", "--milestones", str(plan), "--repo", "o/g"])
     assert wd.main() == 0
@@ -1075,7 +1144,7 @@ def test_watchdog_adopts_a_live_run_before_dispatching_a_milestone_it_has_no_rec
     rows = [{"run": "r-cancelled", "state": "cancelled", "directive": instruction[:500], "started_at": "2026-10-23T13:11:34+00:00"},
             {"run": "r-live", "state": "in_progress", "directive": instruction[:500], "started_at": "2026-10-23T13:50:34+00:00"}]
     starts: list[dict | None] = []
-    monkeypatch.setattr(wd, "probe", lambda: "ok")
+    monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-dup"}) if path == "/api/runs"
                         else {"runs": rows, "health": {"pauses": [], "errors": []}})
     monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))

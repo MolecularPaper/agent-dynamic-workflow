@@ -35,6 +35,8 @@ STATE_DIR = Path(os.environ.get("TEST2_HOME", Path.home() / "adw-test2")) / "wat
 # naming mismatch fails towards the cap, never away from it (the budget answers have no server-side cap).
 SUBSCRIPTION_PROVIDERS = {"anthropic"}
 FORCE_RESTART_AFTER = 3  # 연속 tick 동안 대시보드가 응답은 하지만 오류를 내면 서빙 프로세스를 강제 재기동한다
+STARTUP_WINDOW = 180  # bootstrap 뒤 대시보드가 원장을 복원하고 포트를 열 때까지 기다리는 상한(초): 콜드 부팅에서 50초 넘게 걸린다
+STARTUP_POLL = 5  # 그 동안 탐침 간격(초)
 BOOTSTRAP_TIMEOUT = 1800  # bootstrap.sh(clone·uv sync·pip 포함) 상한. 멈춘 자식 프로세스가 tick을 영원히 잡아 두지 않게 한다
 FETCH_TIMEOUT = 300  # run 시작 전 `git fetch` 상한; 초과하면 다른 fetch 실패처럼 다음 tick으로 미룬다
 OPS_BRANCH = "ops/watchdog"  # 게임 저장소의 운영 기록 브랜치: 상태 파일·요약·일지·트레이스·로그. 호스트 VM이 재생성되면 여기서 복원한다.
@@ -135,12 +137,12 @@ def api(path: str, body: dict | None = None) -> dict:
         return {}
 
 
-def probe() -> str:
-    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens). The two failures
-    need different cures: a dead process is restarted by bootstrap, a live but failing one is left alone for a
-    few ticks and then restarted by force."""
+def probe(timeout: float = 60) -> str:
+    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens, or nothing answered
+    within ``timeout``). The two failures need different cures: a dead process is restarted by bootstrap, a live
+    but failing one is left alone for a few ticks and then restarted by force."""
     try:
-        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
+        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=timeout) as res:
             parsed = json.loads(res.read().decode())
         if not overview_shaped(parsed):  # a listener on the port that is not this dashboard: it answers, wrongly
             log(f"dashboard answers /api/overview with a {type(parsed).__name__} that is not an overview")
@@ -151,6 +153,25 @@ def probe() -> str:
         return "error"
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return "down"
+
+
+def wait_for_dashboard() -> str:
+    """Probe until the dashboard answers (``ok``/``error``) or STARTUP_WINDOW seconds have passed; the last status
+    is returned. A serve that bootstrap just started restores its ledger and auto-resumes every run before it
+    listens, a minute or more on a cold host, so one probe right after bootstrap reads ``down`` for a process
+    that is coming up. Forcing a second restart then kills those auto-resumed handlers mid-start and doubles the
+    CLI starts on the cold host; the ones that time out on initialize are acked by the runtime and lost.
+
+    The window is wall-clock time, not a probe count: a process that holds the port but never answers (the
+    wedged case the forced restart exists for) eats a whole probe timeout per probe, so each probe here gets
+    STARTUP_POLL seconds instead of the usual 60 and the loop stops once the next poll would pass the deadline
+    (the overshoot is at most one short probe)."""
+    deadline = time.monotonic() + STARTUP_WINDOW
+    while True:
+        status = probe(timeout=STARTUP_POLL)
+        if status != "down" or time.monotonic() + STARTUP_POLL >= deadline:
+            return status
+        time.sleep(STARTUP_POLL)
 
 
 def bootstrap(script: str, force: bool) -> int:
@@ -661,11 +682,11 @@ def main() -> int:
         log("dashboard unreachable: running bootstrap")
         if not args.dry_run:
             bootstrap(args.bootstrap, force=False)
-            status = probe()
+            status = wait_for_dashboard()
             if status != "ok":
-                log("bootstrap did not bring the dashboard back: forcing a restart")
+                log(f"bootstrap did not bring the dashboard back within {STARTUP_WINDOW} s: forcing a restart")
                 bootstrap(args.bootstrap, force=True)
-                status = probe()
+                status = wait_for_dashboard()
             if status == "ok":
                 state["restarts"] += 1
     elif status == "error":
@@ -674,7 +695,7 @@ def main() -> int:
             log(f"dashboard failed {state['api_errors']} ticks in a row: forcing a restart")
             bootstrap(args.bootstrap, force=True)
             state["api_errors"] = 0
-            status = probe()
+            status = wait_for_dashboard()
             if status == "ok":
                 state["restarts"] += 1
     if status != "ok":
@@ -701,7 +722,7 @@ def main() -> int:
             log(f"the dashboard gave no overview {state['api_errors']} ticks in a row: forcing a restart")
             bootstrap(args.bootstrap, force=True)
             state["api_errors"] = 0
-            if probe() == "ok":
+            if wait_for_dashboard() == "ok":
                 state["restarts"] += 1
         write_summary({"ts": now().isoformat(), "status": "error", "restarts": state["restarts"],
                        "api_errors": state["api_errors"], "milestones": state["milestones"]})
