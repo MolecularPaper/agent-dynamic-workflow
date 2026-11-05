@@ -137,12 +137,12 @@ def api(path: str, body: dict | None = None) -> dict:
         return {}
 
 
-def probe() -> str:
-    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens). The two failures
-    need different cures: a dead process is restarted by bootstrap, a live but failing one is left alone for a
-    few ticks and then restarted by force."""
+def probe(timeout: float = 60) -> str:
+    """``ok`` | ``error`` (the process answers, with an HTTP error) | ``down`` (nothing listens, or nothing answered
+    within ``timeout``). The two failures need different cures: a dead process is restarted by bootstrap, a live
+    but failing one is left alone for a few ticks and then restarted by force."""
     try:
-        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=60) as res:
+        with urllib.request.urlopen(DASHBOARD + "/api/overview", timeout=timeout) as res:
             parsed = json.loads(res.read().decode())
         if not overview_shaped(parsed):  # a listener on the port that is not this dashboard: it answers, wrongly
             log(f"dashboard answers /api/overview with a {type(parsed).__name__} that is not an overview")
@@ -155,21 +155,23 @@ def probe() -> str:
         return "down"
 
 
-def wait_for_dashboard(window: int | None = None) -> str:
-    """Probe until the dashboard answers (``ok``/``error``) or ``window`` seconds have passed; the last status is
-    returned. A serve that bootstrap just started restores its ledger and auto-resumes every run before it
+def wait_for_dashboard() -> str:
+    """Probe until the dashboard answers (``ok``/``error``) or STARTUP_WINDOW seconds have passed; the last status
+    is returned. A serve that bootstrap just started restores its ledger and auto-resumes every run before it
     listens, a minute or more on a cold host, so one probe right after bootstrap reads ``down`` for a process
     that is coming up. Forcing a second restart then kills those auto-resumed handlers mid-start and doubles the
-    CLI starts on the cold host; the ones that time out on initialize are acked by the runtime and lost."""
-    attempts = max(1, (STARTUP_WINDOW if window is None else window) // STARTUP_POLL)
-    status = "down"
-    for attempt in range(attempts):
-        status = probe()
-        if status != "down":
+    CLI starts on the cold host; the ones that time out on initialize are acked by the runtime and lost.
+
+    The window is wall-clock time, not a probe count: a process that holds the port but never answers (the
+    wedged case the forced restart exists for) eats a whole probe timeout per probe, so each probe here gets
+    STARTUP_POLL seconds instead of the usual 60 and the loop stops once the next poll would pass the deadline
+    (the overshoot is at most one short probe)."""
+    deadline = time.monotonic() + STARTUP_WINDOW
+    while True:
+        status = probe(timeout=STARTUP_POLL)
+        if status != "down" or time.monotonic() + STARTUP_POLL >= deadline:
             return status
-        if attempt + 1 < attempts:
-            time.sleep(STARTUP_POLL)
-    return status
+        time.sleep(STARTUP_POLL)
 
 
 def bootstrap(script: str, force: bool) -> int:
