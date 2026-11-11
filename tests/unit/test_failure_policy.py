@@ -9,6 +9,7 @@ handed on as partial work, or kept as a visible dead letter.
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 import time
 from types import SimpleNamespace
@@ -241,6 +242,35 @@ async def test_an_agent_with_nowhere_to_go_waits_for_its_provider_instead_of_los
     pause = rt._pauses["fake"]
     assert pause.kind == "retry" and 250 < pause.until - time.time() <= 300  # the first cooldown step
     assert "no other eligible model" in view.of_type(MsgType.ERROR)[0].summary
+    await rt.stop()
+
+
+async def test_a_manager_whose_model_left_the_catalog_does_not_break_the_reassignment(repo):
+    """PR #14 review: a registry can name a model that ``.adw/models.yaml`` no longer lists. A Manager on such a
+    model with nothing to move to made ``reassign_blocked`` raise ``KeyError`` while a failed handler was being
+    dealt with, which skipped the report, the retry and the dead letter."""
+    rt, messenger, ctx = await staffed(repo)
+    org = copy.deepcopy(ctx.org)
+    assert not org.is_single_department_division(org.department("develop").division)
+    org.department("develop").manager.model = "retired-model"
+    rt.router.block(model="dept-model")  # nothing left in the Manager tier
+    rt.router.block(model="team-model")
+    changes = rt.router.reassign_blocked(org)
+    assert org.department("develop").manager.model == "retired-model"  # stays: it waits like any stuck agent
+    assert "wkr:develop/core/alice: team-model -> backup-model" in changes
+
+    # whatever the dry run raises, the failed message is still reported and stays pending
+    def broken(org):
+        raise KeyError("model retired-model is not in the catalog")
+
+    rt.router.reassign_blocked = broken
+    assert await rt._move_agents("r1", "team-model is blocked") == []
+    worker = rt.handlers["wkr"] = Failing(ProviderExhausted("limit: 0 for this model", "gpt", "team-model", "model"))
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
+    await asyncio.sleep(0.2)
+    view = await view_of(messenger)
+    assert worker.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [task.id]
+    assert any(e.reply_to == task.id for e in view.of_type(MsgType.ERROR))
     await rt.stop()
 
 

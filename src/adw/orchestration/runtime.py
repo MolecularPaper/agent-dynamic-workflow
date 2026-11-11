@@ -411,10 +411,12 @@ class Runtime:
         """Move the run's agents off blocked models (``ModelRouter.reassign_blocked``), commit the registry and
         record the move. Returns the change log; empty when nothing could move."""
         ctx = await self.context(run)
-        if not self.router.reassign_blocked(copy.deepcopy(ctx.org)):
-            return []
         changes: list[str] = []
         try:
+            # the dry run on a copy is inside the guard too: this is called while a failed handler is being
+            # dealt with, and an exception here would skip the report, the retry and the dead letter
+            if not self.router.reassign_blocked(copy.deepcopy(ctx.org)):
+                return []
             await self.apply_org(ctx, lambda org: changes.extend(self.router.reassign_blocked(org)),
                                  f"models reassigned: {reason}"[:200])
         except (ValueError, KeyError, GitError) as exc:

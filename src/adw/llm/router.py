@@ -105,7 +105,10 @@ class ModelRouter:
                           if a.model and self.catalog.has(a.model)]
                 move(f"mgr:{dept.id}", dept.manager, mgmt_score, above=max(scores) if scores else None)
             move(f"pln:{dept.id}", dept.planner, mgmt_score)
-            ceiling = mgmt_score if acting else self.catalog.score(dept.manager.model or "")
+            # a Manager whose model has left the catalog (and that found no replacement above) bounds its
+            # teams like the management model does: there is no score to compare against
+            listed = bool(dept.manager.model) and self.catalog.has(dept.manager.model)
+            ceiling = self.catalog.score(dept.manager.model) if listed and not acting else mgmt_score
             for team in dept.teams:
                 move(f"ldr:{dept.id}/{team.id}", team.leader, ceiling)
                 for w in team.workers:

@@ -11,7 +11,7 @@ from adw.gitops import naming
 from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, history_of
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import normalize_path, ownership_problem, owns, validate_dag
+from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
 
 PLANNING_RULES = (
     "Give every task the `paths` it creates or changes (files, or directories that cover everything under "
@@ -163,6 +163,8 @@ class LeaderAgent(AgentHandler):
         if any(t["worker"] not in known for t in tasks):
             return  # waiting for HR
         team_branch = naming.team_branch(ctx.run, twi)
+        order = view.last(MsgType.WORK_ORDER, work_item=twi)
+        contracts = join_contracts(order.payload.get("contracts") if order else None, plan.payload.get("contracts"))
         for t in tasks:
             kwi = f"{twi}/{t['id']}"
             if view.is_issued(kwi):
@@ -175,8 +177,7 @@ class LeaderAgent(AgentHandler):
             await self.rt.send(ctx.run, MsgType.TASK, me, f"wkr:{dept_id}/{team_id}/{t['worker']}", work_item=kwi,
                                branch=branch, summary=t["instructions"][:1500],
                                payload={"instructions": t["instructions"], "kind": "work",
-                                        "paths": t.get("paths", []),
-                                        "contracts": plan.payload.get("contracts", "")})
+                                        "paths": t.get("paths", []), "contracts": contracts})
 
     # ------------------------------------------------------------------ worker results
     async def on_worker_submission(self, env: Envelope) -> None:

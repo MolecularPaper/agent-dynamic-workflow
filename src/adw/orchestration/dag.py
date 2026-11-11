@@ -38,6 +38,17 @@ def ready(nodes: dict[str, list[str]], done: set[str], issued: set[str]) -> list
     return [n for n, deps in nodes.items() if n not in issued and all(d in done for d in deps)]
 
 
+def join_contracts(*parts: object) -> str:
+    """The contracts of the levels above followed by this level's own, each once. A plan's contracts are what its
+    own parts share; what the level above agreed on (between departments, between teams) binds them as well."""
+    out: list[str] = []
+    for part in parts:
+        text = str(part or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return "\n\n".join(out)
+
+
 # ---------------------------------------------------------------------------- path ownership
 def normalize_path(path: str) -> str:
     """A declared path as a repository-relative prefix: no leading ``./`` or ``/``, no trailing ``/`` or glob."""

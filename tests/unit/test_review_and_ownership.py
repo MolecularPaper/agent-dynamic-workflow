@@ -12,7 +12,14 @@ from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.gitops import naming
-from adw.orchestration.dag import normalize_path, ownership_problem, owns, paths_overlap, shared_paths
+from adw.orchestration.dag import (
+    join_contracts,
+    normalize_path,
+    ownership_problem,
+    owns,
+    paths_overlap,
+    shared_paths,
+)
 from adw.tools.base import ToolBox
 from adw.tools.fs import fs_tools
 from tests.conftest import build_runtime, sh
@@ -423,6 +430,31 @@ async def test_a_conflict_that_keeps_coming_back_restarts_the_task_on_the_curren
     assert redo.payload["kind"] == "work" and redo.payload["instructions"] == "write a.py" and "3 resolution rounds" in redo.payload["note"]
     assert await rt.git.rev(branch) == team_head  # restarted on what the team branch is now
     assert view.of_type(MsgType.ESCALATION)[-1].payload["conflict_rounds"] == 3
+
+
+async def test_the_contracts_of_the_levels_above_reach_the_teams_and_the_workers(repo):
+    """PR #14 review: the division's contracts stopped at the department. Two departments that must agree on one
+    interface only meet at merge time unless every team and worker below gets that contract as well."""
+    assert join_contracts(" a ", None, "", "b", "a") == "a\n\nb"
+    rt, messenger, run, ctx = await team_run(repo, Script())
+    await rt.send(run, MsgType.WORK_ORDER, "div:engineering", MGR, work_item=WI,
+                  payload={"objective": "o", "contracts": "save file: JSON, schema v1 (agreed with qa)"})
+    plan = await rt.send(run, MsgType.PLAN, "pln:develop", MGR, work_item=WI, payload={
+        "summary": "s", "steps": ["x"], "contracts": "sim.Item(name, stack)", "assignments": [
+            {"team": "ui", "objective": "hud", "paths": ["ui"]}]})
+    await rt.send(run, MsgType.REVIEW, MGR, "pln:develop", work_item=WI, reply_to=plan.id,
+                  payload={"verdict": "APPROVE", "comments": "ok", "scope": "plan"})
+    await rt.handlers["mgr"].dispatch_teams(ctx, MGR, WI)
+    ui = (await view_of(messenger, run)).last(MsgType.WORK_ORDER, work_item=f"{WI}/ui")
+    assert ui.payload["contracts"] == "save file: JSON, schema v1 (agreed with qa)\n\nsim.Item(name, stack)"
+
+    await rt.send(run, MsgType.TEAM_PLAN, "ldr:develop/ui", "log", work_item=f"{WI}/ui", payload={
+        "contracts": "ui/hud.py: draw(state)", "tasks": [
+            {"id": "K1", "worker": "ula", "instructions": "hud", "paths": ["ui"], "depends_on": []}]})
+    await rt.handlers["ldr"].dispatch_tasks(ctx, "ldr:develop/ui", f"{WI}/ui")
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=f"{WI}/ui/K1")
+    assert task.payload["contracts"] == ("save file: JSON, schema v1 (agreed with qa)\n\nsim.Item(name, stack)"
+                                         "\n\nui/hud.py: draw(state)")
 
 
 # ---------------------------------------------------------------------------- departments and work orders

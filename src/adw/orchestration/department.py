@@ -10,7 +10,7 @@ from adw.domain.work import WORK_SCOPE, RunView, depth, is_state_event, scope_of
 from adw.gitops import naming
 from adw.orchestration.base import CONFLICT_REJECTED, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import normalize_path, ownership_problem, validate_dag
+from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, validate_dag
 from adw.orchestration.division import DivisionLogic
 
 PLANNING_RULES = (
@@ -216,6 +216,8 @@ class ManagerAgent(AgentHandler):
         start = round_start(view, wi, me)
         rejected = view.envelopes[start - 1] if start else None
         note = f"The department result was rejected: {rejected.payload.get('comments', '')}" if rejected else None
+        order = view.last(MsgType.WORK_ORDER, work_item=wi)
+        contracts = join_contracts(order.payload.get("contracts") if order else None, plan.contracts)
         for a in plan.assignments:
             twi = f"{wi}/{a.team}"
             if issued_since(view, twi, start):
@@ -229,7 +231,7 @@ class ManagerAgent(AgentHandler):
             await self.rt.send(ctx.run, MsgType.WORK_ORDER, me, f"ldr:{dept.id}/{a.team}", work_item=twi,
                                branch=branch, summary=a.objective[:1500],
                                payload={"objective": a.objective, "plan_summary": plan.summary, "note": note,
-                                        "paths": [normalize_path(p) for p in a.paths], "contracts": plan.contracts})
+                                        "paths": [normalize_path(p) for p in a.paths], "contracts": contracts})
 
     # ------------------------------------------------------------------ worker proposals
     async def on_worker_proposal(self, env: Envelope) -> None:
