@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 import yaml
 
 from adw.domain.envelope import MsgType, Verdict
@@ -160,9 +161,12 @@ async def test_failed_turn_spend_is_recorded_on_the_error(repo):
     await rt.idle()
     await rt.stop()
     view = RunView(await messenger.history(run))
-    error = next(e for e in view.of_type(MsgType.ERROR))
-    assert error.usage is not None and error.usage.input_tokens > 0 and error.usage.usd > 0
-    assert view.total_usage().usd == error.usage.usd
+    errors = view.of_type(MsgType.ERROR)
+    # every attempt at the message is charged: the default three attempts, the last of which gives up
+    assert len(errors) == rt.cfg.workflow.max_handler_attempts == 3
+    assert all(e.usage is not None and e.usage.input_tokens > 0 and e.usage.usd > 0 for e in errors)
+    assert view.total_usage().usd == pytest.approx(sum(e.usage.usd for e in errors))
+    assert [e.payload.get("dead_letter", False) for e in errors] == [False, False, True]
 
 
 async def test_department_merge_race_sends_the_leader_down_the_sync_path(repo):

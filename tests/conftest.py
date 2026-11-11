@@ -81,6 +81,7 @@ def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = N
                             **{name: ProviderConfig(kind="fake") for name in (extra_providers or {})}}
     cfg.workflow.budget_usd = budget
     cfg.workflow.retry_backoff_minutes = retry_backoff or []
+    cfg.workflow.handler_retry_seconds = 0.0  # a failed handler's next attempt follows at once in tests
     catalog = catalog or fake_catalog()
     provider = FakeProvider(responder)
     providers = {"fake": provider, **(extra_providers or {})}

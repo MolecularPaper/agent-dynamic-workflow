@@ -21,6 +21,11 @@ class BudgetPaused(Exception):
     """Raised before an LLM call when the run budget is exhausted; the message stays unacked."""
 
 
+class RunCancelled(Exception):
+    """Raised before an LLM call of a run that was cancelled meanwhile: the handler stops, its message is
+    acked and nothing is reported (the cancellation is the user's own doing)."""
+
+
 @dataclass
 class RunContext:
     run: str

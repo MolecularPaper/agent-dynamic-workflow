@@ -19,10 +19,24 @@ from adw.llm.base import (
     CompletionRequest,
     LLMError,
     LLMProvider,
+    ProviderExhaustedError,
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    retry_after_from_headers,
+    retry_after_from_text,
 )
+
+# Error codes of a 429 that no retry can clear: the account has no credit (OpenAI ``insufficient_quota``).
+NO_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+
+
+def _error_code(exc: openai.APIStatusError) -> str:
+    code = getattr(exc, "code", None)
+    if not code and isinstance(getattr(exc, "body", None), dict):
+        error = exc.body.get("error")
+        code = (error.get("code") or error.get("type")) if isinstance(error, dict) else exc.body.get("code")
+    return str(code or "")
 
 
 def _to_wire(system: str, messages: list[ChatMessage]) -> list[dict[str, Any]]:
@@ -68,7 +82,16 @@ class OpenAICompatProvider(LLMProvider):
             ]
         try:
             resp = await self.client.chat.completions.create(**params)
-        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as exc:
+        except openai.RateLimitError as exc:
+            if _error_code(exc) in NO_CREDIT_CODES:  # a 429 that is not a rate limit: retrying cannot help
+                raise ProviderExhaustedError(str(exc)) from exc
+            hint = retry_after_from_headers(getattr(getattr(exc, "response", None), "headers", None))
+            raise TransientLLMError(str(exc), retry_after=hint or retry_after_from_text(str(exc))) from exc
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
+            raise ProviderExhaustedError(str(exc)) from exc  # bad key, no permission, no credit (xAI: 403)
+        except openai.NotFoundError as exc:
+            raise ProviderExhaustedError(str(exc), scope="model") from exc  # the account has no such model
+        except (openai.APIConnectionError, openai.InternalServerError) as exc:
             raise TransientLLMError(str(exc)) from exc
         if not resp.choices:
             raise LLMError("empty response")

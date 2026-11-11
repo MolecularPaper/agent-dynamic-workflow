@@ -145,6 +145,10 @@ class LeaderAgent(AgentHandler):
         prompt = render(f"Worker result for task {kwi}. Review it.", [
             ("Task", task.payload if task else None),
             ("Submission", env.payload),
+            ("Unfinished work", "The worker ran out of steps and did not finish or verify this. Judge the branch "
+                                "as it is: APPROVE only if the diff already satisfies the task; otherwise FEEDBACK "
+                                "with the exact remaining steps (the worker continues from this branch), split "
+                                "small, or REJECT to restart." if env.payload.get("outcome") == "incomplete" else None),
             ("How to inspect", f"view_diff(base='{team_branch}', head='{worker_branch}')"),
             ("History", history_of(view, kwi)),
         ])
@@ -262,3 +266,30 @@ class WorkerAgent(AgentHandler):
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, usage=usage, summary=result.summary[:1500],
                            payload={**result.model_dump(), "commit": head})
+
+    async def submit_partial(self, env: Envelope, reason: str) -> None:
+        """Hand a task the Worker could not finish within its attempts to the Leader as it stands (called by the
+        runtime after the last attempt ran out of turns). Whatever the worktree holds is committed and submitted
+        with ``outcome: "incomplete"``: the Leader decides (FEEDBACK continues from this state, REJECT restarts)
+        instead of waiting for a submission that never comes. A conflict resolution that still has markers is
+        not submitted (the caller then records the message as undeliverable)."""
+        ctx = await self.ctx(env)
+        view = await self.view(env)
+        kwi = env.work_item or ""
+        task = view.last(MsgType.TASK, work_item=kwi) or env
+        worker_id = env.to.split("/")[-1]
+        branch = env.branch or task.branch or naming.worker_branch(ctx.run, kwi, worker_id)
+        worktree = await self.rt.git.ensure_worktree(branch)
+        if task.payload.get("kind") in ("conflict", "sync"):
+            left = GitService.files_with_markers(worktree, task.payload.get("conflicts", []))
+            if left:
+                raise RuntimeError(f"conflict markers remain in {left}: unfinished conflict work is not submitted")
+        commit = await self.rt.git.commit_all(worktree, f"{kwi}: unfinished work"[:200], f"adw {env.to}",
+                                              protected=RUNTIME_OWNED_PATHS)
+        head = commit or await self.rt.git.rev(branch)
+        summary = ("INCOMPLETE: the worker used every step of each attempt without submitting. The branch holds "
+                   "the work done so far; it was not finished or verified by the worker.")
+        await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
+                           branch=branch, summary=summary,
+                           payload={"summary": summary, "files_changed": [], "tests_run": [], "notes": reason[:1000],
+                                    "outcome": "incomplete", "commit": head})

@@ -7,6 +7,7 @@ its own wire format. Assistant turns keep the provider-native content in
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -87,11 +88,60 @@ class LLMError(RuntimeError):
 
 
 class TransientLLMError(LLMError):
-    """Rate limits, overloads, network errors: safe to retry."""
+    """Rate limits, overloads, network errors: safe to retry. ``retry_after`` (seconds) is the provider's own
+    hint (a ``Retry-After`` header, Gemini's ``RetryInfo``) when it gave one: a quota that resets in hours must
+    not be retried on a schedule of seconds."""
+
+    def __init__(self, message: str, *, usage: TokenUsage | None = None, usd: float | None = None,
+                 retry_after: float | None = None):
+        super().__init__(message, usage=usage, usd=usd)
+        self.retry_after = retry_after if retry_after is not None and retry_after > 0 else None
+
+
+class ProviderExhaustedError(LLMError):
+    """The provider (``scope="provider"``) or one of its models (``scope="model"``) cannot serve this account
+    at all: missing or rejected credentials, no permission, no credit left, a model the account may not use.
+    Repeating the same call cannot succeed, so it is neither retried nor treated like an ordinary failure:
+    the runtime takes the provider or model out of the routing and moves its agents to another model."""
+
+    def __init__(self, message: str, *, scope: str = "provider", usage: TokenUsage | None = None,
+                 usd: float | None = None):
+        super().__init__(message, usage=usage, usd=usd)
+        self.scope = scope
+
+
+class TurnLimitError(LLMError):
+    """An agent-loop provider stopped at its turn limit before a result was submitted."""
 
 
 class RefusalError(LLMError):
     """The model (or its safety classifiers) declined the request."""
+
+
+RETRY_HINTS = (
+    re.compile(r"retry[ _-]?delay['\"]?\s*[:=]\s*['\"]?([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE),
+    re.compile(r"retry in ([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE),
+    re.compile(r"try again in ([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE),
+)
+
+
+def retry_after_from_text(text: str) -> float | None:
+    """The retry delay a provider wrote into an error message (``retryDelay: '34s'``, ``Please retry in
+    34.5s``); None when it named none."""
+    for pattern in RETRY_HINTS:
+        found = pattern.search(text)
+        if found:
+            return float(found.group(1))
+    return None
+
+
+def retry_after_from_headers(headers: Any) -> float | None:
+    """Seconds from a ``Retry-After`` header (the delta-seconds form; an HTTP date is ignored)."""
+    try:
+        value = headers.get("retry-after") if headers is not None else None
+        return float(value) if value is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 class LLMProvider(ABC):

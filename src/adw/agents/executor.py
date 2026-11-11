@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -27,9 +28,11 @@ from adw.llm.base import (
     CompletionRequest,
     LLMError,
     LLMProvider,
+    ProviderExhaustedError,
     ToolHandler,
     ToolSpec,
     TransientLLMError,
+    TurnLimitError,
     UsageLimitError,
 )
 from adw.llm.catalog import ModelCatalog, ModelInfo
@@ -61,12 +64,80 @@ class UsageLimitReached(AgentError):
 
 
 class ProviderUnavailable(AgentError):
-    """A provider kept failing with transient errors (429, 5xx, network) after every retry; ``__cause__`` is
-    the last ``TransientLLMError``. The runtime parks the provider's messages for a cooldown."""
+    """A provider kept failing with transient errors (429, 5xx, network) after every retry, or named a wait
+    longer than a turn should sleep through (``retry_after`` seconds, e.g. a daily quota); ``__cause__`` is the
+    last ``TransientLLMError``. The runtime parks the provider's messages: for ``retry_after`` when the
+    provider gave it, else for the next step of its own cooldown schedule."""
 
-    def __init__(self, message: str, provider: str, usage: Usage | None = None):
+    def __init__(self, message: str, provider: str, usage: Usage | None = None, *, model: str | None = None,
+                 retry_after: float | None = None):
         super().__init__(message, usage)
         self.provider = provider
+        self.model = model
+        self.retry_after = retry_after
+
+
+class ProviderExhausted(AgentError):
+    """The provider (``scope="provider"``) or the model (``scope="model"``) cannot serve this account at all
+    (``ProviderExhaustedError``): the runtime takes it out of the routing and moves its agents elsewhere."""
+
+    def __init__(self, message: str, provider: str, model: str, scope: str, usage: Usage | None = None):
+        super().__init__(message, usage)
+        self.provider = provider
+        self.model = model
+        self.scope = scope
+
+
+class TurnLimitReached(AgentError):
+    """The agent used every step of the turn (or kept repeating one tool call) without a valid submission.
+    Not a provider failure: a fresh attempt may finish, so the runtime retries the message a bounded number
+    of times before it reports it as undeliverable."""
+
+
+MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "revert_file"})
+LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
+
+
+class ToolLoopGuard:
+    """Stops an agent from spending its turn on calls that cannot tell it anything new.
+
+    - The same call (tool and arguments) made more than ``repeat_limit`` times since the last file change is
+      answered with an error instead of being run again: its result cannot differ.
+    - An agent that can write files and has made ``idle_limit`` calls in a row without changing one gets a note
+      appended to the result (and again every 15 calls): explore less, change or submit.
+    A successful file change resets both counters (re-running the tests after an edit is not a repeat)."""
+
+    def __init__(self, repeat_limit: int, idle_limit: int, writable: bool):
+        self.repeat_limit = repeat_limit
+        self.idle_limit = idle_limit if writable else 0
+        self.counts: Counter[str] = Counter()
+        self.idle = 0
+        self.blocked = 0
+
+    def block(self, name: str, args: dict[str, Any]) -> str | None:
+        """The error to return instead of running the call, or None to run it."""
+        if not self.repeat_limit or name == SUBMIT:
+            return None
+        key = name + "\0" + json.dumps(args, sort_keys=True, default=str)
+        self.counts[key] += 1
+        if self.counts[key] <= self.repeat_limit:
+            return None
+        self.blocked += 1
+        return (f"error: this exact `{name}` call was already made {self.counts[key] - 1} times in this turn and "
+                "nothing changed in between, so its result is the same. Use the earlier result, take a "
+                f"different step, or finish with `{SUBMIT}`.")
+
+    def note(self, name: str, is_error: bool) -> str:
+        """Text appended to the call's result ("" for none)."""
+        if name in MUTATING_TOOLS and not is_error:
+            self.counts.clear()
+            self.idle = 0
+            return ""
+        self.idle += 1
+        if self.idle_limit and self.idle >= self.idle_limit and (self.idle - self.idle_limit) % 15 == 0:
+            return (f"\n\n[adw] {self.idle} calls in a row without changing a file. Stop exploring: make the "
+                    f"change you were asked for, or call `{SUBMIT}` and say what blocks you.")
+        return ""
 
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -90,14 +161,22 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 class AgentExecutor:
     def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog, max_turns: int = 40,
                  max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16),
-                 trace: TraceWriter | None = None):
+                 trace: TraceWriter | None = None, *, tool_repeat_limit: int = 3, tool_idle_limit: int = 30,
+                 max_retry_wait: float = 60.0):
         self.providers = providers
         self.catalog = catalog
         self.max_turns = max_turns
         self.retry_delays = retry_delays
         self.trace = trace
+        self.tool_repeat_limit = tool_repeat_limit
+        self.tool_idle_limit = tool_idle_limit
+        self.max_retry_wait = max_retry_wait  # a provider's own retry hint above this is the runtime's wait
         self._sems: dict[str, asyncio.Semaphore] = {}
         self._max_parallel = max_parallel
+
+    def _guard(self, toolbox: ToolBox | None) -> ToolLoopGuard:
+        names = toolbox.names() if toolbox else []
+        return ToolLoopGuard(self.tool_repeat_limit, self.tool_idle_limit, bool(MUTATING_TOOLS & set(names)))
 
     def _sem(self, provider: str) -> asyncio.Semaphore:
         if provider not in self._sems:
@@ -127,6 +206,7 @@ class AgentExecutor:
         tools = (toolbox.specs() if toolbox else []) + [submit_spec]
         messages: list[ChatMessage] = [ChatMessage(role="user", content=prompt)]
         usage = Usage(model=model)
+        guard = self._guard(toolbox)
         try:
             for step in range(self.max_turns):
                 request = CompletionRequest(model=model, system=system, messages=messages, tools=tools,
@@ -154,7 +234,7 @@ class AgentExecutor:
                             final = candidate
                         text, is_error = (f"error: {problem}", True) if candidate is None else ("accepted", False)
                     else:
-                        text, is_error = await call_tool(toolbox, call.name, call.arguments)
+                        text, is_error = await guarded_call(guard, toolbox, call.name, call.arguments)
                     tr.tool(step, call.id, call.name, call.arguments, text, is_error,
                             int((time.monotonic() - started) * 1000))
                     results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
@@ -163,11 +243,22 @@ class AgentExecutor:
                     tr.end("submitted", usage)
                     return final, usage
                 messages.extend(results)
-            raise AgentError(f"{agent} did not submit a valid result within {self.max_turns} turns")
+                if guard.blocked >= LOOP_ABORT_BLOCKS:
+                    raise TurnLimitReached(f"{agent} kept repeating the same tool call; the turn was ended "
+                                           f"after {step + 1} steps without a submission")
+            raise TurnLimitReached(f"{agent} did not submit a valid result within {self.max_turns} turns")
         except ProviderUnavailable as exc:
             exc.usage = usage
+            exc.model = exc.model or model
             tr.end("provider_unavailable", usage, error=str(exc))
             raise
+        except TurnLimitReached as exc:
+            exc.usage = usage
+            tr.end("turn_limit", usage, error=str(exc))
+            raise
+        except ProviderExhaustedError as exc:
+            tr.end("provider_exhausted", usage, error=str(exc))
+            raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
         except AgentError as exc:
             exc.usage = usage
             tr.end("error", usage, error=str(exc))
@@ -186,6 +277,7 @@ class AgentExecutor:
         the validated ``submit`` are handed over as callbacks, spend is accounted even on failure."""
         final: list[T] = []
         calls = 0
+        guard = self._guard(toolbox)
 
         def traced(name: str, fn: Callable[[dict[str, Any]], Awaitable[tuple[str, bool]]]):
             async def call(args: dict[str, Any]) -> tuple[str, bool]:
@@ -206,7 +298,7 @@ class AgentExecutor:
 
         def handler(spec: ToolSpec) -> ToolHandler:
             async def call(args: dict[str, Any]) -> tuple[str, bool]:
-                return await call_tool(toolbox, spec.name, args)
+                return await guarded_call(guard, toolbox, spec.name, args)
             return ToolHandler(spec, traced(spec.name, call))
 
         handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])]
@@ -242,7 +334,7 @@ class AgentExecutor:
                 if final:
                     break
                 try:
-                    delay = self._retry_delay(attempt, info.provider, exc, tr)
+                    delay = self._retry_delay(attempt, info.provider, exc, tr, model)
                 except ProviderUnavailable as failure:
                     failure.usage = usage
                     tr.end("provider_unavailable", usage, error=str(failure))
@@ -251,6 +343,19 @@ class AgentExecutor:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 raise
+            except ProviderExhaustedError as exc:
+                spend(exc)
+                if final:
+                    break
+                tr.end("provider_exhausted", usage, error=str(exc))
+                raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
+            except TurnLimitError as exc:
+                spend(exc)
+                if final:
+                    break
+                tr.end("turn_limit", usage, error=str(exc))
+                raise TurnLimitReached(f"{agent} did not submit a valid result within {self.max_turns} turns "
+                                       f"({exc})", usage=usage) from exc
             except LLMError as exc:
                 spend(exc)
                 tr.end("error", usage, error=str(exc))
@@ -272,16 +377,24 @@ class AgentExecutor:
                 async with self._sem(provider_name):
                     return await provider.complete(request)
             except TransientLLMError as exc:
-                delay = self._retry_delay(attempt, provider_name, exc, tr)
+                delay = self._retry_delay(attempt, provider_name, exc, tr, request.model)
                 attempt += 1
                 await asyncio.sleep(delay)
 
-    def _retry_delay(self, attempt: int, provider_name: str, exc: TransientLLMError, tr: TurnTrace = NULL_TURN) -> float:
+    def _retry_delay(self, attempt: int, provider_name: str, exc: TransientLLMError, tr: TurnTrace = NULL_TURN,
+                     model: str | None = None) -> float:
         """Seconds to wait before retry number ``attempt + 1``; ``ProviderUnavailable`` once ``retry_delays``
-        is spent (the runtime then parks the provider for a cooldown instead of retrying at once)."""
+        is spent (the runtime then parks the provider for a cooldown instead of retrying at once), and at once
+        when the provider itself named a wait above ``max_retry_wait``: retrying a quota that resets in hours
+        every few seconds only burns the attempts. A shorter hint stretches the delay to what was asked."""
+        hint = getattr(exc, "retry_after", None)
+        if hint is not None and hint > self.max_retry_wait:
+            raise ProviderUnavailable(f"provider {provider_name} asked to retry in {hint:.0f}s: {exc}",
+                                      provider_name, model=model, retry_after=hint) from exc
         if attempt >= len(self.retry_delays):
-            raise ProviderUnavailable(f"provider {provider_name} kept failing: {exc}", provider_name) from exc
-        delay = self.retry_delays[attempt]
+            raise ProviderUnavailable(f"provider {provider_name} kept failing: {exc}", provider_name, model=model,
+                                      retry_after=hint) from exc
+        delay = max(self.retry_delays[attempt], hint or 0.0)
         log.warning("transient LLM error from %s (%s); retry %d/%d in %ss", provider_name, exc, attempt + 1,
                     len(self.retry_delays), delay)
         tr.retry(provider_name, attempt + 1, delay, str(exc))
@@ -312,6 +425,18 @@ async def call_tool(toolbox: ToolBox | None, name: str, args: dict[str, Any]) ->
         return await toolbox.call(name, args), False
     except TOOL_ERRORS as exc:
         return f"error: {exc}", True
+
+
+
+async def guarded_call(guard: ToolLoopGuard, toolbox: ToolBox | None, name: str, args: dict[str, Any]
+                       ) -> tuple[str, bool]:
+    """``call_tool`` behind the turn's ``ToolLoopGuard``."""
+    blocked = guard.block(name, args)
+    if blocked is not None:
+        return blocked, True
+    text, is_error = await call_tool(toolbox, name, args)
+    return text + guard.note(name, is_error), is_error
+
 
 def dumps(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)

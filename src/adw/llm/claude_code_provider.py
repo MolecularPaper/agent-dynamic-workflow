@@ -15,6 +15,11 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   means the plan limit is exhausted: it is raised as ``UsageLimitError`` with the reset time so the
   runtime pauses instead of failing the run. The event alone is not enough: it also accompanies turns
   that still succeeded as the window went over its limit.
+- A session that breaks outside the model (the CLI was killed, its start-up handshake timed out, the login
+  was not readable for a moment, the connection dropped) is a ``TransientLLMError``: the message that started
+  the turn stays pending and is retried after a cooldown. A rejected login (401/403) is treated the same way:
+  Claude runs the Management agents, so there is nothing to move to, and the run waits for the operator to
+  log in again instead of losing the message.
 - ``total_cost_usd`` is Claude Code's list-price estimate; under a subscription it is notional but
   still feeds ADW's budget guard. When no cost is reported, ``usd`` stays ``None`` so the executor
   prices the tokens with the model catalog instead of booking the turn as free.
@@ -24,6 +29,7 @@ API reference: https://code.claude.com/docs/en/agent-sdk/python
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -37,6 +43,7 @@ from adw.llm.base import (
     TokenUsage,
     ToolHandler,
     TransientLLMError,
+    TurnLimitError,
     UsageLimitError,
 )
 
@@ -96,37 +103,56 @@ class ClaudeCodeProvider(AgentLoopProvider):
         )
         usage = TokenUsage()
         usd: float | None = None  # None until Claude Code reports a cost: the executor prices the tokens
-        async with sdk.ClaudeSDKClient(options=options) as client:
-            message = prompt
-            for _ in range(1 + MAX_NUDGES):
-                await client.query(message)
-                limit_reset: float | None = None
-                limited = False
-                result = None
-                async for m in client.receive_response():
-                    if isinstance(m, sdk.RateLimitEvent) and m.rate_limit_info.status == "rejected":
-                        limited, limit_reset = True, m.rate_limit_info.resets_at
-                    elif isinstance(m, sdk.ResultMessage):
-                        result = m
-                if result is not None:
-                    usage = _add(usage, _usage(result.usage))  # usage is per query
-                    if result.total_cost_usd is not None:
-                        usd = result.total_cost_usd  # cost is cumulative over the client session
-                failed = result is None or result.is_error
-                # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
-                # just went over its limit), so it only means a pause when the turn itself failed; a
-                # submission accepted before the limit hit is kept, the next turn meets the limit instead.
-                if failed and not done() and (limited or (result is not None and result.api_error_status == 429)):
-                    raise UsageLimitError("Claude usage limit reached", limit_reset, usage=usage, usd=usd)
-                if result is not None and result.stop_reason == "refusal":
-                    raise RefusalError("request declined", usage=usage, usd=usd)
-                if result is not None and result.is_error and not done():
-                    status = result.api_error_status or 0
-                    error = f"claude code {result.subtype}: {result.errors or result.result}"
-                    exc_type = TransientLLMError if status in (408, 409, 529) or status >= 500 else LLMError
-                    raise exc_type(error, usage=usage, usd=usd)
-                if done():
-                    break
-                message = NUDGE
+        try:
+            async with sdk.ClaudeSDKClient(options=options) as client:
+                message = prompt
+                for _ in range(1 + MAX_NUDGES):
+                    await client.query(message)
+                    limit_reset: float | None = None
+                    limited = False
+                    result = None
+                    async for m in client.receive_response():
+                        if isinstance(m, sdk.RateLimitEvent) and m.rate_limit_info.status == "rejected":
+                            limited, limit_reset = True, m.rate_limit_info.resets_at
+                        elif isinstance(m, sdk.ResultMessage):
+                            result = m
+                    if result is not None:
+                        usage = _add(usage, _usage(result.usage))  # usage is per query
+                        if result.total_cost_usd is not None:
+                            usd = result.total_cost_usd  # cost is cumulative over the client session
+                    failed = result is None or result.is_error
+                    # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
+                    # just went over its limit), so it only means a pause when the turn itself failed; a
+                    # submission accepted before the limit hit is kept, the next turn meets the limit instead.
+                    if failed and not done() and (limited or (result is not None and result.api_error_status == 429)):
+                        raise UsageLimitError("Claude usage limit reached", limit_reset, usage=usage, usd=usd)
+                    if result is not None and result.stop_reason == "refusal":
+                        raise RefusalError("request declined", usage=usage, usd=usd)
+                    if result is not None and result.is_error and not done():
+                        raise _result_error(result, usage, usd)
+                    if done():
+                        break
+                    message = NUDGE
+        except (LLMError, asyncio.CancelledError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the session broke outside the model: see the module docstring
+            if done():  # the result was accepted before the session broke: keep it
+                return AgentLoopOutcome(usage=usage, usd=usd)
+            raise TransientLLMError(f"claude code session failed ({type(exc).__name__}): {exc}",
+                                    usage=usage, usd=usd) from exc
         return AgentLoopOutcome(usage=usage, usd=usd)
+
+
+def _result_error(result: Any, usage: TokenUsage, usd: float | None) -> LLMError:
+    """The error for a turn Claude Code ended with ``is_error`` (no accepted submission)."""
+    status = result.api_error_status or 0
+    subtype = str(result.subtype or "")
+    error = f"claude code {subtype}: {result.errors or result.result}"
+    if subtype == "error_max_turns":
+        return TurnLimitError(error, usage=usage, usd=usd)
+    # 401/403: the login was rejected. Waiting for the operator (a cooldown) loses nothing; failing the turn
+    # for good would drop the message of an organization that has no other provider for its Management.
+    if status in (401, 403, 408, 409, 529) or status >= 500:
+        return TransientLLMError(error, usage=usage, usd=usd)
+    return LLMError(error, usage=usage, usd=usd)
 

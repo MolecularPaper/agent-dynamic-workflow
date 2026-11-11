@@ -19,10 +19,12 @@ from adw.llm.base import (
     Completion,
     CompletionRequest,
     LLMProvider,
+    ProviderExhaustedError,
     RefusalError,
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    retry_after_from_headers,
 )
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -91,11 +93,20 @@ class AnthropicProvider(LLMProvider):
             else:
                 async with self.client.messages.stream(**params) as stream:
                     message = await stream.get_final_message()
-        except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as exc:
+        except anthropic.RateLimitError as exc:
+            hint = retry_after_from_headers(getattr(getattr(exc, "response", None), "headers", None))
+            raise TransientLLMError(str(exc), retry_after=hint) from exc
+        except (anthropic.APIConnectionError, anthropic.InternalServerError) as exc:
             raise TransientLLMError(str(exc)) from exc
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+            raise ProviderExhaustedError(str(exc)) from exc
+        except anthropic.NotFoundError as exc:
+            raise ProviderExhaustedError(str(exc), scope="model") from exc
         except anthropic.APIStatusError as exc:
             if exc.status_code in (408, 409, 429, 529) or exc.status_code >= 500:
                 raise TransientLLMError(str(exc)) from exc
+            if "credit balance is too low" in str(exc).lower():  # a 400 that only a payment clears
+                raise ProviderExhaustedError(str(exc)) from exc
             raise
 
         if message.stop_reason == "refusal":

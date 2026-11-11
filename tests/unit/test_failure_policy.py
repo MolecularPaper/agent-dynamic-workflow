@@ -1,0 +1,535 @@
+"""What happens to a message whose handler failed, and to a provider or model that cannot serve.
+
+The second test run lost five messages to this path (a 403, the turn limit, a killed CLI, a start-up timeout):
+the failure was reported and the message acked, so the sender waited for an answer that could not come and the
+run stopped with nothing pending. A failed message now stays pending and is retried, moved to another model,
+handed on as partial work, or kept as a visible dead letter.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from types import SimpleNamespace
+
+import httpx
+import openai
+import pytest
+
+import adw.orchestration.runtime as runtime_module
+from adw.agents.executor import (
+    AgentExecutor,
+    ProviderExhausted,
+    ProviderUnavailable,
+    ToolLoopGuard,
+    TurnLimitReached,
+)
+from adw.agents.schemas import ReviewDecision
+from adw.config import AdwConfig, ProviderConfig
+from adw.domain.envelope import MsgType
+from adw.domain.org import REGISTRY_PATH
+from adw.domain.work import RunView
+from adw.llm.base import (
+    ChatMessage,
+    CompletionRequest,
+    ProviderExhaustedError,
+    TransientLLMError,
+    TurnLimitError,
+)
+from adw.llm.catalog import ModelCatalog, ModelInfo
+from adw.llm.claude_code_provider import ClaudeCodeProvider
+from adw.llm.fake_provider import FakeProvider
+from adw.llm.gemini_provider import classify_api_error
+from adw.llm.openai_compat_provider import OpenAICompatProvider
+from adw.orchestration.context import BudgetPaused
+from adw.tools.base import ToolBox
+from adw.tools.fs import fs_tools
+from tests.conftest import build_runtime
+from tests.unit.test_claude_code_provider import fake_sdk, result
+
+
+class Failing:
+    """A handler that raises what it is given, call by call (None or nothing left: it succeeds)."""
+
+    def __init__(self, *outcomes) -> None:
+        self.outcomes = list(outcomes)
+        self.calls = 0
+        self.notes: list[str | None] = []
+
+    async def handle(self, env):
+        self.calls += 1
+        self.notes.append(runtime_module._RETRY_NOTE.get())
+        outcome = self.outcomes.pop(0) if self.outcomes else None
+        if outcome is not None:
+            raise outcome
+
+
+class Stub:
+    async def handle(self, env):
+        return None
+
+
+def catalog() -> ModelCatalog:
+    """Management and Managers on ``fake``; the best Team model on ``gpt``, a weaker one on ``fake``."""
+    return ModelCatalog([
+        ModelInfo(id="claude-opus-5-5", provider="fake", performance_score=95, price_in=5, price_out=25,
+                  supports_effort=True, context=1_000_000, domains=["general"]),
+        ModelInfo(id="dept-model", provider="fake", performance_score=85, price_in=8, price_out=40,
+                  context=200_000, domains=["general"]),
+        ModelInfo(id="team-model", provider="gpt", performance_score=70, price_in=1, price_out=5,
+                  context=200_000, domains=["general"]),
+        ModelInfo(id="backup-model", provider="fake", performance_score=65, price_in=4, price_out=20,
+                  context=200_000, domains=["general"]),
+    ])
+
+
+async def staffed(repo, **kw):
+    """A run ``r1`` whose develop department has the team ``core`` with the worker ``alice`` (on ``gpt``)."""
+    rt, messenger, provider, pr = build_runtime(
+        repo, lambda *_: None, extra_providers={"gpt": FakeProvider(lambda *_: None, "gpt")}, catalog=catalog(), **kw)
+    rt.handlers["director"] = Stub()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    ctx = await rt.context("r1")
+
+    def staff(org):
+        org.add_team("develop", "core", "Core", "python")
+        org.add_worker("develop", "core", "alice", "Alice", "careful")
+
+    await rt.apply_org(ctx, staff, "staffed")
+    assert rt.spec_for(ctx, "wkr:develop/core/alice").model == "team-model"
+    return rt, messenger, ctx
+
+
+async def view_of(messenger, run: str = "r1") -> RunView:
+    return RunView(await messenger.history(run))
+
+
+# ---------------------------------------------------------------------------- bounded retries and dead letters
+async def test_a_failed_handler_is_retried_and_then_kept_as_a_dead_letter(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    director = rt.handlers["director"] = Failing(RuntimeError("boom 1"), RuntimeError("boom 2"), RuntimeError("boom 3"))
+    await rt.start()
+    directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
+                              payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    errors = view.of_type(MsgType.ERROR)
+    assert director.calls == 3 and [e.payload["attempt"] for e in errors] == [1, 2, 3]
+    assert [e.payload["retryable"] for e in errors] == [True, True, False] and errors[-1].payload["dead_letter"]
+    assert all(e.reply_to == directive.id and e.payload["kind"] == "handler" for e in errors)
+    # the message was never acked: it is pending as a dead letter, and no resume picks it up on its own
+    assert [m.envelope.id for m in view.dead_letters()] == [directive.id] and view.pending() == []
+    assert await rt.resume_pending("r1") == 0
+    await rt.idle()
+    assert director.calls == 3
+    # the turns of a retried message are told what happened before
+    assert director.notes[0] is None and "attempt 2" in director.notes[1] and "boom 1" in director.notes[1]
+    assert "attempt 3" in director.notes[2] and "boom 2" in director.notes[2]
+    # the operator redelivers it: a new set of attempts, and this time it works
+    assert await rt.redeliver("r1") == 1
+    await rt.idle()
+    view = await view_of(messenger)
+    assert director.calls == 4 and director.notes[3] is None
+    assert view.dead_letters() == [] and view.unacked_actionable() == [] and view.failures() == {}
+    assert await rt.redeliver_command("r1") == "run `r1` has no undeliverable messages"
+    await rt.stop()
+
+
+async def test_a_handler_that_succeeds_on_its_second_attempt_loses_nothing(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    director = rt.handlers["director"] = Failing(TurnLimitReached("director did not submit within 10 turns"))
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    assert director.calls == 2 and len(view.of_type(MsgType.ERROR)) == 1
+    assert view.unacked_actionable() == [] and view.dead_letters() == []
+    await rt.stop()
+
+
+async def test_an_explicit_resume_redelivers_the_dead_letters(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    rt.cfg.workflow.max_handler_attempts = 1
+    director = rt.handlers["director"] = Failing(RuntimeError("boom"))
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    assert director.calls == 1 and len((await view_of(messenger)).dead_letters()) == 1
+    await rt.resume("r1")  # /adw resume: the operator asked for a retry now
+    await rt.idle()
+    assert director.calls == 2 and (await view_of(messenger)).unacked_actionable() == []
+    await rt.stop()
+
+
+async def test_a_worker_out_of_turns_on_every_attempt_hands_its_partial_work_to_the_leader(repo):
+    rt, messenger, ctx = await staffed(repo)
+    rt.cfg.workflow.max_handler_attempts = 2
+    leader = rt.handlers["ldr"] = Failing()
+    worker = rt.handlers["wkr"]
+    limit = TurnLimitReached("wkr:develop/core/alice did not submit a valid result within 10 turns")
+
+    async def out_of_turns(env):
+        tree = await rt.git.ensure_worktree(env.branch)
+        (tree / "half.py").write_text("x = 1\n")  # what the turn got done before it ran out
+        raise limit
+
+    worker.execute = out_of_turns
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await rt.git.create_branch(branch, ctx.work_branch)
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice",
+                         work_item="W1/develop/core/K1", branch=branch,
+                         payload={"instructions": "write half.py and more", "kind": "work"})
+    await rt.idle()
+    view = await view_of(messenger)
+    submission = view.last(MsgType.SUBMISSION, work_item="W1/develop/core/K1")
+    assert submission is not None and submission.to == "ldr:develop/core" and submission.reply_to == task.id
+    assert submission.payload["outcome"] == "incomplete" and submission.summary.startswith("INCOMPLETE")
+    assert "half.py" in await rt.git.out("show", "--stat", "--format=", submission.payload["commit"])
+    errors = [e for e in view.of_type(MsgType.ERROR) if e.reply_to == task.id]
+    assert [e.payload.get("partial", False) for e in errors] == [False, True] and view.dead_letters() == []
+    assert leader.calls == 1 and view.unacked_actionable() == []  # the Leader reviews it; nothing waits for good
+    await rt.stop()
+
+
+# ---------------------------------------------------------------------------- providers that cannot serve
+async def test_an_exhausted_provider_is_taken_out_and_its_agents_move_to_another_model(repo):
+    rt, messenger, ctx = await staffed(repo)
+    worker = rt.handlers["wkr"] = Failing(
+        ProviderExhausted("wkr: Error code: 403 - no credits", "gpt", "team-model", "provider"))
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice",
+                         work_item="W1/develop/core/K1", payload={"instructions": "x"})
+    await rt.idle()
+    view = await view_of(messenger)
+    assert worker.calls == 2  # retried at once, on the new model
+    assert rt.spec_for(ctx, "wkr:develop/core/alice").model == "backup-model"
+    assert rt.spec_for(ctx, "ldr:develop/core").model == "backup-model"  # every agent of the provider moved
+    assert math.isinf(rt.router.blocked["provider:gpt"]) and rt.health()["blocked_models"] == {"provider:gpt": "until restart"}
+    error = next(e for e in view.of_type(MsgType.ERROR) if e.reply_to == task.id)
+    assert error.payload["kind"] == "provider" and error.payload["moved_to"] == "backup-model"
+    moved = next(e for e in view.of_type(MsgType.STATUS) if e.payload.get("kind") == "reassign")
+    assert any(c.startswith("wkr:develop/core/alice: team-model -> backup-model") for c in moved.payload["changes"])
+    assert "backup-model" in await rt.git.read_file(ctx.work_branch, REGISTRY_PATH)  # committed: a restart keeps it
+    assert view.unacked_actionable() == [] and "gpt" not in rt._pauses
+    await rt.stop()
+
+
+async def test_an_exhausted_model_blocks_only_that_model(repo):
+    rt, messenger, ctx = await staffed(repo)
+    rt.handlers["wkr"] = Failing(ProviderExhausted("limit: 0 for this model", "gpt", "team-model", "model"))
+    await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
+    await rt.idle()
+    assert set(rt.router.blocked) == {"team-model"} and rt.spec_for(ctx, "wkr:develop/core/alice").model == "backup-model"
+    await rt.stop()
+
+
+async def test_an_agent_with_nowhere_to_go_waits_for_its_provider_instead_of_losing_the_message(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None, retry_backoff=[5.0])
+    director = rt.handlers["director"] = Failing(
+        ProviderExhausted("director: 401 invalid key", "fake", "claude-opus-5-5", "provider"))
+    await rt.start()
+    directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
+                              payload={"instruction": "x", "base_branch": "main"})
+    await asyncio.sleep(0.2)
+    view = await view_of(messenger)
+    assert director.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [directive.id]
+    pause = rt._pauses["fake"]
+    assert pause.kind == "retry" and 250 < pause.until - time.time() <= 300  # the first cooldown step
+    assert "no other eligible model" in view.of_type(MsgType.ERROR)[0].summary
+    await rt.stop()
+
+
+async def test_a_long_wait_named_by_the_provider_moves_the_agents_off_that_model(repo):
+    rt, messenger, ctx = await staffed(repo)
+    worker = rt.handlers["wkr"] = Failing(
+        ProviderUnavailable("provider gpt asked to retry in 12240s", "gpt", model="team-model", retry_after=12240.0))
+    await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
+    await rt.idle()
+    assert worker.calls == 2 and rt.spec_for(ctx, "wkr:develop/core/alice").model == "backup-model"
+    assert 12000 < rt.router.blocked["team-model"] - time.time() <= 12240 and "gpt" not in rt._pauses
+    await rt.stop()
+
+
+async def test_without_failover_the_provider_is_parked_for_the_wait_it_named(repo):
+    rt, messenger, ctx = await staffed(repo, retry_backoff=[1.0])
+    rt.cfg.workflow.failover_after_minutes = 0
+    worker = rt.handlers["wkr"] = Failing(
+        ProviderUnavailable("provider gpt asked to retry in 12240s", "gpt", model="team-model", retry_after=12240.0))
+    await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
+    await asyncio.sleep(0.2)
+    assert worker.calls == 1 and rt.spec_for(ctx, "wkr:develop/core/alice").model == "team-model"
+    assert 12000 < rt._pauses["gpt"].until - time.time() <= 12240  # not the one-minute schedule step
+    assert rt.health()["paused_until"]["r1"] == rt.health()["pauses"][0]["until"]
+    await rt.stop()
+
+
+def test_the_router_passes_over_blocked_models_and_forgets_expired_blocks():
+    from adw.domain.org import ModelRequirement
+    from adw.llm.router import ModelRouter, NoEligibleModel
+
+    router = ModelRouter(catalog(), {"fake", "gpt"}, "claude-opus-5-5")
+    req = ModelRequirement()
+    assert router.select(req, 85).model == "team-model"
+    router.block(model="team-model", until=time.time() + 60)
+    assert router.select(req, 85).model == "backup-model" and not router.usable("team-model")
+    router.block(provider="fake")
+    assert router.select(req, 85).model in ("team-model", "backup-model")  # nothing usable: still an answer
+    with pytest.raises(NoEligibleModel):
+        router.select(req, 85, usable_only=True)
+    router.blocked["team-model"] = time.time() - 1
+    assert router.usable("team-model") and "team-model" not in router.blocked
+
+
+# ---------------------------------------------------------------------------- the executor
+def executor(provider, **kw) -> AgentExecutor:
+    cat = ModelCatalog([ModelInfo(id="m", provider="p", performance_score=50, price_in=1, price_out=2)])
+    return AgentExecutor({"p": provider}, cat, max_turns=kw.pop("max_turns", 12), retry_delays=(0, 0), **kw)
+
+
+async def test_a_short_retry_hint_stretches_the_delay_and_a_long_one_ends_the_turn():
+    ex = executor(FakeProvider(lambda *_: "x", "p"))
+    assert ex._retry_delay(0, "p", TransientLLMError("429", retry_after=0.25)) == 0.25
+    assert ex._retry_delay(0, "p", TransientLLMError("529")) == 0
+    with pytest.raises(ProviderUnavailable) as info:
+        ex._retry_delay(0, "p", TransientLLMError("quota exceeded, retry in 12240s", retry_after=12240.0), model="m")
+    assert info.value.retry_after == 12240.0 and info.value.model == "m" and info.value.provider == "p"
+    with pytest.raises(ProviderUnavailable) as info:  # the attempts are spent: the hint still travels on
+        ex._retry_delay(2, "p", TransientLLMError("429", retry_after=30.0))
+    assert info.value.retry_after == 30.0
+
+
+async def test_provider_outcomes_reach_the_runtime_as_their_own_errors():
+    class Raises(FakeProvider):
+        def __init__(self, error):
+            super().__init__(lambda *_: "x", "p")
+            self.error = error
+
+        async def complete(self, request):
+            raise self.error
+
+    with pytest.raises(ProviderExhausted) as info:
+        await executor(Raises(ProviderExhaustedError("403", scope="model"))).run(
+            agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert (info.value.provider, info.value.model, info.value.scope) == ("p", "m", "model")
+    with pytest.raises(ProviderUnavailable) as info:
+        await executor(Raises(TransientLLMError("quota", retry_after=7200))).run(
+            agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.retry_after == 7200 and info.value.model == "m"
+    with pytest.raises(TurnLimitReached) as info:  # never submits
+        await executor(FakeProvider(lambda *_: "thinking", "p"), max_turns=3).run(
+            agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.usage.input_tokens == 300
+
+
+def test_the_tool_loop_guard_blocks_repeats_until_a_file_changes():
+    guard = ToolLoopGuard(repeat_limit=3, idle_limit=4, writable=True)
+    args = {"pattern": "*"}
+    assert [guard.block("list_files", args) for _ in range(3)] == [None, None, None]
+    assert "already made 3 times" in guard.block("list_files", args) and guard.blocked == 1
+    assert guard.block("list_files", {"pattern": "src/*"}) is None  # other arguments: another call
+    assert guard.block("submit", {}) is None and guard.block("submit", {}) is None
+    assert guard.note("write_file", is_error=False) == ""  # a change: the same call may tell something new
+    assert guard.block("list_files", args) is None
+    # exploring without changing anything: one note at the limit, then every 15 calls
+    notes = [guard.note("read_file", is_error=False) for _ in range(20)]
+    assert [i for i, n in enumerate(notes) if n] == [3, 18] and "4 calls in a row" in notes[3]
+    assert ToolLoopGuard(3, 4, writable=False).note("read_file", False) == ""  # reviewers only read
+    off = ToolLoopGuard(0, 0, writable=True)
+    assert [off.block("list_files", args) for _ in range(9)] == [None] * 9
+
+
+async def test_a_turn_that_keeps_repeating_one_call_is_ended_early(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    box = ToolBox("wkr:x", fs_tools(tmp_path, writable=True))
+    provider = FakeProvider(lambda *_: [("list_files", {"pattern": "*"})], "p")
+    with pytest.raises(TurnLimitReached, match="kept repeating the same tool call"):
+        await executor(provider, max_turns=40).run(agent="a", model="m", system="s", prompt="p",
+                                                   output=ReviewDecision, toolbox=box)
+    assert len(provider.calls) == 8  # three real calls, five blocked ones; not all 40 steps
+    last = provider.calls[-1].messages[-1]
+    assert last.is_error and "already made" in last.content
+
+
+# ---------------------------------------------------------------------------- budget questions and cancellation
+async def test_mailboxes_reaching_the_budget_together_ask_once(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None, budget=1.0)
+    rt.handlers["director"] = Stub()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    ctx = await rt.context("r1")
+    from adw.domain.envelope import Usage
+    await rt.send("r1", MsgType.STATUS, "runtime", "log", usage=Usage(usd=1.5))
+    real_view = rt.view
+
+    async def slow_view(run):
+        view = await real_view(run)
+        await asyncio.sleep(0.01)  # both callers have read "no open question" before either asks
+        return view
+
+    rt.view = slow_view
+    outcomes = await asyncio.gather(*[rt._check_budget(ctx) for _ in range(4)], return_exceptions=True)
+    rt.view = real_view
+    assert all(isinstance(o, BudgetPaused) for o in outcomes)
+    assert len((await view_of(messenger)).open_questions(kind="budget")) == 1
+    await rt.stop()
+
+
+async def test_one_budget_approval_answers_every_open_budget_question(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    rt.handlers["director"] = Stub()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    for _ in range(2):  # a ledger written before the lock existed
+        await rt.send("r1", MsgType.QUESTION, "director", "user", payload={"kind": "budget", "limit_usd": 60})
+    await rt.answer("r1", "approved", 30.0)
+    await rt.idle()
+    view = await view_of(messenger)
+    assert view.open_questions() == [] and view.approved_budget_increase() == 30.0
+    await rt.stop()
+
+
+async def test_cancelling_a_run_stops_its_turn_in_progress_and_its_cooldowns(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    started, finished = asyncio.Event(), []
+
+    class InTurn:
+        async def handle(self, env):
+            current = runtime_module._CURRENT.get()
+            rt._in_llm.add(current.id)  # what Runtime.llm() does around the executor call
+            started.set()
+            await asyncio.sleep(30)
+            finished.append(env.id)
+
+    class Director:
+        async def handle(self, env):
+            return None
+
+    rt.handlers["mgr"], rt.handlers["director"] = InTurn(), Director()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    order = await rt.send("r1", MsgType.WORK_ORDER, "div:engineering", "mgr:develop", work_item="W1/develop")
+    await asyncio.wait_for(started.wait(), 5)
+    rt._pause_at("fake", time.time() + 600, "retry", 1, "r1")
+    began = time.monotonic()
+    await rt.cancel("r1")
+    await rt.idle()
+    assert time.monotonic() - began < 5 and finished == []  # the turn was stopped, not waited for
+    view = await view_of(messenger)
+    assert view.unacked_actionable() == [] and view.of_type(MsgType.ERROR) == []
+    assert next(m for m in view.messages if m.envelope.id == order.id).acked
+    assert "fake" not in rt._pauses  # the cooldown only that run waited for is gone with it
+    await rt.stop()
+
+
+async def test_a_cancelled_run_takes_no_further_model_turn(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    rt.handlers["director"] = Stub()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    ctx = await rt.context("r1")
+    await rt.cancel("r1")
+    from adw.orchestration.context import RunCancelled
+    with pytest.raises(RunCancelled):
+        await rt._check_budget(ctx)
+    await rt.stop()
+
+
+# ---------------------------------------------------------------------------- configuration
+def test_a_provider_can_be_disabled_without_removing_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    assert ProviderConfig(kind="openai_compat", api_key_env="OPENAI_API_KEY").available()
+    assert not ProviderConfig(kind="openai_compat", api_key_env="OPENAI_API_KEY", enabled=False).available()
+    (tmp_path / ".adw").mkdir()
+    (tmp_path / ".adw/config.yaml").write_text(
+        "project: demo\nmodels:\n  providers:\n    openai:\n      kind: openai_compat\n"
+        "      api_key_env: OPENAI_API_KEY\n      enabled: false\n")
+    cfg = AdwConfig.load(tmp_path)
+    assert not cfg.models.providers["openai"].available() and "gemini" in cfg.models.providers
+
+
+# ---------------------------------------------------------------------------- provider adapters
+def _openai_error(cls, status: int, body: dict, headers: dict | None = None):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.example/v1/chat/completions"),
+                              headers=headers or {})
+    return cls("error", response=response, body=body)
+
+
+async def _complete_raising(error):
+    async def create(**_):
+        raise error
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    provider = OpenAICompatProvider("openai", "k", client=client)
+    await provider.complete(CompletionRequest(model="m", system="s", messages=[ChatMessage(role="user", content="p")],
+                                              tools=[]))
+
+
+async def test_openai_errors_that_no_retry_clears_are_not_transient():
+    with pytest.raises(ProviderExhaustedError) as info:  # the account has no credit: a 429 that is not a rate limit
+        await _complete_raising(_openai_error(openai.RateLimitError, 429, {"code": "insufficient_quota"}))
+    assert info.value.scope == "provider"
+    with pytest.raises(ProviderExhaustedError):  # xAI without credits answers 403
+        await _complete_raising(_openai_error(openai.PermissionDeniedError, 403, {"code": "permission-denied"}))
+    with pytest.raises(ProviderExhaustedError) as info:
+        await _complete_raising(_openai_error(openai.NotFoundError, 404, {"code": "model_not_found"}))
+    assert info.value.scope == "model"
+    with pytest.raises(TransientLLMError) as info:  # a real rate limit says how long to wait
+        await _complete_raising(_openai_error(openai.RateLimitError, 429, {"code": "rate_limit_exceeded"},
+                                              {"retry-after": "12"}))
+    assert info.value.retry_after == 12.0
+
+
+def test_gemini_errors_carry_the_wait_or_are_final():
+    daily = ("429 RESOURCE_EXHAUSTED. {'error': {'message': 'You exceeded your current quota. Please retry in "
+             "12240.5s.', 'details': [{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '12240s'}]}}")
+    error = classify_api_error(429, daily)
+    assert isinstance(error, TransientLLMError) and error.retry_after == 12240.0
+    minute = classify_api_error(429, "429 ... Please retry in 11.2s.")
+    assert isinstance(minute, TransientLLMError) and minute.retry_after == 11.2
+    none = classify_api_error(429, "429 ... quota exceeded for metric ... limit: 0, model: gemini-x. Please retry in 35040s.")
+    assert isinstance(none, ProviderExhaustedError) and none.scope == "model"
+    assert classify_api_error(403, "PERMISSION_DENIED").scope == "provider"
+    assert classify_api_error(400, "API key not valid. Please pass a valid API key.").scope == "provider"
+    assert classify_api_error(404, "models/x is not found").scope == "model"
+    assert isinstance(classify_api_error(502, "bad gateway"), TransientLLMError)
+    assert classify_api_error(400, "invalid argument") is None
+
+
+async def _claude(script):
+    sdk, _ = fake_sdk(script)
+    provider = ClaudeCodeProvider(sdk=sdk)
+    return await provider.run_agent(model="m", system="s", prompt="p", handlers=[], effort=None, max_turns=5,
+                                    done=lambda: False)
+
+
+async def test_a_claude_code_session_that_breaks_outside_the_model_is_retried():
+    async def killed(rec, n):
+        raise RuntimeError("Command failed with exit code 143")
+
+    with pytest.raises(TransientLLMError, match="exit code 143"):
+        await _claude(killed)
+
+    async def handshake(rec, n):
+        raise Exception("Control request timeout: initialize")
+
+    with pytest.raises(TransientLLMError, match="Control request timeout"):
+        await _claude(handshake)
+
+    async def login(rec, n):
+        return [result(is_error=True, subtype="error_during_execution", api_error_status=401, result="Invalid API key")]
+
+    with pytest.raises(TransientLLMError, match="Invalid API key"):
+        await _claude(login)
+
+
+async def test_claude_code_names_the_turn_limit():
+    async def max_turns(rec, n):
+        return [result(is_error=True, subtype="error_max_turns", result="")]
+
+    with pytest.raises(TurnLimitError) as info:
+        await _claude(max_turns)
+    assert info.value.usage.input_tokens == 10 and info.value.usd == 0.001
