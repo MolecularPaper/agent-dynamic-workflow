@@ -1,0 +1,13 @@
+# build output: never committed (a Worker's submission is everything git does not ignore)
+/build/
+/dist/
+/out/
+*.ppm
+*.o
+*.obj
+*.pdb
+*.log
+CMakeUserPresets.json
+compile_commands.json
+__pycache__/
+.DS_Store

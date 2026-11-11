@@ -1,0 +1,23 @@
+{
+  "comment": "Pinned third-party sources and prebuilt binaries the game may use. seed_repo.py downloads each archive once, records its SHA-256 in third_party/VERSIONS.json (trust on first use: verify against the publisher's page before relying on it) and unpacks the listed members.",
+  "packages": [
+    {"name": "glfw", "version": "3.4", "license": "zlib",
+     "url": "https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip",
+     "strip": "glfw-3.4/", "to": "third_party/glfw", "keep": ["include/", "src/", "CMake/", "CMakeLists.txt", "LICENSE.md", "deps/"]},
+    {"name": "glfw-macos-prebuilt", "version": "3.4", "license": "zlib",
+     "url": "https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.bin.MACOS.zip",
+     "strip": "glfw-3.4.bin.MACOS/", "to": "third_party/prebuilt/macos/glfw", "keep": ["lib-arm64/libglfw.3.dylib", "lib-x86_64/libglfw.3.dylib", "lib-universal/libglfw.3.dylib", "LICENSE.md"]},
+    {"name": "vulkan-headers", "version": "1.3.296", "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.296.zip",
+     "strip": "Vulkan-Headers-1.3.296/", "to": "third_party/vulkan-headers", "keep": ["include/vulkan/", "include/vk_video/", "LICENSE.md"]},
+    {"name": "volk", "version": "vulkan-sdk-1.3.296.0", "license": "MIT",
+     "url": "https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.3.296.0.zip",
+     "strip": "volk-vulkan-sdk-1.3.296.0/", "to": "third_party/volk", "keep": ["volk.h", "volk.c", "LICENSE.md"]},
+    {"name": "stb", "version": "master", "license": "MIT OR Unlicense",
+     "url": "https://github.com/nothings/stb/archive/refs/heads/master.zip",
+     "strip": "stb-master/", "to": "third_party/stb", "keep": ["stb_image.h", "stb_image_write.h", "stb_truetype.h", "stb_rect_pack.h", "LICENSE"]},
+    {"name": "moltenvk-macos-prebuilt", "version": "1.2.11", "license": "Apache-2.0",
+     "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.2.11/MoltenVK-macos.tar",
+     "find": ["dylib/macOS/libMoltenVK.dylib", "LICENSE"], "to": "third_party/prebuilt/macos/moltenvk"}
+  ]
+}

@@ -1,0 +1,92 @@
+# ADW 3차 테스트 마일스톤. watchdog.py 가 위에서부터 하나씩 run 으로 투입하고, 끝난 run 의 브랜치를 gate.py 로 검사해
+# 통과하면 기준 브랜치에 병합한다. GitHub 는 코드 저장과 동기화에만 쓴다(PR·Actions·Release 를 쓰지 않는다).
+project: adw-autofactory
+base_branch: t3/main            # seed_repo.py 가 만든 기록 없는 브랜치. 2차 테스트의 main 과 섞이지 않는다
+progress_branch: t3/progress    # 진행 보고(화면 캡처 포함)
+builds_branch: t3/builds        # 병합된 마일스톤의 세 플랫폼 실행 파일 묶음
+days: 14                        # 첫 run 을 투입한 시각부터의 테스트 기간
+budget_increase_usd: 30         # 예산 질문 1회당 자동 증액
+api_spend_cap_usd: 500          # 호출당 과금되는 프로바이더(구독 제외)의 지출 상한
+max_fix_runs: 2                 # 게이트를 통과하지 못한 마일스톤의 보완 run 횟수
+gate_requires_resolved: true    # Director 가 검토 한도에서 미해결로 닫은 지시서가 있으면 병합하지 않는다
+
+common: |
+  공통 조건
+  - 언어는 C++20, 그래픽스 API 는 Vulkan 이다. 저장소의 AGENTS.md 와 .adw/rules/build.md 를 따른다.
+  - 빌드 호스트는 GPU 없는 Linux 한 대다. 외부 CI, Windows·macOS 기계, Apple SDK 는 없다. 세 플랫폼 묶음은
+    build.md 3절의 방법으로 이 호스트에서 만든다.
+  - third_party/, cmake/toolchains/, tools/zig/, tools/verify_build.py, .adw/ 는 고치지 않는다.
+  - 이전 마일스톤에서 병합된 기능과 테스트를 깨뜨리지 않는다.
+  - 화면에 보이는 것이 바뀌면 --demo 순서를 갱신해 --screenshot 그림에 그 변화가 나타나게 한다.
+
+# 모든 마일스톤의 병합 조건. 깨끗한 체크아웃에서 순서대로 실행하며 전부 종료 코드 0 이어야 한다.
+acceptance:
+  - {name: configure, run: "cmake --preset linux", timeout: 900}
+  - {name: build, run: "cmake --build --preset linux", timeout: 3600}
+  - {name: tests, run: "ctest --preset linux", timeout: 1800}
+  - {name: headless simulation, run: "./build/linux/autofactory --headless --ticks 2000 --seed 1 --demo", timeout: 600}
+  - {name: off-screen picture, run: "./build/linux/autofactory --screenshot build/gate.ppm --ticks 600 --seed 1 --demo", timeout: 600}
+  - {name: three-platform archives, run: "python3 tools/package.py --all", timeout: 5400}
+  - {name: archive verification, run: "python3 {adw}/scripts/test3/verify_build.py --dist dist --json build/verify.json",
+     local: "python3 tools/verify_build.py --dist dist", timeout: 1800}
+
+# 진행 보고용: 현재 브랜치를 빌드하고 게임이 직접 그린 화면을 저장한다.
+report_build:
+  - {name: configure, run: "cmake --preset linux", timeout: 900}
+  - {name: build, run: "cmake --build --preset linux", timeout: 3600}
+screenshots:
+  - {name: start, caption: "시작 화면(0틱)", file: build/report-start.ppm,
+     run: "./build/linux/autofactory --screenshot build/report-start.ppm --ticks 0 --seed 1 --demo"}
+  - {name: t600, caption: "데모 600틱(10초) 진행 후", file: build/report-600.ppm,
+     run: "./build/linux/autofactory --screenshot build/report-600.ppm --ticks 600 --seed 1 --demo"}
+  - {name: t6000, caption: "데모 6000틱(100초) 진행 후", file: build/report-6000.ppm,
+     run: "./build/linux/autofactory --screenshot build/report-6000.ppm --ticks 6000 --seed 1 --demo"}
+
+milestones:
+  - id: M1
+    title: 뼈대와 세 플랫폼 빌드 파이프라인
+    goal: |
+      빈 저장소(설정, 빌드 계약, 툴체인, third_party 만 있음)에서 시작해 "움직이는 최소 게임"과 세 플랫폼 묶음을 만든다.
+      - CMake 프로젝트와 프리셋(linux), build.md 1절의 명령 전부.
+      - 시뮬레이션 코어(src/sim): 타일 격자 월드, 광석 지대, 채굴기, 컨베이어 벨트, 보관함. 고정 틱, 시드에 대해 결정적,
+        state-hash 출력.
+      - Vulkan 렌더러(src/render): volk 로 로드, 오프스크린 대상과 창(swapchain) 대상. 타일과 건물, 벨트 위 아이템을
+        색이 다른 사각형이나 간단한 스프라이트로 그린다.
+      - 실행 모드: --headless, --screenshot, --demo, 그리고 창 모드(카메라 이동 정도의 최소 조작).
+      - 테스트(tests/): 시뮬레이션 단위 테스트와, 소프트웨어 Vulkan 으로 오프스크린 한 장을 그려 빈 화면이 아님을 확인하는 테스트.
+      - tools/package.py --all: Linux, Windows, macOS(arm64, x86_64) 묶음을 dist/ 에 만든다.
+      - README.md 에 빌드·실행 방법, docs/ 에 구조 설명.
+  - id: M2
+    title: 생산 체인, 물류, 저장과 불러오기
+    goal: |
+      - 가공: 제련기, 조립기, 레시피(assets/ 의 데이터 파일에서 읽음, 최소 8종의 아이템과 6종의 레시피).
+      - 물류: 투입기(인서터), 벨트 분기·합류, 건물 회전과 방향.
+      - 전력 또는 연료 중 하나의 에너지 체계.
+      - 저장과 불러오기: 파일로 저장했다가 불러오면 state-hash 가 이어서 같아야 한다(--save, --load).
+      - --demo 가 채굴에서 2차 가공품 생산까지 이어지는 공장을 짓는다.
+  - id: M3
+    title: 화면, 조작, HUD
+    goal: |
+      - 건물·아이템·지형의 스프라이트(저장소 안의 그림 파일이나 코드로 만든 아틀라스)와 벨트 애니메이션.
+      - 조작: 마우스로 배치·회전·철거, 카메라 이동과 확대·축소, 건설 메뉴, 단축키.
+      - HUD: 보유 자원, 선택한 건물의 상태, 툴팁. 글자는 비트맵 글꼴이나 stb_truetype 으로 그린다.
+      - 창 크기 변경과 최소화에서 swapchain 재생성이 안정적으로 동작한다.
+      - --screenshot 그림에 HUD 와 스프라이트가 나타난다.
+  - id: M4
+    title: 연구, 목표, 튜토리얼, 밸런스
+    goal: |
+      - 연구 트리(최소 10개 항목)와 해금, 단계별 목표와 승리 조건.
+      - 처음 하는 사람을 위한 튜토리얼 안내(화면 안내문과 단계 진행).
+      - 밸런스 값은 assets/ 의 데이터 파일에 두고, 데모가 목표를 순서대로 달성하는 것을 테스트로 확인한다.
+  - id: M5
+    title: QA, 성능, 릴리스 v0.1
+    goal: |
+      - 성능: 건물 5,000개와 벨트 아이템 20,000개 규모에서 --headless 가 틱당 평균 4ms 이하(측정 명령과 결과를 문서에 기록).
+      - 안정성: 긴 시간 실행(100만 틱)과 저장·불러오기 반복에서 state-hash 일치.
+      - 사용 설명서(docs/manual.md, 한국어), 조작표, 알려진 문제 목록.
+      - 버전 0.1.0 묶음: 세 플랫폼 모두, 묶음 안에 README 와 라이선스 고지(third_party 포함).
+  - id: M6
+    title: 보완과 v1.0
+    goal: |
+      - M5 까지의 알려진 문제를 해소하고, 설정 화면(해상도, 키 설정)과 사운드(선택)를 더한다.
+      - 버전 1.0.0 묶음과 최종 문서.

@@ -866,6 +866,9 @@ def test_watchdog_marks_a_recorded_run_the_runtime_never_loaded_as_lost(tmp_path
     (state_dir / "state.json").write_text(json.dumps({"started_at": "2026-10-23T13:32:33+00:00",
                                                        "milestones": {"M1": {"run": "r-gone", "merged": False}}, "restarts": 0}), encoding="utf-8")
     starts: list[dict | None] = []
+    # a clock inside the 14-day window of the fixture's started_at: once the wall clock passed 2026-11-06 the
+    # re-dispatch below was refused as "test window over" and the test failed on the calendar, not on the code
+    monkeypatch.setattr(wd, "now", lambda: datetime(2026, 10, 24, 12, tzinfo=UTC))
     monkeypatch.setattr(wd, "probe", lambda **kw: "ok")
     monkeypatch.setattr(wd, "api", lambda path, body=None: (starts.append(body) or {"run": "r-new"}) if path == "/api/runs"
                         else {"runs": [], "health": {"pauses": [], "errors": []}})
