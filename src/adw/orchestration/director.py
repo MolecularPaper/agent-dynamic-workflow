@@ -11,7 +11,7 @@ from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import ready, validate_dag
+from adw.orchestration.dag import normalize_path, ownership_problem, ready, shared_paths, validate_dag
 from adw.orchestration.orgchanges import apply_changes
 from adw.orchestration.status import render_status
 
@@ -20,6 +20,12 @@ log = logging.getLogger(__name__)
 
 
 WORK_ORDER_ID = re.compile(r"W[0-9]+")
+PLANNING_RULES = (
+    "Give every work order the `paths` it creates or changes (files, or directories that cover everything "
+    "under them). Two work orders must not share a path unless one lists the other in `depends_on`: orders that "
+    "edit the same files at the same time cannot be merged without redoing one of them."
+)
+CHECK_FIX_OUTPUT = 1500  # characters of a failing check's output quoted in the work order that fixes it
 
 
 def next_free_id(taken: set[str]) -> str:
@@ -130,25 +136,31 @@ class DirectorAgent(AgentHandler):
                              "precise corrections. REJECT is not available to you."),
         ])
         review, usage = await self.rt.llm(ctx, ME, "director_review_org", prompt, DirectorReview)
-        verdict = Verdict(review.verdict)
-        comments = review.comments
-        verdict, comments = await self.enforce_limits(env, view, None, ME, verdict, comments, scope="org",
-                                                      escalate_to="user")
-        forced = verdict == Verdict.APPROVE and review.verdict != "APPROVE"
-        if verdict == Verdict.APPROVE:
+        ruling = await self.enforce_limits(env, view, None, ME, Verdict(review.verdict), review.comments, scope="org",
+                                           escalate_to="user", usage=usage)
+        verdict, comments, usage = ruling.verdict, ruling.comments, ruling.usage
+        extra = dict(ruling.extra)
+        if verdict == Verdict.REJECT:
+            # The review limit was reached without an approval: the proposal is not applied. The run goes on
+            # with the organization it has (HR is told so with an APPROVE that changes nothing).
+            verdict = Verdict.APPROVE
+            comments = f"{comments}\nThe proposal was not applied; the run continues with the current organization."
+            extra = {"forced": True, "applied": False, "decided_by": ME}
+        elif verdict == Verdict.APPROVE:
             changes = OrgAssessment.model_validate(env.payload).changes
             try:
                 await self.rt.apply_org(ctx, lambda org: apply_changes(org, changes),
                                         f"organization change approved ({len(changes)} changes)")
             except (ValueError, KeyError) as exc:
-                if forced:  # review limit reached: continue with the current organization
+                if ruling.forced:  # review_limit_action "accept": continue with the current organization
                     comments = f"{comments}\nChanges not applied ({exc}); continuing with the current organization."
+                    extra["applied"] = False
                 else:
                     verdict, comments = Verdict.FEEDBACK, f"The proposal cannot be applied: {exc}"
         await self.rt.send(env.run, MsgType.REVIEW, ME, "hr", reply_to=env.id, usage=usage,
                            summary=comments[:1500],
                            payload={"verdict": verdict.value, "comments": comments, "scope": "org",
-                                    "required_changes": review.required_changes})
+                                    "required_changes": review.required_changes, **extra})
 
     async def on_org_assessment(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
@@ -167,18 +179,25 @@ class DirectorAgent(AgentHandler):
             bad = [w.division for w in plan.work_orders if w.division not in divisions]
             if bad:
                 return f"unknown divisions {bad}; valid: {divisions}"
-            return validate_dag({w.id: w.depends_on for w in plan.work_orders})
+            problem = validate_dag({w.id: w.depends_on for w in plan.work_orders})
+            if not problem and enforce:
+                problem = ownership_problem({w.id: (w.paths, list(w.depends_on)) for w in plan.work_orders},
+                                            "work order")
+            return problem
 
+        enforce = self.rt.cfg.workflow.ownership == "enforce"
         prompt = render("Dispatch the directive to divisions as work orders.", [
             ("Directive analysis", analysis),
             ("Organization", ctx.org.summary()),
             ("Instructions", "Use ids W1, W2, ... Each work order goes to one division. Use depends_on "
                              "when a division needs another division's merged result."),
+            ("Planning rules", PLANNING_RULES if enforce else None),
         ])
         plan, usage = await self.rt.llm(ctx, ME, "director_dispatch", prompt, DispatchPlan, check=check)
-        orders = [w.model_dump() for w in plan.work_orders]
+        orders = [{**w.model_dump(), "paths": [normalize_path(p) for p in w.paths]} for w in plan.work_orders]
         org_changed = any(
             e.type == MsgType.REVIEW and e.payload.get("scope") == "org" and e.verdict == Verdict.APPROVE
+            and e.payload.get("applied", True)
             and getattr(view.get(e.reply_to or ""), "type", None) == MsgType.ORG_PROPOSAL
             for e in view.envelopes
         )
@@ -209,11 +228,19 @@ class DirectorAgent(AgentHandler):
         graph = {k: v.get("depends_on", []) for k, v in orders.items()}
         done = {k for k in orders if view.is_approved(k)}
         issued = {k for k in orders if view.is_issued(k)}
+        # Orders in progress hold their paths: a follow-up order on the same files (a fix for a defect an open
+        # order is already working on, the same request written twice) is issued when the open one is
+        # approved, not next to it. The second test run had three orders editing the same files at once.
+        enforce = self.rt.cfg.workflow.ownership == "enforce"
+        open_now = issued - done
         for wo_id in ready(graph, done, issued):
             wo = orders[wo_id]
+            if enforce and any(shared_paths(wo.get("paths") or [], orders[o].get("paths") or []) for o in open_now):
+                continue  # issued by a later schedule() once the overlapping order is approved
             head = ctx.org.division_head(wo["division"])
             await self.rt.send(ctx.run, MsgType.WORK_ORDER, ME, head, work_item=wo_id, branch=ctx.work_branch,
                                summary=wo["objective"][:1500], payload=wo)
+            open_now.add(wo_id)
         if orders and done == set(orders) and not view.finished:
             await self.finalize(ctx)
 
@@ -236,16 +263,26 @@ class DirectorAgent(AgentHandler):
             ("Submission", env.payload),
             ("How to inspect", f"Each merge commit in `merges` was merged into `{ctx.work_branch}`; use "
                                "view_diff(base='<commit>^1', head='<commit>') or read_file_at on the run branch."),
-            ("Other divisions", [{"id": k, "division": v["division"]} for k, v in orders.items()]),
+            ("Every work order of this run", [
+                {"id": k, "division": v["division"], "objective": str(v.get("objective", ""))[:300],
+                 "paths": v.get("paths") or [],
+                 "state": "approved" if view.is_approved(k) else "in progress" if view.is_issued(k) else "waiting"}
+                for k, v in orders.items()]),
+            ("Follow-up work orders", "Add one only for work that no order above covers. An order that is in "
+                                      "progress or waiting already owns its objective: name it in your comments "
+                                      "instead of ordering the same work again, in any wording or language."),
         ])
         review, usage = await self.rt.llm(ctx, ME, "director_review", prompt, DirectorReview,
                                           work_item=env.work_item)
-        verdict, comments = await self.enforce_limits(env, view, env.work_item, ME, Verdict(review.verdict),
-                                                      review.comments, escalate_to="user")
+        # No superior rules for the Director: at the round limit the order is closed with its open issues and
+        # marked forced, and the final report lists it as unresolved.
+        ruling = await self.enforce_limits(env, view, env.work_item, ME, Verdict(review.verdict), review.comments,
+                                           escalate_to="user", usage=usage)
+        verdict, comments = ruling.verdict, ruling.comments
         await self.rt.send(env.run, MsgType.REVIEW, ME, env.sender, work_item=env.work_item, reply_to=env.id,
-                           usage=usage, summary=comments[:1500],
+                           usage=ruling.usage, summary=comments[:1500],
                            payload={"verdict": verdict.value, "comments": comments,
-                                    "required_changes": review.required_changes})
+                                    "required_changes": review.required_changes, **ruling.extra})
         follow = normalize_follow_ups([w.model_dump() for w in review.follow_up_work_orders], set(orders),
                                       {d.id for d in ctx.org.divisions})
         if follow:
@@ -259,11 +296,20 @@ class DirectorAgent(AgentHandler):
     async def finalize(self, ctx: RunContext) -> None:
         view = await self.rt.view(ctx.run)
         checks = await self.rt.run_checks(ctx.work_branch)
+        failed = [c for c in checks if c["exit_code"] != 0]
+        if failed and await self._order_check_fix(ctx, view, failed):
+            return  # a work order to make the checks pass went out: finalize runs again when it is approved
+        unresolved = sorted({e.work_item for e in view.of_type(MsgType.REVIEW)
+                             if e.sender == ME and e.work_item and e.payload.get("forced")
+                             and e.payload.get("scope", "work") == "work"})
         prompt = render("All work orders are approved. Write the final report for the user.", [
             ("Directive", view.directive.payload.get("instruction") if view.directive else None),
             ("Status", render_status(view)),
             ("Final checks on the run branch", checks),
-            ("Instructions", "Report what was changed, how it was verified, open issues and escalations."),
+            ("Work orders closed at the review limit with open issues (report them as unresolved)", unresolved),
+            ("Instructions", "Report what was changed, how it was verified, open issues and escalations. A "
+                             "failing check or an unresolved work order means the directive is not fully met: "
+                             "say so in the first sentence of the summary."),
         ])
         report, usage = await self.rt.llm(ctx, ME, "director_final", prompt, FinalReport)
         body = f"{report.summary}\n\n{report.details}\n\n" + "\n".join(f"- risk: {r}" for r in report.risks)
@@ -277,9 +323,40 @@ class DirectorAgent(AgentHandler):
             f"\nDelivery failed: {delivery_error}" if delivery_error else "")
         await self.rt.send(ctx.run, MsgType.FINAL_REPORT, ME, "user", usage=usage, branch=ctx.work_branch,
                            summary=summary[:1800],
-                           payload={**report.model_dump(), "checks": checks, "pr_url": pr_url,
+                           payload={**report.model_dump(), "checks": checks, "checks_passed": not failed,
+                                    "unresolved_work_orders": unresolved, "pr_url": pr_url,
                                     "delivery_error": delivery_error})
         await self.cleanup(ctx)
+
+    async def _order_check_fix(self, ctx: RunContext, view, failed: list) -> bool:
+        """With ``checks.gate``: order the fix of failing final checks instead of reporting them. The commands,
+        exit codes and output tails are the work order's objective, so "done" is decided by the commands and
+        not by a reviewer's reading. Bounded by ``checks.max_fix_rounds``; returns False when no order went out
+        (the gate is off, or the rounds are spent: the run then ends with ``checks_passed: false``)."""
+        cfg = self.rt.cfg.checks
+        rounds = sum(1 for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix")
+        if not cfg.gate or rounds >= cfg.max_fix_rounds:
+            return False
+        orders = await self.plan_orders(ctx)
+        division = next((d.id for d in ctx.org.divisions
+                         if any(dept.id == "develop" for dept in ctx.org.departments_of(d.id))),
+                        ctx.org.divisions[0].id)
+        failures = "\n\n".join(f"$ {c['command']}\nexit code {c['exit_code']}\n{c['output'][-CHECK_FIX_OUTPUT:]}"
+                                 for c in failed)
+        order = {
+            "id": next_free_id(set(orders)), "division": division,
+            "objective": "The final checks fail on the run branch. Make every command below exit with 0 by "
+                         "fixing the code (or a test that is wrong); do not delete, skip or weaken a test or a "
+                         f"check to get there.\n\n{failures}",
+            "deliverables": [], "depends_on": [], "paths": [],
+            "acceptance_criteria": [f"`{c['command']}` exits with 0 on the run branch" for c in failed],
+        }
+        await self.rt.send(ctx.run, MsgType.DISPATCH_PLAN, ME, "log",
+                           summary=f"final checks failed ({len(failed)} of them): fix round {rounds + 1} of "
+                                   f"{cfg.max_fix_rounds}",
+                           payload={"work_orders": [order], "kind": "check_fix"})
+        await self.schedule(ctx)
+        return True
 
     async def cleanup(self, ctx: RunContext) -> None:
         """Release the run's worktrees when it is delivered or cancelled (a stalled run is released by

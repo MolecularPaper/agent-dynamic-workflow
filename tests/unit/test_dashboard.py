@@ -504,3 +504,55 @@ async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tm
         cfg["messenger"]["file"]["mirror"]["branch"] = "main"
         res = await s.client.post("/api/settings", json={"config": cfg})
         assert res.status_code == 400 and "branch" in res.json()["error"]
+
+
+async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_messages_is_stalled(repo):
+    """The states the second test run had no name for: it showed "in progress" for runs that could not move."""
+    async with _Server(repo, live=True) as s:
+        rt = s.rt
+        directive = _directive("r1")
+        await s.messenger.post(directive)
+        body = (await s.client.get("/api/overview")).json()
+        assert body["runs"][0]["state"] == "in_progress" and body["runs"][0]["pending_messages"] == 1
+        # every attempt at the DIRECTIVE failed: nothing else is pending
+        await rt.send("r1", MsgType.ERROR, "runtime", "user", reply_to=directive.id,
+                      payload={"kind": "handler", "attempt": 3, "dead_letter": True, "error": "boom"})
+        row = (await s.client.get("/api/overview")).json()["runs"][0]
+        assert row["state"] == "blocked" and row["dead_letters"] == 1 and row["pending_messages"] == 0
+        detail = (await s.client.get("/api/runs/r1")).json()
+        dead = detail["dead_letter_rows"]
+        assert [(d["id"], d["attempts"], d["error"]) for d in dead] == [(directive.id, 1, "boom")]
+        # redelivery is an action of the process that runs the agents
+        class Accepts:
+            async def handle(self, env):
+                return None
+
+        rt.handlers["director"] = Accepts()  # the cause is fixed: the next attempt goes through
+        res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": "nope"}, headers={"Sec-Fetch-Site": "same-origin"})
+        assert res.status_code == 200 and "is not an undeliverable message" in res.json()["result"]
+        res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": directive.id}, headers={"Sec-Fetch-Site": "same-origin"})
+        assert res.json()["result"] == "redelivered 1 message(s) of run `r1`"
+        await rt.idle()
+        # the message is processed now, and (with this stub) nothing followed: the run can never move again
+        row = (await s.client.get("/api/overview")).json()["runs"][0]
+        assert row["state"] == "stalled" and row["dead_letters"] == 0 and row["pending_messages"] == 0
+        await rt.stop()
+    async with _Server(repo) as observer:  # `adw dashboard` next to `adw serve` cannot redeliver
+        await observer.messenger.post(_directive("r2"))
+        res = await observer.client.post("/api/runs/r2/redeliver", json={}, headers={"Sec-Fetch-Site": "same-origin"})
+        assert res.status_code == 409
+
+
+async def test_the_overview_says_when_a_paused_run_resumes(repo):
+    import time
+
+    async with _Server(repo, live=True) as s:
+        await s.messenger.post(_directive("r1"))
+        s.rt._pause_at("fake", time.time() + 3600, "usage_limit", 0, "r1")
+        body = (await s.client.get("/api/overview")).json()
+        row = body["runs"][0]
+        assert row["state"] == "paused_usage_limit" and row["paused_until"] == body["health"]["paused_until"]["r1"]
+        assert (await s.client.get("/api/runs/r1")).json()["paused_until"] == row["paused_until"]
+        page = (await s.client.get("/")).text
+        assert "배달 실패 메시지" in page and "멈춤(대기 메시지 없음)" in page and 'data-action="redeliver"' in page
+        s.rt._pauses["fake"].timer.cancel()

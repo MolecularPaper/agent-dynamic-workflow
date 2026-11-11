@@ -50,6 +50,9 @@ class WorkOrderSpec(BaseModel):
     deliverables: list[str] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list, description="Ids of work orders that must be approved first")
+    paths: list[str] = Field(default_factory=list, description=(
+        "Repository-relative files or directories this part creates or changes (a directory covers everything "
+        "under it). Parts of one plan must not share a path unless one depends on the other."))
 
 
 class DispatchPlan(BaseModel):
@@ -71,10 +74,16 @@ class DeptOrderSpec(BaseModel):
     objective: str
     acceptance_criteria: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list, description="Department ids that must be merged first")
+    paths: list[str] = Field(default_factory=list, description=(
+        "Repository-relative files or directories this part creates or changes (a directory covers everything "
+        "under it). Parts of one plan must not share a path unless one depends on the other."))
 
 
 class DivisionPlan(BaseModel):
     orders: list[DeptOrderSpec]
+    contracts: str = Field(default="", description=(
+        "What the departments share and must agree on before they start: interfaces, data formats, file "
+        "layout, names. Quoted to every department."))
 
 
 class NewTeamSpec(BaseModel):
@@ -88,12 +97,20 @@ class TeamAssignment(BaseModel):
     team: str = Field(description="Existing team id, or the id of a new team to create")
     objective: str
     new_team: NewTeamSpec | None = Field(default=None, description="Required when `team` does not exist yet")
+    paths: list[str] = Field(default_factory=list, description=(
+        "Repository-relative files or directories this part creates or changes (a directory covers everything "
+        "under it). Parts of one plan must not share a path unless one depends on the other."))
+    depends_on: list[str] = Field(default_factory=list, description=(
+        "Team ids of this plan whose merged result this team needs before it starts"))
 
 
 class DeptPlan(BaseModel):
     summary: str
     steps: list[str]
     assignments: list[TeamAssignment]
+    contracts: str = Field(default="", description=(
+        "What the teams share and must agree on before they start: module paths, names and signatures of "
+        "classes and functions, data formats. Quoted to every team; required with more than one team."))
     risks: list[str] = Field(default_factory=list)
 
 
@@ -109,10 +126,27 @@ class TaskSpec(BaseModel):
     worker: str = Field(description="Existing worker id, or the id of a new worker to create")
     instructions: str
     new_worker: NewWorkerSpec | None = None
+    paths: list[str] = Field(default_factory=list, description=(
+        "Repository-relative files or directories this part creates or changes (a directory covers everything "
+        "under it). Parts of one plan must not share a path unless one depends on the other."))
+    depends_on: list[int] = Field(default_factory=list, description=(
+        "1-based positions of tasks in this plan whose merged result this task needs before it starts"))
 
 
 class TeamPlan(BaseModel):
     tasks: list[TaskSpec]
+    contracts: str = Field(default="", description=(
+        "What the tasks share and must agree on: file and module names, names and signatures of classes and "
+        "functions, data formats. Quoted to every worker; required with more than one task."))
+
+
+class ArbitrationDecision(BaseModel):
+    decision: Literal["accept", "revise", "redo"] = Field(description=(
+        "accept: take the submission as it is (the open issues are recorded). revise: the submitter gets your "
+        "instructions as binding feedback and a new set of rounds. redo: discard the work and restart it."))
+    instructions: str = Field(description=(
+        "revise/redo: the concrete, complete steps that end the disagreement. accept: the open issues you accept"))
+    rationale: str = ""
 
 
 class WorkerResult(BaseModel):

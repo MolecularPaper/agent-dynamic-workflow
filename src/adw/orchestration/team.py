@@ -4,12 +4,24 @@ from __future__ import annotations
 
 from adw.agents.prompting import render
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
 from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
+from adw.domain.work import WORK_SCOPE, RunView
 from adw.gitops import naming
 from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, history_of
 from adw.orchestration.context import RunContext
+from adw.orchestration.dag import normalize_path, ownership_problem, owns, validate_dag
+
+PLANNING_RULES = (
+    "Give every task the `paths` it creates or changes (files, or directories that cover everything under "
+    "them). Two tasks must not share a path unless one lists the other in `depends_on`: it is then issued when "
+    "the other is merged and starts from that result, instead of both editing the file in parallel and failing "
+    "to merge. Put a shared file (a changelog, a package __init__, a build file) into exactly one task, or order "
+    "the tasks that need it. State in `contracts` what the tasks share: file and module names, the names and "
+    "signatures of classes and functions, data formats. Every worker gets the contracts verbatim and builds "
+    "against them without seeing the other tasks."
+)
 
 
 def team_path(address: str) -> tuple[str, str]:
@@ -33,19 +45,23 @@ class LeaderAgent(AgentHandler):
                 return  # APPROVE needs no action; REJECT is followed by a new WORK_ORDER
 
     # ------------------------------------------------------------------ planning
-    async def decompose(self, env: Envelope, note: str | None = None, feedback: dict | None = None) -> None:
+    async def decompose(self, env: Envelope, note: str | None = None, feedback: dict | None = None,
+                        allow_new_workers: bool = True) -> None:
         ctx = await self.ctx(env)
         view = await self.view(env)
         dept_id, team_id = team_path(env.to)
         team = ctx.org.department(dept_id).team(team_id)
         twi = env.work_item or ""
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
+        order_payload = order.payload if order else env.payload
         workers = {w.id: w.persona[:300] or w.name for w in team.workers}
+        enforce = self.rt.cfg.workflow.ownership == "enforce"
 
         async def check(plan: TeamPlan) -> str | None:
             if not plan.tasks:
                 return "create at least one task"
-            for t in plan.tasks:
+            count = len(plan.tasks)
+            for i, t in enumerate(plan.tasks, 1):
                 try:
                     if slugify(t.worker) != t.worker:
                         return f"worker id {t.worker!r} must be a lowercase slug like {slugify(t.worker)!r}"
@@ -53,26 +69,43 @@ class LeaderAgent(AgentHandler):
                     return str(exc)
                 if t.worker not in workers and t.new_worker is None:
                     return f"worker {t.worker!r} does not exist; provide new_worker or use one of {list(workers)}"
-            return None
+                if t.worker not in workers and not allow_new_workers and workers:
+                    return (f"a new worker was just declined for this work order; assign the tasks to the "
+                            f"existing workers {list(workers)}")
+                bad = [d for d in t.depends_on if not 1 <= d <= count or d == i]
+                if bad:
+                    return f"task {i}: depends_on {bad} must be positions of other tasks of this plan (1..{count})"
+            parts = {str(i): (t.paths, [str(d) for d in t.depends_on]) for i, t in enumerate(plan.tasks, 1)}
+            problem = validate_dag({k: deps for k, (_, deps) in parts.items()})
+            if not problem and enforce:
+                problem = ownership_problem(parts, "task")
+                if not problem and count > 1 and not plan.contracts.strip():
+                    problem = ("with several tasks, `contracts` must state what they share (file and module "
+                               "names, names and signatures, data formats)")
+            return problem
 
         branch = naming.team_branch(ctx.run, twi)
         prompt = render(f"Split the team work order {twi} into worker tasks.", [
-            ("Team work order", order.payload if order else env.payload),
+            ("Team work order", order_payload),
             ("Team", {"id": team.id, "specialty": team.specialty}),
             ("Existing workers", workers or "none yet"),
             ("Feedback to address (create tasks that fix it)", feedback),
             ("Note", note),
             ("Tasks already done", history_of(view, twi, (MsgType.SUBMISSION,))),
+            ("Planning rules", PLANNING_RULES if enforce else None),
             ("How to inspect the code", f"read_file_at / list_files_at / grep_at on ref '{branch}'"),
         ])
         plan, usage = await self.rt.llm(ctx, env.to, "leader_decompose", prompt, TeamPlan, work_item=twi, check=check)
-        existing = [c for c in view.children(twi)]
-        start = len(existing) + 1
-        tasks = [{"id": f"K{start + i}", "worker": t.worker, "instructions": t.instructions,
+        # Ids continue after every task ever planned for this work order, issued or not: a task that still
+        # waits for the one it depends on has no TASK message yet, and its id must not be given out again.
+        start = max(self._task_numbers(view, twi), default=0) + 1
+        ids = [f"K{start + i}" for i in range(len(plan.tasks))]
+        tasks = [{"id": ids[i], "worker": t.worker, "instructions": t.instructions,
+                  "paths": [normalize_path(p) for p in t.paths], "depends_on": [ids[d - 1] for d in t.depends_on],
                   "new_worker": t.new_worker.model_dump(mode="json") if t.new_worker else None}
                  for i, t in enumerate(plan.tasks)]
         await self.rt.send(env.run, MsgType.TEAM_PLAN, env.to, "log", work_item=twi, reply_to=env.id, usage=usage,
-                           summary=f"{len(tasks)} tasks", payload={"tasks": tasks})
+                           summary=f"{len(tasks)} tasks", payload={"tasks": tasks, "contracts": plan.contracts})
         proposed: set[str] = set()
         for t in tasks:
             if t["worker"] not in workers and t["worker"] not in proposed:
@@ -83,6 +116,13 @@ class LeaderAgent(AgentHandler):
                                             "team_path": f"{dept_id}/{team_id}"})
         if not proposed:
             await self.dispatch_tasks(ctx, env.to, twi)
+
+    @staticmethod
+    def _task_numbers(view: RunView, twi: str) -> list[int]:
+        ids = {c.rsplit("/", 1)[1] for c in view.children(twi)}
+        ids |= {str(t.get("id", "")) for p in view.of_type(MsgType.TEAM_PLAN) if p.work_item == twi
+                for t in p.payload.get("tasks", [])}
+        return [int(i[1:]) for i in ids if i.startswith("K") and i[1:].isdigit()]
 
     async def on_proposal_review(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
@@ -108,7 +148,8 @@ class LeaderAgent(AgentHandler):
         else:
             order = view.last(MsgType.WORK_ORDER, work_item=twi)
             await self.decompose(order or env, note=f"Worker {env.payload.get('worker')} was rejected: "
-                                                    f"{env.payload.get('comments', '')}. Use existing workers.")
+                                                    f"{env.payload.get('comments', '')}. Use existing workers.",
+                                 allow_new_workers=False)
 
     async def dispatch_tasks(self, ctx: RunContext, me: str, twi: str) -> None:
         view = await self.rt.view(ctx.run)
@@ -126,12 +167,16 @@ class LeaderAgent(AgentHandler):
             kwi = f"{twi}/{t['id']}"
             if view.is_issued(kwi):
                 continue
+            if any(not view.is_approved(f"{twi}/{dep}") for dep in t.get("depends_on", [])):
+                continue  # issued when what it depends on is merged: its branch then starts from that result
             branch = naming.worker_branch(ctx.run, kwi, t["worker"])
             await self.rt.git.create_branch(branch, team_branch)
             await self.rt.git.ensure_worktree(branch)
             await self.rt.send(ctx.run, MsgType.TASK, me, f"wkr:{dept_id}/{team_id}/{t['worker']}", work_item=kwi,
                                branch=branch, summary=t["instructions"][:1500],
-                               payload={"instructions": t["instructions"], "kind": "work"})
+                               payload={"instructions": t["instructions"], "kind": "work",
+                                        "paths": t.get("paths", []),
+                                        "contracts": plan.payload.get("contracts", "")})
 
     # ------------------------------------------------------------------ worker results
     async def on_worker_submission(self, env: Envelope) -> None:
@@ -142,6 +187,17 @@ class LeaderAgent(AgentHandler):
         team_branch = naming.team_branch(ctx.run, twi)
         worker_branch = env.branch or ""
         task = view.last(MsgType.TASK, work_item=kwi)
+        if task is not None and task.payload.get("kind") == "conflict":
+            # The work was approved before; this is its conflict resolution. It is merged at once: a second
+            # review turn takes minutes, in which the next task lands on the team branch and the conflict is
+            # back (the second test run resolved one task's conflicts twice over for that reason).
+            if await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch) == "merged":
+                comments = "Conflict resolved; merged into the team branch."
+                await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
+                                   summary=comments, payload={"verdict": Verdict.APPROVE.value, "comments": comments})
+                await self.dispatch_tasks(ctx, env.to, twi)
+                await self.maybe_submit(ctx, env.to, twi)
+            return
         prompt = render(f"Worker result for task {kwi}. Review it.", [
             ("Task", task.payload if task else None),
             ("Submission", env.payload),
@@ -153,49 +209,83 @@ class LeaderAgent(AgentHandler):
             ("History", history_of(view, kwi)),
         ])
         decision, usage = await self.rt.llm(ctx, env.to, "leader_review", prompt, ReviewDecision, work_item=kwi)
-        verdict, comments = await self.enforce_limits(env, view, kwi, env.to, decision.verdict, decision.comments)
+        ruling = await self.enforce_limits(
+            env, view, kwi, env.to, decision.verdict, decision.comments, usage=usage,
+            superior=f"mgr:{team_path(env.to)[0]}", required_changes=decision.required_changes,
+            inspect=f"view_diff(base='{team_branch}', head='{worker_branch}')")
+        verdict, comments = ruling.verdict, ruling.comments
         if verdict == Verdict.APPROVE:
-            merged = await self._merge_worker(ctx, env, kwi, team_branch, worker_branch)
-            if not merged:
+            if await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch, usage=ruling.usage) != "merged":
                 return
-        await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id, usage=usage,
-                           summary=comments[:1500],
+        await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
+                           usage=ruling.usage, summary=comments[:1500],
                            payload={"verdict": verdict.value, "comments": comments,
-                                    "required_changes": decision.required_changes})
+                                    "required_changes": decision.required_changes, **ruling.extra})
         if verdict == Verdict.REJECT:
-            await self.rt.git.reset_branch(worker_branch, team_branch)
-            await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
-                               summary=f"Redo from scratch: {comments}"[:1500],
-                               payload={**(task.payload if task else {}), "kind": "work",
-                                        "note": f"Your previous attempt was rejected: {comments}"})
+            await self._restart_task(env, view, kwi, team_branch, worker_branch, comments)
         elif verdict == Verdict.APPROVE:
+            await self.dispatch_tasks(ctx, env.to, twi)  # the tasks that waited for this one
             await self.maybe_submit(ctx, env.to, twi)
 
-    async def _merge_worker(self, ctx: RunContext, env: Envelope, kwi: str, team_branch: str,
-                            worker_branch: str, retried: bool = False) -> bool:
+    async def _restart_task(self, env: Envelope, view: RunView, kwi: str, team_branch: str, worker_branch: str,
+                            reason: str) -> None:
+        """The worker branch goes back to the team branch and the task is issued again with the reason noted."""
+        work = next((e for e in reversed(view.for_item(kwi))
+                     if e.type == MsgType.TASK and e.payload.get("kind", "work") == "work"), None)
+        await self.rt.git.reset_branch(worker_branch, team_branch)
+        await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
+                           summary=f"Redo from scratch: {reason}"[:1500],
+                           payload={**(work.payload if work else {}), "kind": "work",
+                                    "note": f"Your previous attempt was rejected: {reason}"})
+
+    async def _merge_worker(self, ctx: RunContext, env: Envelope, view: RunView, kwi: str, team_branch: str,
+                            worker_branch: str, *, usage: Usage | None = None, retried: bool = False) -> str:
+        """Merge an approved worker branch into the team branch. Returns ``"merged"``; ``"conflict"`` when the
+        worker got a task to resolve the conflicts (the team branch is merged into its tree); or ``"rejected"``
+        when the conflict came back ``workflow.max_feedback_rounds`` times and the task restarts on the current
+        team branch instead. ``usage`` is the spend of the review turn that approved the work: when no REVIEW
+        follows (a conflict), it rides on the message sent here, or the budget never sees it."""
         result = await self.rt.git.merge(team_branch, worker_branch, f"Merge {kwi} into team")
         if result.merged:
             await self.rt.send(env.run, MsgType.MERGE_NOTICE, env.to, "log", work_item=kwi, branch=team_branch,
                                payload={"source": worker_branch, "target": team_branch, "commit": result.commit})
-            return True
+            return "merged"
         worktree = await self.rt.git.ensure_worktree(worker_branch)
         conflicts = await self.rt.git.merge_into_worktree(worktree, team_branch, f"adw {env.sender}")
         if not conflicts:  # git resolved it inside the worktree; retry once
             if retried:
                 raise RuntimeError(f"merging {worker_branch} into {team_branch} keeps failing without conflicts")
-            return await self._merge_worker(ctx, env, kwi, team_branch, worker_branch, retried=True)
+            return await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch, usage=usage, retried=True)
+        rounds = sum(1 for e in view.for_item(kwi) if e.type == MsgType.TASK and e.payload.get("kind") == "conflict")
+        if rounds >= self.rt.cfg.workflow.max_feedback_rounds:
+            note = (f"The result conflicted with the team branch through {rounds} resolution rounds (files: "
+                    f"{conflicts}); the task restarts on the current team branch")
+            await self.rt.send(env.run, MsgType.ESCALATION, env.to, "log", work_item=kwi, reply_to=env.id,
+                               summary=note, payload={"open_issues": note, "scope": WORK_SCOPE,
+                                                      "conflict_rounds": rounds})
+            # the conflict marker keeps this REJECT out of the quality rounds (RunView.attempt_rounds)
+            await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
+                               usage=usage, summary=note[:1500],
+                               payload={"verdict": Verdict.REJECT.value, "comments": note,
+                                        "conflict": {"sync_ref": team_branch, "files": conflicts}})
+            await self._restart_task(env, view, kwi, team_branch, worker_branch, note)
+            return "rejected"
         await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
+                           usage=usage,
                            summary=f"Approved, but it conflicts with the team branch in {conflicts}. Resolve them.",
                            payload={"kind": "conflict", "conflicts": conflicts,
                                     "instructions": "Resolve the merge conflicts in the listed files, keeping the "
                                                     "intent of both sides. Remove all conflict markers."})
-        return False
+        return "conflict"
 
     async def maybe_submit(self, ctx: RunContext, me: str, twi: str) -> None:
         view = await self.rt.view(ctx.run)
         tasks = view.children(twi)
         if not tasks or not all(view.is_approved(t) for t in tasks) or not view.open_for_submission(twi):
             return
+        plan = view.last(MsgType.TEAM_PLAN, work_item=twi)
+        if plan is not None and any(not view.is_issued(f"{twi}/{t['id']}") for t in plan.payload.get("tasks", [])):
+            return  # a task of the plan still waits for the one it depends on
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         summaries = [f"{t}: {e.payload.get('summary', '')}" for t in tasks
                      for e in [view.last(MsgType.SUBMISSION, work_item=t)] if e is not None]
@@ -246,20 +336,36 @@ class WorkerAgent(AgentHandler):
         branch = env.branch or task.branch or naming.worker_branch(ctx.run, kwi, worker_id)
         worktree = await self.rt.git.ensure_worktree(branch)
         conflicts = task.payload.get("conflicts", []) if task.payload.get("kind") in ("conflict", "sync") else []
+        # The paths of the task are binding for work tasks only: resolving a conflict touches the files the
+        # other side changed.
+        paths = task.payload.get("paths") or [] if task.payload.get("kind", "work") == "work" else []
+        scoped = bool(paths) and self.rt.cfg.workflow.ownership == "enforce"
 
         async def check(_: WorkerResult) -> str | None:
-            left = GitService.files_with_markers(worktree, conflicts)
-            return f"conflict markers remain in {left}" if left else None
+            left = GitService.files_with_markers(worktree, conflicts) if conflicts else []
+            if left:
+                return f"conflict markers remain in {left}"
+            if scoped:
+                outside = [f for f in await self.rt.git.changed_files(worktree)
+                           if not owns(paths, f) and f not in RUNTIME_OWNED_PATHS]
+                if outside:
+                    return (f"you changed files outside the paths of this task {paths}: {outside[:20]}. Another "
+                            "task owns them. Undo each with `revert_file`; if the task cannot be completed "
+                            "without such a change, undo it anyway, finish what your paths allow, and name the "
+                            "needed change in `notes` so the Leader assigns it.")
+            return None
 
         prompt = render(f"Task {kwi}.", [
             ("Instructions", task.payload.get("instructions", task.summary)),
+            ("Paths you own (create and change files only here)", paths if scoped else None),
+            ("Contracts shared with the other tasks (build against them exactly)", task.payload.get("contracts")),
             ("Note", task.payload.get("note")),
             ("Files with merge conflicts", conflicts),
             ("Review feedback to address", env.payload if env.type == MsgType.REVIEW else None),
             ("Previous rounds", history_of(view, kwi, (MsgType.SUBMISSION, MsgType.REVIEW))),
         ])
         result, usage = await self.rt.llm(ctx, env.to, "worker_execute", prompt, WorkerResult, work_item=kwi,
-                                          worktree=worktree, check=check if conflicts else None)
+                                          worktree=worktree, check=check if conflicts or scoped else None)
         commit = await self.rt.git.commit_all(worktree, f"{kwi}: {result.summary}"[:200], f"adw {env.to}",
                                               protected=RUNTIME_OWNED_PATHS)
         head = commit or await self.rt.git.rev(branch)

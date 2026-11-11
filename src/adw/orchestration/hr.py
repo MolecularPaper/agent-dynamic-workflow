@@ -71,7 +71,8 @@ class HRAgent(AgentHandler):
         await self.assess(env, feedback=env.payload)
 
     # ------------------------------------------------------------------ team / worker creation
-    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict) -> tuple[Verdict, str, Usage]:
+    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict
+                               ) -> tuple[Verdict, str, Usage | None]:
         ctx = await self.ctx(env)
         view = await self.view(env)
         prompt = render(f"A {kind} creation plan was submitted. Review it.", [
@@ -82,9 +83,9 @@ class HRAgent(AgentHandler):
         ])
         decision, usage = await self.rt.llm(ctx, ME, f"hr_review_{kind}", prompt, ReviewDecision,
                                             work_item=env.work_item)
-        verdict, comments = await self.enforce_limits(env, view, env.work_item, ME, decision.verdict,
-                                                      decision.comments, scope="proposal", escalate_to="director")
-        return verdict, comments, usage
+        ruling = await self.enforce_limits(env, view, env.work_item, ME, decision.verdict, decision.comments,
+                                           scope="proposal", escalate_to="director", usage=usage)
+        return ruling.verdict, ruling.comments, ruling.usage
 
     async def on_team_proposal(self, env: Envelope) -> None:
         ctx = await self.ctx(env)

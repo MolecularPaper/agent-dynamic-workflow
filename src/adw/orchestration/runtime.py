@@ -71,6 +71,7 @@ CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_
 AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
 RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
 PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
+SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
 _CURRENT: contextvars.ContextVar[Envelope | None] = contextvars.ContextVar("adw_current_envelope", default=None)
@@ -178,7 +179,13 @@ class Runtime:
         for task in self._tasks.values():
             task.cancel()
         pending = [*self._tasks.values()] + [p.task for p in self._pauses.values() if p.task is not None]
-        await asyncio.gather(*pending, return_exceptions=True)
+        if pending:
+            # Bounded: a turn that does not end when cancelled (a provider's CLI that is slow to exit) must not
+            # hold the shutdown. What it was working on stays unacked and is re-dispatched at the next start.
+            _, late = await asyncio.wait([asyncio.ensure_future(t) for t in pending], timeout=SHUTDOWN_GRACE_SECONDS)
+            if late:
+                log.warning("stop: %d handler task(s) did not end within %.0fs; continuing the shutdown",
+                            len(late), SHUTDOWN_GRACE_SECONDS)
         for pause in self._pauses.values():
             pause.task = None
         self._tasks.clear()

@@ -5,6 +5,13 @@ branches are the whole state. On a machine that can be replaced (a cloud contain
 project's remote by this mirror and brought back at start: the ledger directory as the tree of an orphan branch
 (``messenger.file.mirror.branch``, default ``adw/ledger``) and the run branches as themselves. The mirror never
 raises into the runtime: a failure is logged, kept in ``status()`` and appended to the runtime's error list.
+
+Pushes are made under a lease. The mirror remembers what it pushed last for every branch (a ref under
+``refs/adw-mirror/<remote>/``, so a restart keeps it) and overwrites a remote branch only while the remote still
+holds exactly that. A branch somebody else moved on the remote (an operator merging a fix into the run branch)
+is never overwritten: when the local branch did not diverge it is fast-forwarded to the remote's commits,
+otherwise both sides are left alone and the conflict is reported. The mirror used to push the whole ``adw/*``
+namespace with ``--force`` and undid such a merge 46 seconds after it was made.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from adw.messaging.file_transport import LOCK_NAME
 log = logging.getLogger(__name__)
 
 FINAL_SYNC_SECONDS = 30.0
+PUSH_CHUNK = 100  # refs per `git push` (a first sync of a long run has hundreds)
 
 
 def _now() -> str:
@@ -45,6 +53,7 @@ class LedgerMirror:
         self.last_sync_at: str | None = None
         self.last_commit: str | None = None
         self.last_error: str | None = None
+        self.held: dict[str, str] = {}  # branch -> why it is neither pushed nor adopted (diverged from the remote)
 
     # ------------------------------------------------------------------ lifecycle
     async def restore(self) -> bool:
@@ -56,6 +65,8 @@ class LedgerMirror:
             await self.git.run("fetch", "--quiet", self.remote, f"+refs/heads/{self.branch}:refs/heads/{self.branch}",
                                check=False)
             await self.git.run("fetch", "--quiet", self.remote, "refs/heads/adw/*:refs/heads/adw/*", check=False)
+            for ref, sha in (await self._refs("refs/heads/adw/")).items():  # the lease starts from what was fetched
+                await self._record(ref[len("refs/heads/"):], sha)
             code, _, _ = await self.git.run("rev-parse", "--verify", "-q", f"refs/heads/{self.branch}^{{commit}}",
                                             check=False)
             if code != 0:
@@ -107,7 +118,7 @@ class LedgerMirror:
 
     def status(self) -> dict[str, Any]:
         return {"enabled": True, "branch": self.branch, "remote": self.remote, "last_sync_at": self.last_sync_at,
-                "last_commit": self.last_commit, "last_error": self.last_error}
+                "last_commit": self.last_commit, "last_error": self.last_error, "held": dict(self.held)}
 
     # ------------------------------------------------------------------ sync
     async def sync(self) -> None:
@@ -155,16 +166,87 @@ class LedgerMirror:
                 if os.path.exists(index):
                     os.unlink(index)
 
+    # ------------------------------------------------------------------ push under a lease
+    def _pushed_ref(self, branch: str) -> str:
+        return f"refs/adw-mirror/{self.remote}/{branch}"
+
+    async def _refs(self, prefix: str) -> dict[str, str]:
+        out = await self.git.out("for-each-ref", "--format=%(refname) %(objectname)", prefix)
+        return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+    async def _remote_heads(self, pattern: str) -> dict[str, str]:
+        out = await self.git.out("ls-remote", self.remote, pattern)
+        heads: dict[str, str] = {}
+        for line in out.splitlines():
+            sha, _, ref = line.partition("\t")
+            if ref.startswith("refs/heads/"):
+                heads[ref[len("refs/heads/"):]] = sha.strip()
+        return heads
+
+    async def _is_ancestor(self, a: str, b: str) -> bool:
+        """``a`` is reachable from ``b``; False also when an object is not here (it is fetched before asking)."""
+        code, _, _ = await self.git.run("merge-base", "--is-ancestor", a, b, check=False)
+        return code == 0
+
     async def _push(self) -> None:
         current = await self.git.remote_url(self.remote)
         if current != self._remote_url:  # the same guard as Runtime.deliver: never push to a rewritten remote
             raise RuntimeError(f"remote {self.remote!r} changed ({self._remote_url} -> {current}); not pushing")
-        if not (await self.git.out("for-each-ref", "--format=%(refname)", "refs/heads/adw/")).strip():
+        prefix = "refs/heads/adw/" if self.push_branches else f"refs/heads/{self.branch}"
+        local = {ref[len("refs/heads/"):]: sha for ref, sha in (await self._refs(prefix)).items()}
+        if not local:
             return
-        refspec = ("refs/heads/adw/*:refs/heads/adw/*" if self.push_branches
-                   else f"refs/heads/{self.branch}:refs/heads/{self.branch}")
-        # --force: run branches are reset on REJECT; never --prune (a fresh machine has no local adw/* yet)
-        await self.git.run("push", "--force", "--quiet", self.remote, refspec)
+        base = self._pushed_ref("")
+        pushed = {ref[len(base):]: sha for ref, sha in (await self._refs(base)).items()}
+        if all(pushed.get(branch) == sha for branch, sha in local.items()):
+            return  # nothing moved here since the last push (the remote is asked only when something did)
+        remote = await self._remote_heads("refs/heads/adw/*" if self.push_branches else f"refs/heads/{self.branch}")
+        specs: list[tuple[str, str, str | None]] = []  # (branch, local sha, what the remote must still hold)
+        held: dict[str, str] = {}
+        for branch, sha in sorted(local.items()):
+            theirs = remote.get(branch)
+            known = pushed.get(branch)
+            if theirs == sha:
+                await self._record(branch, sha)
+                continue
+            if theirs is None or theirs == known:
+                if known != sha or theirs is None:
+                    specs.append((branch, sha, theirs))  # ours to move: new, advanced, or reset by a REJECT
+                continue
+            if known is None and not pushed:
+                # No record at all: the first sync of a clone that predates the lease. What the remote holds was
+                # pushed by the mirror before, so it is taken over once; from here on the lease applies.
+                specs.append((branch, sha, theirs))
+                continue
+            # The remote moved and it was not us.
+            await self.git.run("fetch", "--quiet", self.remote, f"refs/heads/{branch}", check=False)
+            if await self._is_ancestor(theirs, sha):
+                specs.append((branch, sha, theirs))  # we already contain it: an ordinary fast-forward
+            elif await self._is_ancestor(sha, theirs) and not self.git.worktree_path(branch).exists():
+                async with self.git.lock:
+                    await self.git.run("update-ref", f"refs/heads/{branch}", theirs, sha)
+                await self._record(branch, theirs)
+                log.info("ledger mirror: %s fast-forwarded to %s from %s", branch, theirs[:12], self.remote)
+            else:
+                held[branch] = (f"{self.remote} has {theirs[:12]}, which this machine did not push and does not "
+                                f"contain (local {sha[:12]}); neither side is overwritten")
+        for i in range(0, len(specs), PUSH_CHUNK):
+            chunk = specs[i:i + PUSH_CHUNK]
+            leases = [f"--force-with-lease=refs/heads/{b}:{expect or ''}" for b, _, expect in chunk]
+            # the lease is what makes the force safe: a branch that moved on the remote since ls-remote (or
+            # since our last push) is rejected by the server instead of being overwritten; never --prune
+            await self.git.run("push", "--quiet", *leases, self.remote,
+                               *[f"+{sha}:refs/heads/{b}" for b, sha, _ in chunk])
+            for branch, sha, _ in chunk:
+                await self._record(branch, sha)
+        for branch, why in held.items():
+            if self.held.get(branch) != why:
+                self.errors.append(f"ledger mirror: {branch} is not mirrored: {why}")
+                log.warning("ledger mirror: %s is not mirrored: %s", branch, why)
+        self.held = held
+
+    async def _record(self, branch: str, sha: str) -> None:
+        await self.git.run("update-ref", self._pushed_ref(branch), sha)
 
     def _fail(self, message: str) -> None:
         log.warning("ledger mirror: %s", message)

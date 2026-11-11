@@ -72,16 +72,20 @@ class PRMock:
 def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = None, budget: float = 1000.0,
                   git: GitService | None = None, *, retry_backoff: list[float] | None = None,
                   extra_providers: dict[str, FakeProvider] | None = None, catalog: ModelCatalog | None = None,
-                  trace_dir: Path | None = None) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
+                  trace_dir: Path | None = None, ownership: str = "off"
+                  ) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
     """A runtime over FakeProvider(s). ``retry_backoff`` defaults to ``[]`` (a provider that keeps failing leaves
     its message pending until ``resume``, as the older tests expect); ``extra_providers`` adds named fake
-    providers for the models of ``catalog`` that name them (multi-provider tests)."""
+    providers for the models of ``catalog`` that name them (multi-provider tests). ``ownership`` defaults to
+    ``off``: the scripted scenarios plan free-form (two workers edit one file on purpose, to exercise the
+    conflict path); the tests of the ownership rules pass ``enforce``, the configuration default."""
     cfg = AdwConfig(project="demo")
     cfg.models.providers = {"fake": ProviderConfig(kind="fake"),
                             **{name: ProviderConfig(kind="fake") for name in (extra_providers or {})}}
     cfg.workflow.budget_usd = budget
     cfg.workflow.retry_backoff_minutes = retry_backoff or []
     cfg.workflow.handler_retry_seconds = 0.0  # a failed handler's next attempt follows at once in tests
+    cfg.workflow.ownership = ownership  # type: ignore[assignment]
     catalog = catalog or fake_catalog()
     provider = FakeProvider(responder)
     providers = {"fake": provider, **(extra_providers or {})}

@@ -153,6 +153,31 @@ class RunView:
             rounds += 1
         return rounds
 
+    def attempt_rounds(self, work_item: str | None, reviewer: str) -> tuple[int, int, int]:
+        """``(feedback rounds of the current attempt, rejects ever, "revise" rulings of the current attempt)``
+        for the quality reviews ``reviewer`` gave on ``work_item`` (merge-conflict notices are not quality
+        rounds). An attempt starts when the item is issued or re-issued and after every REJECT: the rounds a
+        discarded attempt used up do not count against the next one (they used to, so the first FEEDBACK on a
+        redone item was already "over the limit"). A superior's ``revise`` ruling gives the attempt one more
+        set of feedback rounds; rejects are bounded over the whole item."""
+        feedbacks = rejects = revises = 0
+        for e in self.envelopes:
+            if e.work_item != work_item:
+                continue
+            if e.type == MsgType.WORK_ORDER or (e.type == MsgType.TASK and e.payload.get("kind", "work") == "work"):
+                feedbacks = revises = 0
+            elif e.type == MsgType.ARBITRATION and e.payload.get("reviewer") == reviewer:
+                if e.payload.get("decision") == "revise":
+                    feedbacks, revises = 0, revises + 1
+            elif (e.type == MsgType.REVIEW and e.sender == reviewer and scope_of(e) == WORK_SCOPE
+                  and "conflict" not in e.payload):
+                if e.verdict == Verdict.FEEDBACK:
+                    feedbacks += 1
+                elif e.verdict == Verdict.REJECT:
+                    rejects += 1
+                    feedbacks = revises = 0
+        return feedbacks, rejects, revises
+
     def approved_reply(self, env_id: str) -> Envelope | None:
         """The APPROVE review answering ``env_id`` (plan/proposal approvals)."""
         for e in self.replies_to(env_id):

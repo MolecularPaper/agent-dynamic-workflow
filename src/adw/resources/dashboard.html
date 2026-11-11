@@ -95,6 +95,7 @@
   const STATE_LABEL = {
     in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
     paused_usage_limit: ["사용량 한도 정지", "warn"], paused_provider_retry: ["프로바이더 재시도 대기", "warn"],
+    blocked: ["배달 실패로 정지", "bad"], stalled: ["멈춤(대기 메시지 없음)", "bad"],
     finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
     unknown: ["미로드", "muted"],
   };
@@ -220,6 +221,8 @@
     return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
       <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
       runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state, r.paused_provider)}
+        ${r.paused_until ? `<span class="chip warn">재개 ${when(r.paused_until)}</span>` : ""}${r.dead_letters ? `<span class="chip bad">배달 실패 ${r.dead_letters}</span>` : ""}
+        ${r.checks_passed === false ? '<span class="chip bad">검증 실패</span>' : ""}${(r.unresolved_work_orders || []).length ? `<span class="chip warn">미해결 ${r.unresolved_work_orders.length}</span>` : ""}
         ${r.errors ? `<span class="chip bad">오류 ${r.errors}</span>` : ""}${r.escalations ? `<span class="chip warn">에스컬레이션 ${r.escalations}</span>` : ""}</td>
         <td>${esc((r.directive || "").slice(0, 120))}</td><td><code>${esc(r.base_branch || "")}</code></td><td>${esc(r.requested_by || "")}</td>
         <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
@@ -273,6 +276,14 @@
       <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
         <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
         <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
+    const dead = (d.dead_letter_rows || []).length ? `<section class="panel"><h2>배달 실패 메시지 <span class="chip bad">${d.dead_letter_rows.length}</span></h2>
+      <p class="muted">모든 시도가 실패해 자동으로 다시 처리하지 않는 메시지입니다. 원인을 고친 뒤 재전달하면 시도 횟수가 새로 시작됩니다.</p>
+      <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>작업 항목</th><th class="num">시도</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
+      d.dead_letter_rows.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
+        <td><code>${esc(m.work_item || "")}</code></td><td class="num">${m.attempts || ""}</td><td>${esc((m.error || "").slice(0, 300))}</td>
+        <td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
+    const rulings = (d.arbitration_rows || []).length ? `<h3>검토 한도 중재</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${when(a.ts)}</span> <code>${esc(a.sender)}</code>
+        <code>${esc(a.work_item || "")}</code> <span class="chip ${a.decision === "accept" ? "ok" : a.decision === "redo" ? "bad" : "warn"}">${esc(a.decision || "")}</span> ${esc(a.summary)}</li>`).join("") + "</ul>" : "";
     const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th><th>브랜치</th><th>갱신</th></tr></thead><tbody>` +
       d.work_item_rows.map((w) => `<tr class="wi-depth-${Math.min(w.depth, 4)}"><td><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
         <td><span class="chip ${w.approved ? "ok" : w.verdict === "REJECT" ? "bad" : w.verdict === "FEEDBACK" ? "warn" : ""}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td>
@@ -283,6 +294,8 @@
     const list = (rows, empty) => rows.length ? "<ul>" + rows.map((e) => `<li><span class="muted">${when(e.ts)}</span> <code>${esc(e.sender)}</code>${e.work_item ? ` <code>${esc(e.work_item)}</code>` : ""}: ${esc(e.summary)}</li>`).join("") + "</ul>" : `<p class="muted">${empty}</p>`;
     const report = d.final_report ? `<section class="panel"><h2>최종 보고 · ${esc(d.final_report.title || "")}</h2><pre>${esc(d.final_report.summary || "")}\n\n${esc(d.final_report.details || "")}</pre>
       ${(d.final_report.risks || []).length ? "<h3>위험</h3><ul>" + d.final_report.risks.map((r) => `<li>${esc(r)}</li>`).join("") + "</ul>" : ""}
+      ${d.final_report.checks_passed === false ? '<div class="msg err">최종 검증 명령이 실패한 상태로 종료되었습니다.</div>' : ""}
+      ${(d.final_report.unresolved_work_orders || []).length ? `<div class="msg err">검토 한도에서 미해결 사항을 남기고 닫힌 작업 지시서: ${d.final_report.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
       ${(d.final_report.checks || []).length ? "<h3>최종 검증</h3><pre>" + esc(JSON.stringify(d.final_report.checks, null, 1)) + "</pre>" : ""}
       ${d.final_report.delivery_error ? `<div class="msg err">전달 실패: ${esc(d.final_report.delivery_error)}</div>` : ""}</section>` : "";
     const types = [...new Set(d.messages.map((m) => m.type))].sort();
@@ -295,13 +308,13 @@
         <td><code>${esc(m.sender)}</code></td><td><code>${esc(m.to)}</code></td><td><code>${esc(m.work_item || "")}</code></td><td>${esc(m.summary)}</td>
         <td class="num">${m.usage ? usd(m.usage.usd) : ""}</td></tr>`).join("") + "</tbody></table>";
     const branches = d.branches.length ? "<ul>" + d.branches.map((b) => `<li><code>${esc(b.branch)}</code>${b.worktree ? ' <span class="chip">worktree</span>' : ""}</li>`).join("") + "</ul>" : '<p class="muted">브랜치가 없습니다(정리됨 또는 미시작).</p>';
-    return html + `<section class="panel"><h2><code>${esc(d.run)}</code> ${chip(d.state)}</h2>
+    return html + `<section class="panel"><h2><code>${esc(d.run)}</code> ${chip(d.state, d.paused_provider)}${d.paused_until ? ` <span class="chip warn">재개 ${when(d.paused_until)}</span>` : ""}</h2>
         <dl><dt>지시</dt><dd>${esc(d.directive)}</dd><dt>기준 브랜치</dt><dd><code>${esc(d.base_branch)}</code></dd><dt>요청자</dt><dd>${esc(d.requested_by || "")}</dd>
         <dt>시작 / 갱신</dt><dd>${when(d.started_at)} / ${when(d.updated_at)}</dd>
         <dt>비용</dt><dd>${usd(d.cost_usd)} (입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰${d.budget_increase_usd ? ` · 승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""})</dd></dl>${actions}</section>
-      ${question}${report}
+      ${question}${dead}${report}
       <div class="two"><section class="panel"><h2>작업 항목</h2>${items}</section><section class="panel"><h2>에이전트별 사용량</h2>${usage}</section></div>
-      <div class="two"><section class="panel"><h2>에스컬레이션</h2>${list(d.escalations, "없음")}<h3>오류</h3>${list(d.error_rows, "없음")}</section>
+      <div class="two"><section class="panel"><h2>에스컬레이션</h2>${list(d.escalations, "없음")}${rulings}<h3>오류</h3>${list(d.error_rows, "없음")}</section>
         <section class="panel"><h2>Director 메모</h2>${list(d.status_notes, "없음")}<h3>브랜치</h3>${branches}</section></div>
       <section class="panel"><h2>메시지</h2>${timeline}</section>
       <div class="two"><section class="panel"><h2>상태 문서</h2><pre>${esc(d.status_markdown)}</pre></section>
@@ -470,7 +483,8 @@
     document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.action, run = b.dataset.run;
       if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;
-      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, {}));
+      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a,
+                                                   b.dataset.message ? { message_id: b.dataset.message } : {}));
     }));
     document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
     bindApp(); bindSettings();

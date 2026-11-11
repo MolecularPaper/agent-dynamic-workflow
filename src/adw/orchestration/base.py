@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from adw.agents.executor import Check
+from adw.agents.prompting import render
+from adw.agents.schemas import ArbitrationDecision
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
 from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
 
@@ -21,6 +24,22 @@ def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "me
     contract: ``RunView.review_rounds`` does not count such reviews as feedback rounds, and the Leader turns
     it into a ConflictResolution task with ``sync_ref`` merged into the worker's tree."""
     return {"verdict": Verdict.FEEDBACK.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
+
+
+@dataclass
+class Ruling:
+    """A reviewer's verdict after the round limits were applied (``AgentHandler.enforce_limits``)."""
+
+    verdict: Verdict
+    comments: str
+    usage: Usage | None = None  # the spend the REVIEW message still has to carry (None: already recorded)
+    forced: bool = False  # taken at the review limit although the reviewer did not approve it
+    decided_by: str | None = None  # who decided at the limit (the reviewer itself, or its superior)
+
+    @property
+    def extra(self) -> dict[str, Any]:
+        """Payload keys for the REVIEW: reports and the final report tell forced approvals from real ones."""
+        return {"forced": True, "decided_by": self.decided_by} if self.forced else {}
 
 
 def routing_check(children: list[str], label: str) -> Check:
@@ -78,26 +97,118 @@ class AgentHandler:
         return Verdict.FEEDBACK
 
     async def enforce_limits(self, env: Envelope, view: RunView, work_item: str | None, reviewer: str,
-                             verdict: Verdict, comments: str, scope: str = "work",
-                             escalate_to: str = "log") -> tuple[Verdict, str]:
-        """Bound review loops: after the configured number of rounds the work is accepted with a note
-        and the superior is informed with an ESCALATION message."""
+                             verdict: Verdict, comments: str, scope: str = "work", escalate_to: str = "log", *,
+                             usage: Usage | None = None, superior: str | None = None,
+                             required_changes: list[str] | None = None, inspect: str | None = None) -> Ruling:
+        """Bound review loops without turning a verdict into its opposite silently.
+
+        Below the limits the reviewer's verdict stands. At the limit (``workflow.max_feedback_rounds`` FEEDBACK
+        rounds in the current attempt, ``workflow.max_rejects`` REJECTs on the item):
+
+        - a review of work with a ``superior``: the superior rules in one turn (``_arbitrate``): accept the
+          submission as it is, send binding instructions and one more set of rounds (``revise``, once per
+          attempt), or restart the work (``redo``, while rejects are left). The second test run accepted 277
+          submissions at this point on its own, among them reviews that said "Do not merge"; the superior
+          then rejected the merged result and the same work order went out again, round after round.
+        - a review of work without a superior (the Director), or when neither revise nor redo is left: accepted
+          with the open issues, marked ``forced`` so the final report lists the item as unresolved.
+        - a plan: taken as it is (the result is reviewed again when it is delivered).
+        - a proposal for a new team or worker, or an organization change: declined (REJECT). Nothing is
+          created or changed that its reviewer did not approve.
+
+        ``usage`` is the spend of the review turn: it comes back on the ``Ruling`` for the REVIEW to carry,
+        unless a superior was consulted, in which case it is recorded on the ESCALATION that precedes the
+        ruling (if the superior's turn hits a usage limit, the review turn's spend is not lost with it).
+        ``workflow.review_limit_action: accept`` keeps the former behaviour (every scope is accepted)."""
         wf = self.rt.cfg.workflow
         if verdict == Verdict.APPROVE:
-            return verdict, comments
-        subject = proposal_subject(env) if scope == "proposal" else None
-        feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK, subject=subject)
-        rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT, subject=subject)
+            return Ruling(verdict, comments, usage)
+        legacy = wf.review_limit_action == "accept"
+        if scope == WORK_SCOPE and not legacy:
+            feedbacks, rejects, revises = view.attempt_rounds(work_item, reviewer)
+        else:
+            subject = proposal_subject(env) if scope == "proposal" else None
+            feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK, subject=subject)
+            rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT, subject=subject)
+            revises = 0
         exceeded = (verdict == Verdict.FEEDBACK and feedbacks >= wf.max_feedback_rounds) or (
             verdict == Verdict.REJECT and rejects >= wf.max_rejects
         )
         if not exceeded:
-            return verdict, comments
-        note = (f"Review limit reached ({feedbacks} feedback / {rejects} reject rounds). "
-                f"Accepted with open issues: {comments}")
-        await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
-                           reply_to=env.id, summary=note, payload={"open_issues": comments, "scope": scope})
-        return Verdict.APPROVE, note
+            return Ruling(verdict, comments, usage)
+        rounds = f"{feedbacks} feedback / {rejects} reject rounds"
+        if scope in ("proposal", "org") and not legacy:
+            note = f"Review limit reached ({rounds}). Not approved: {comments}"
+            await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
+                               reply_to=env.id, summary=note,
+                               payload={"open_issues": comments, "scope": scope, "declined": True})
+            return Ruling(Verdict.REJECT, note, usage, decided_by=reviewer)
+        options = (["revise"] if revises < 1 else []) + (["redo"] if rejects < wf.max_rejects else [])
+        if scope != WORK_SCOPE or legacy or superior is None or not options:
+            note = f"Review limit reached ({rounds}). Accepted with open issues: {comments}"
+            await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
+                               reply_to=env.id, summary=note,
+                               payload={"open_issues": comments, "scope": scope, "forced": True})
+            return Ruling(Verdict.APPROVE, note, usage, forced=True, decided_by=reviewer)
+        return await self._arbitrate(env, view, work_item or "", reviewer, superior, verdict, comments,
+                                     required_changes or [], options, rounds, usage, inspect)
+
+    async def _arbitrate(self, env: Envelope, view: RunView, work_item: str, reviewer: str, superior: str,
+                         verdict: Verdict, comments: str, required_changes: list[str], options: list[str],
+                         rounds: str, usage: Usage | None, inspect: str | None) -> Ruling:
+        """One turn of the reviewer's superior that ends a review at its round limit (see ``enforce_limits``)."""
+        ctx = await self.rt.context(env.run)
+        escalation = await self.rt.send(
+            env.run, MsgType.ESCALATION, reviewer, "log", work_item=work_item, reply_to=env.id, usage=usage,
+            summary=f"Review limit reached ({rounds}); {superior} decides. Reviewer's verdict: {verdict.value}: "
+                    f"{comments}",
+            payload={"open_issues": comments, "scope": WORK_SCOPE, "arbitration": True, "superior": superior,
+                     "verdict": verdict.value, "required_changes": required_changes})
+        asked = view.last(MsgType.WORK_ORDER, work_item=work_item) or view.last(MsgType.TASK, work_item=work_item)
+        allowed = ["accept", *options]
+        prompt = render(f"The review of {work_item} reached its round limit ({rounds}) without an approval. You "
+                        f"are the superior of the reviewer ({reviewer}). End the disagreement with one decision.", [
+            ("What was asked", asked.payload if asked else None),
+            ("The submission under review", env.payload),
+            ("The reviewer's last verdict", {"verdict": verdict.value, "comments": comments,
+                                             "required_changes": required_changes}),
+            ("The rounds so far", history_of(view, work_item, (MsgType.SUBMISSION, MsgType.REVIEW))),
+            ("How to inspect the work", inspect),
+            ("Your decision", f"One of {allowed}.\n"
+                              "- accept: the submission is good enough for what was asked, or what is left is "
+                              "minor; it is merged as it is and the open issues are recorded.\n"
+                              + ("- revise: the work is close but the rounds went in circles; give the complete, "
+                                 "concrete steps that settle it (they bind both sides) and the submitter gets one "
+                                 "more set of rounds.\n" if "revise" in options else "")
+                              + ("- redo: the approach is wrong; the work is discarded and restarted with your "
+                                 "instructions.\n" if "redo" in options else "")
+                              + "Decide from the work itself, not from the number of rounds."),
+        ])
+
+        async def check(decision: ArbitrationDecision) -> str | None:
+            if decision.decision not in allowed:
+                return f"decision must be one of {allowed}"
+            if decision.decision != "accept" and not decision.instructions.strip():
+                return "give the instructions the submitter must follow"
+            return None
+
+        decision, spent = await self.rt.llm(ctx, superior, "arbitrate", prompt, ArbitrationDecision,
+                                            work_item=work_item, check=check)
+        await self.rt.send(env.run, MsgType.ARBITRATION, superior, "log", work_item=work_item,
+                           reply_to=escalation.id, usage=spent,
+                           summary=f"{decision.decision}: {decision.instructions or decision.rationale}"[:1500],
+                           payload={"decision": decision.decision, "instructions": decision.instructions,
+                                    "rationale": decision.rationale, "reviewer": reviewer, "submission": env.id})
+        if decision.decision == "accept":
+            return Ruling(Verdict.APPROVE,
+                          f"Accepted by {superior} at the review limit ({rounds}). Open issues: "
+                          f"{decision.instructions or comments}", forced=True, decided_by=superior)
+        if decision.decision == "revise":
+            return Ruling(Verdict.FEEDBACK,
+                          f"Binding instructions from {superior} (the review reached its round limit; do exactly "
+                          f"this, it settles the earlier comments):\n{decision.instructions}", decided_by=superior)
+        return Ruling(Verdict.REJECT, f"{superior} decided to restart this work: {decision.instructions}",
+                      decided_by=superior)
 
 
 def history_of(view: RunView, work_item: str, types: tuple[MsgType, ...] | None = None) -> list[dict]:

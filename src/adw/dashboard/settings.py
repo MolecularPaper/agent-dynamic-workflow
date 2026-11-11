@@ -69,6 +69,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "workflow.review_limit_action": ("검토 한도 도달 시 처리", "arbitrate: 상위자가 수락·수정 지시·재작업 중 하나로 결정. accept: 미해결 사항을 남기고 수락(이전 방식)"),
     "workflow.tool_repeat_limit": ("동일 도구 호출 반복 한도", "파일 변경 없이 같은 호출을 이 횟수보다 많이 반복하면 오류로 응답한다. 0이면 사용 안 함"),
     "workflow.tool_idle_limit": ("변경 없는 호출 경고 한도", "Worker가 파일 변경 없이 이 횟수만큼 호출하면 결과에 경고를 덧붙인다. 0이면 사용 안 함"),
+    "workflow.ownership": ("파일 소유권", "enforce: 한 계획 안의 작업들이 바꿀 경로를 선언하고, 겹치면 선후 관계를 두며, Worker는 자기 작업 경로 밖의 변경을 제출할 수 없다. off: 제한 없음"),
     "workflow.failover_after_minutes": ("모델 대체 기준 대기(분)", "프로바이더가 이 시간 이상 대기를 요구하면 해당 모델을 배정에서 제외하고 에이전트를 다른 모델로 옮긴다. 0이면 사용 안 함"),
     "workflow.failover_on_usage_limit": ("사용량 한도 시 모델 대체", "구독 사용량 한도로 정지된 프로바이더의 부서·팀 에이전트를 다른 모델로 옮긴다. 한도가 풀려도 되돌리지 않는다"),
     "logging": ("로깅", ""),

@@ -23,7 +23,13 @@ def open_questions(view: RunView) -> list[Envelope]:
 
 
 def run_state(view: RunView, paused_for_limit: bool = False) -> str:
-    """cancelled | finished | waiting_answer | paused_budget | paused_usage_limit | in_progress."""
+    """cancelled | finished | waiting_answer | paused_budget | paused_usage_limit | blocked | stalled |
+    in_progress.
+
+    ``blocked``: the only messages left are dead letters (every attempt failed; the operator redelivers them).
+    ``stalled``: the run is not finished and has no unprocessed message at all, so nothing can happen any
+    more. A handler posts what follows from a message before that message is acked, so a live run always has
+    one pending; this state is a lost message, never a quiet moment."""
     if view.cancelled:
         return "cancelled"
     if view.finished:
@@ -33,6 +39,10 @@ def run_state(view: RunView, paused_for_limit: bool = False) -> str:
         return "paused_budget" if questions[-1].payload.get("kind") == "budget" else "waiting_answer"
     if paused_for_limit:
         return "paused_usage_limit"
+    if not view.unacked_actionable():
+        return "stalled"
+    if not view.pending():
+        return "blocked"
     return "in_progress"
 
 
@@ -81,7 +91,8 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
 
 
 def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
-                paused_kind: str = "usage_limit", items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                paused_kind: str = "usage_limit", items: list[dict[str, Any]] | None = None,
+                paused_until: str | None = None) -> dict[str, Any]:
     """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
 
     ``paused_for_limit`` says the run only waits for a provider: a plan's usage limit (``paused_usage_limit``)
@@ -100,6 +111,9 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         "run": run, "loaded": True, "state": state,
         # named only while the pause is what the run waits for (an open question outranks it in run_state)
         "paused_provider": paused_provider if state in ("paused_usage_limit", "paused_provider_retry") else None,
+        # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
+        "paused_until": paused_until if state in ("paused_usage_limit", "paused_provider_retry") else None,
+        "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
         "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
         "requested_by": directive.payload.get("requested_by"),
@@ -113,18 +127,23 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         "open_question": ({**envelope_row(questions[-1]),
                            "kind": questions[-1].payload.get("kind", "clarification")} if questions else None),
         "pr_url": report.payload.get("pr_url") if report else None,
+        "checks_passed": report.payload.get("checks_passed") if report else None,
+        "unresolved_work_orders": report.payload.get("unresolved_work_orders", []) if report else [],
+        "forced_approvals": sum(1 for e in view.of_type(MsgType.REVIEW) if e.payload.get("forced")),
+        "arbitrations": len(view.of_type(MsgType.ARBITRATION)),
     }
 
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
                paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = "usage_limit",
-               message_limit: int = 200) -> dict[str, Any]:
+               message_limit: int = 200, paused_until: str | None = None) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
     detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
-                         paused_kind=paused_kind, items=items)
+                         paused_kind=paused_kind, items=items, paused_until=paused_until)
     if not detail["loaded"]:
         return detail
     report = view.last(MsgType.FINAL_REPORT)
+    failures = view.failures()
     answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
     detail.update({
         "work_item_rows": items,
@@ -132,9 +151,15 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
         "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", "clarification")}
                       for q in view.of_type(MsgType.QUESTION)],
         "escalations": [envelope_row(e) for e in view.of_type(MsgType.ESCALATION)],
+        "arbitration_rows": [{**envelope_row(e), "decision": e.payload.get("decision"),
+                              "reviewer": e.payload.get("reviewer")} for e in view.of_type(MsgType.ARBITRATION)],
+        "dead_letter_rows": [{**envelope_row(m.envelope), **{k: v for k, v in failures.get(m.envelope.id, {}).items()
+                                                               if k in ("attempts", "error")}}
+                             for m in view.dead_letters()],
         "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-20:]],
         "error_rows": [envelope_row(e) for e in view.of_type(MsgType.ERROR)],
         "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
+                                                              "checks_passed", "unresolved_work_orders",
                                                               "pr_url", "delivery_error")} if report else None),
         "messages": [envelope_row(e) for e in view.envelopes[-message_limit:]],
         "branches": branches,

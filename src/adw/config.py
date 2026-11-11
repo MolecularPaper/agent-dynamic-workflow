@@ -102,6 +102,11 @@ class WorkflowConfig(BaseModel):
     # A model whose provider names a wait of at least this many minutes (a spent daily quota) is taken out of
     # the routing until then and its Department and Team agents move to the next eligible model. 0: never.
     failover_after_minutes: float = Field(default=15.0, ge=0, allow_inf_nan=False)
+    # enforce: the parts of one plan (work orders, department orders, team assignments, worker tasks) declare
+    # the paths they change; two parts that share a path must be ordered by a dependency, a part is issued when
+    # what it depends on is merged, and a Worker cannot submit changes outside its task's paths. off: plans
+    # are free-form and parallel parts may edit the same file (the merge then fails and is resolved by a task).
+    ownership: Literal["off", "enforce"] = "enforce"
     # Also move agents when a plan usage limit (e.g. the Claude subscription) pauses a provider. Off by
     # default: the move is kept after the limit resets, and the next eligible model is usually a weaker one.
     failover_on_usage_limit: bool = False

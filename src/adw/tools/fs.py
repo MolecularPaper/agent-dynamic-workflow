@@ -117,6 +117,27 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
         f.unlink()
         return f"deleted {path}"
 
+    async def revert_file(path: str) -> str:
+        """Undo this task's change to one file: back to the committed version, or gone when it is new."""
+        f = box.resolve(path, write=True)
+        rel = f.relative_to(box.root).as_posix()
+
+        async def git(*args: str) -> tuple[int, str]:
+            proc = await asyncio.create_subprocess_exec(
+                "git", *args, cwd=str(box.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out, _ = await proc.communicate()
+            return proc.returncode or 0, out.decode("utf-8", "replace").strip()
+
+        tracked, _ = await git("cat-file", "-e", f"HEAD:{rel}")
+        if tracked == 0:
+            code, out = await git("checkout", "HEAD", "--", rel)
+            return f"reverted {path} to the committed version" if code == 0 else f"error: {out}"
+        if not f.exists():
+            return f"error: {path} does not exist"
+        await git("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", rel)
+        f.unlink()
+        return f"removed {path} (it was new in this task)"
+
     tools = [
         Tool("read_file", "Read a text file of the repository with line numbers.",
              schema({"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, ["path"]),
@@ -134,5 +155,8 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
                  schema({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}),
                  edit_file, writes=True),
             Tool("delete_file", "Delete a file.", schema({"path": {"type": "string"}}), delete_file, writes=True),
+            Tool("revert_file", "Undo your change to one file: restore the committed version, or remove the file "
+                                "when you created it. Use it for files outside the paths of your task.",
+                 schema({"path": {"type": "string"}}), revert_file, writes=True),
         ]
     return tools
