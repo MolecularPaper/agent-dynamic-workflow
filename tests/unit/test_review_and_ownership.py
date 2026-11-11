@@ -8,6 +8,10 @@ parts of a plan declare their paths: parts that share one are ordered, and a wor
 
 from __future__ import annotations
 
+import copy
+
+import pytest
+
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
@@ -630,3 +634,18 @@ async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_repor
     report = view.last(MsgType.FINAL_REPORT)
     assert report is not None and report.payload["checks_passed"] is False and report.payload["checks"][0]["exit_code"] == 1
     assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 1
+
+
+async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_division_exists(repo):
+    """PR #14 review: without a ``develop`` department the order fell back to the first division of the registry,
+    which is HR in the seeded organization. The runtime does not let ``develop`` go (it is a required
+    department), so this takes a registry edited by hand."""
+    rt, messenger, run, ctx = await team_run(repo, Script())
+    fix_division = rt.handlers["director"]._fix_division
+    assert ctx.org.divisions[0].id == "hr" and fix_division(ctx.org) == "engineering"
+    with pytest.raises(ValueError, match="required departments would be removed"):
+        await rt.apply_org(ctx, lambda org: org.merge_departments(["develop"], "build", "Build", "code"), "merged")
+    edited = copy.deepcopy(ctx.org)
+    edited.department("develop").id = "build"
+    assert not edited.has_department("develop") and fix_division(edited) not in ("hr", None)
+    assert fix_division(edited) == next(d.id for d in edited.divisions if d.id != "hr")

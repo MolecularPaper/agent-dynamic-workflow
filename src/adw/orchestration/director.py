@@ -328,6 +328,17 @@ class DirectorAgent(AgentHandler):
                                     "delivery_error": delivery_error})
         await self.cleanup(ctx)
 
+    @staticmethod
+    def _fix_division(org) -> str:
+        """Who gets the order to fix failing checks: the division of the ``develop`` department. ``develop`` is
+        a required department (``apply_org`` refuses a change that removes it), so the fallback is only reached
+        with a registry edited by hand; even then the order does not go to HR, which heads the division list
+        of the seeded registry, while another division exists."""
+        for division in org.divisions:
+            if any(dept.id == "develop" for dept in org.departments_of(division.id)):
+                return division.id
+        return next((d.id for d in org.divisions if d.id != HR_DIVISION), org.divisions[0].id)
+
     async def _order_check_fix(self, ctx: RunContext, view, failed: list) -> bool:
         """With ``checks.gate``: order the fix of failing final checks instead of reporting them. The commands,
         exit codes and output tails are the work order's objective, so "done" is decided by the commands and
@@ -338,9 +349,7 @@ class DirectorAgent(AgentHandler):
         if not cfg.gate or rounds >= cfg.max_fix_rounds:
             return False
         orders = await self.plan_orders(ctx)
-        division = next((d.id for d in ctx.org.divisions
-                         if any(dept.id == "develop" for dept in ctx.org.departments_of(d.id))),
-                        ctx.org.divisions[0].id)
+        division = self._fix_division(ctx.org)
         failures = "\n\n".join(f"$ {c['command']}\nexit code {c['exit_code']}\n{c['output'][-CHECK_FIX_OUTPUT:]}"
                                  for c in failed)
         order = {
