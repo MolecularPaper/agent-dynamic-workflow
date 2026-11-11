@@ -458,6 +458,10 @@ class Watchdog:
             self.log("the test is finished; nothing to do")
             return 0
         if not self.state["finished"] and not self.ensure_serve():
+            # The one state that needs a person must not be the one state nothing is reported in: the alert of
+            # ensure_serve lives in this process only, and the log is uploaded with a report. It is written when
+            # the runtime goes down (the fingerprint changes) and not again on every tick it stays down.
+            self.write_report({}, force=force_report)
             self.save()
             return 1
         overview = self.dash.overview() or {"runs": [], "health": {}}

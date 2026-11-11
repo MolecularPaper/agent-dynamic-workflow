@@ -422,8 +422,16 @@ def test_a_cancelled_run_is_started_again_and_a_dead_runtime_is_started(wd):
     dog.tick()
     assert state_of(dog)["milestones"]["M1"]["run"] == "r2"
     dog.dash.up = False
+    before = state_of(dog)["reports"]
     assert dog.tick() == 1 and dog.serve_calls() == ["start"]  # it did not come up: reported, the tick ends
     assert any("런타임이" in a for a in dog.alerts)
+    # PR #14 review: the alert reaches the progress reports, not only this process and the host's log
+    state = state_of(dog)
+    assert state["reports"] == before + 1
+    written = sorted((dog.dir / "reports").glob(f"{state['reports']:04d}-*.md"))
+    assert len(written) == 1 and "런타임이" in written[0].read_text(encoding="utf-8")
+    assert dog.tick() == 1 and state_of(dog)["reports"] == before + 1  # still down: not a report per tick
+    assert dog.tick(True) == 1 and state_of(dog)["reports"] == before + 2  # asked for (--once-report): written
 
 
 def test_at_the_end_of_the_window_the_run_is_cancelled_the_last_report_written_and_the_runtime_stopped(wd, repo):
