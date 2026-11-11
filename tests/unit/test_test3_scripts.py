@@ -100,6 +100,7 @@ def fake_game(colours: int = 2):
 def test_three_platform_archives_are_checked_and_what_was_not_run_is_said(tmp_path, monkeypatch):
     vb = load("verify_build")
     monkeypatch.setattr(vb, "run", fake_game())
+    monkeypatch.setattr(vb.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(vb, "wine_binary", lambda: "/usr/bin/wine64")
     monkeypatch.setattr(vb.shutil, "which", lambda name: f"/usr/bin/{name}")
     result = vb.verify(make_dist(tmp_path), tmp_path / "shots")
@@ -112,10 +113,16 @@ def test_three_platform_archives_are_checked_and_what_was_not_run_is_said(tmp_pa
     monkeypatch.setattr(vb, "wine_binary", lambda: None)
     windows = vb.verify(tmp_path / "dist")["windows"]
     assert windows["passed"] and windows["executed"] is False and "was not run" in windows["note"]
+    # on an arm64 host neither x86_64 build can be started: both are format-checked and marked as not run
+    monkeypatch.setattr(vb.platform, "machine", lambda: "aarch64")
+    result = vb.verify(tmp_path / "dist")
+    assert result["passed"] and result["linux"]["executed"] is False and result["windows"]["executed"] is False
+    assert "not x86_64" in result["linux"]["note"]
 
 
 def test_missing_platforms_blank_pictures_and_unsafe_archives_fail(tmp_path, monkeypatch):
     vb = load("verify_build")
+    monkeypatch.setattr(vb.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(vb, "wine_binary", lambda: None)
     monkeypatch.setattr(vb, "run", fake_game(colours=1))
     result = vb.verify(make_dist(tmp_path / "a", mac_archs=("arm64",), frameworks=("libglfw.3.dylib",)))

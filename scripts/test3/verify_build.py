@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import shutil
 import sys
 import tarfile
@@ -78,6 +79,16 @@ def wine_binary() -> str | None:
     return "/usr/lib/wine/wine64" if Path("/usr/lib/wine/wine64").exists() else None
 
 
+def host_runs_x86_64() -> bool:
+    """The Linux and Windows builds are x86_64 programs: an arm64 host (a free Ampere machine) cannot start them
+    without an emulator, and a build that was not run must not be reported as run."""
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
+NOT_X86 = ("this host is not x86_64, so the x86_64 build was checked by format only and was not run (install "
+           "qemu-user with binfmt, or verify on an x86_64 machine)")
+
+
 def run_game(prefix: list[str], exe: Path, shots: Path | None, label: str, env: dict[str, str]) -> dict:
     """Run the simulation without a window and take one off-screen picture; returns what happened."""
     out: dict = {"executed": True}
@@ -131,6 +142,9 @@ def check_linux(dist: Path, work: Path, shots: Path | None) -> dict:
     icd = lavapipe_icd()
     if entry["problems"]:
         return entry
+    if not host_runs_x86_64():
+        entry.update({"executed": False, "note": NOT_X86})
+        return entry
     exe.chmod(0o755)
     entry.update(run_game([], exe, shots, "linux", {"VK_ICD_FILENAMES": icd} if icd else {}))
     return entry
@@ -149,6 +163,9 @@ def check_windows(dist: Path, work: Path, shots: Path | None) -> dict:
                    "problems": [] if (fmt, archs) == ("pe", ["x86_64"]) else [f"expected a PE x86_64 executable, found {fmt} {archs}"]}
     wine, icd = wine_binary(), lavapipe_icd()
     if entry["problems"]:
+        return entry
+    if not host_runs_x86_64():
+        entry.update({"executed": False, "note": NOT_X86})
         return entry
     if wine is None or shutil.which("xvfb-run") is None:
         entry.update({"executed": False, "note": "Wine or xvfb-run is not installed on this host: the Windows build "
