@@ -31,9 +31,12 @@ from adw.domain.envelope import MsgType
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.llm.base import (
+    AgentLoopOutcome,
+    AgentLoopProvider,
     ChatMessage,
     CompletionRequest,
     ProviderExhaustedError,
+    TokenUsage,
     TransientLLMError,
     TurnLimitError,
 )
@@ -350,6 +353,50 @@ async def test_a_turn_that_keeps_repeating_one_call_is_ended_early(tmp_path):
     assert len(provider.calls) == 8  # three real calls, five blocked ones; not all 40 steps
     last = provider.calls[-1].messages[-1]
     assert last.is_error and "already made" in last.content
+
+
+async def test_a_retried_session_starts_with_a_fresh_tool_loop_guard(tmp_path):
+    """PR #14 review: a loop provider's retry is a new session that knows none of the earlier tool results, so the
+    calls of the failed attempts must not count as repeats and block its first look at the worktree."""
+    (tmp_path / "a.py").write_text("x = 1\n")
+    box = ToolBox("wkr:x", fs_tools(tmp_path, writable=True))
+    results: list[tuple[int, str, bool]] = []
+
+    class TwoLooksPerSession(AgentLoopProvider):
+        name = "p"
+        attempts = 0
+
+        async def run_agent(self, *, handlers, done, **_):
+            self.attempts += 1
+            by_name = {h.spec.name: h for h in handlers}
+            for _ in range(2):
+                text, is_error = await by_name["list_files"].call({"pattern": "*"})
+                results.append((self.attempts, text, is_error))
+            if self.attempts < 3:
+                raise TransientLLMError("529 overloaded")
+            await by_name["submit"].call({"verdict": "APPROVE", "comments": "ok"})
+            return AgentLoopOutcome(usage=TokenUsage(1, 1))
+
+    provider = TwoLooksPerSession()
+    run = executor(provider, tool_repeat_limit=3, tool_idle_limit=0)
+    decision, _ = await run.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision, toolbox=box)
+    assert decision.verdict == "APPROVE" and provider.attempts == 3
+    assert [(attempt, is_error) for attempt, _, is_error in results] == [(n, False) for n in (1, 1, 2, 2, 3, 3)]
+    assert all("a.py" in text for _, text, _ in results)
+
+    # within one session the limit still holds
+    class OneSession(AgentLoopProvider):
+        name = "p"
+
+        async def run_agent(self, *, handlers, done, **_):
+            by_name = {h.spec.name: h for h in handlers}
+            seen = [await by_name["list_files"].call({"pattern": "*"}) for _ in range(5)]
+            assert [is_error for _, is_error in seen] == [False, False, False, True, True]
+            await by_name["submit"].call({"verdict": "APPROVE", "comments": "ok"})
+            return AgentLoopOutcome(usage=TokenUsage(1, 1))
+
+    await executor(OneSession(), tool_repeat_limit=3, tool_idle_limit=0).run(
+        agent="a", model="m", system="s", prompt="p", output=ReviewDecision, toolbox=box)
 
 
 # ---------------------------------------------------------------------------- budget questions and cancellation

@@ -114,6 +114,12 @@ class ToolLoopGuard:
         self.idle = 0
         self.blocked = 0
 
+    def reset(self) -> None:
+        """Forget every call seen so far: the agent starts over without the earlier results (a new session)."""
+        self.counts.clear()
+        self.idle = 0
+        self.blocked = 0
+
     def block(self, name: str, args: dict[str, Any]) -> str | None:
         """The error to return instead of running the call, or None to run it."""
         if not self.repeat_limit or name == SUBMIT:
@@ -317,6 +323,9 @@ class AgentExecutor:
 
         attempt = 0
         while not final:
+            # each attempt is a new session that starts from the prompt and has none of the earlier tool results;
+            # counting its first calls as repeats would refuse it results it never received
+            guard.reset()
             try:
                 async with self._sem(info.provider):
                     outcome = await provider.run_agent(model=model, system=system, prompt=prompt, handlers=handlers,
