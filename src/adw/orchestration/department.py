@@ -62,6 +62,10 @@ class PlannerAgent(AgentHandler):
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         existing = {t.id: t.specialty for t in dept.teams}
         enforce = self.rt.cfg.workflow.ownership == "enforce"
+        # HR declined a new team for this work order: the plan uses the teams the department has. Without this
+        # the next plan may propose another new team, under another name, and the proposals never end.
+        declined = [e.payload.get("team") for e in view.of_type(MsgType.REVIEW)
+                    if e.work_item == wi and e.sender == "hr" and e.verdict == Verdict.REJECT and "team" in e.payload]
 
         async def check(plan: DeptPlan) -> str | None:
             if not plan.assignments:
@@ -77,6 +81,9 @@ class PlannerAgent(AgentHandler):
                     return str(exc)
                 if a.team not in existing and a.new_team is None:
                     return f"team {a.team!r} does not exist; provide new_team or use one of {list(existing)}"
+                if a.team not in existing and declined and existing:
+                    return (f"a new team ({declined[-1]}) was declined for this work order; assign the work to "
+                            f"the existing teams {list(existing)}")
             problem = validate_dag({a.team: list(a.depends_on) for a in plan.assignments})
             if not problem and enforce:
                 problem = ownership_problem({a.team: (a.paths, list(a.depends_on)) for a in plan.assignments}, "team")
@@ -243,8 +250,11 @@ class ManagerAgent(AgentHandler):
         ])
         decision, usage = await self.rt.llm(ctx, env.to, "manager_review_worker", prompt, ReviewDecision,
                                             work_item=env.work_item)
+        dept_id, team_id = str(env.payload.get("team_path", "/")).split("/", 1)
+        dept = ctx.org.department(dept_id) if ctx.org.has_department(dept_id) else None
+        staffed = bool(dept and dept.has_team(team_id) and dept.team(team_id).workers)
         ruling = await self.enforce_limits(env, view, env.work_item, env.to, decision.verdict, decision.comments,
-                                           scope="proposal", usage=usage)
+                                           scope="proposal", usage=usage, needed=not staffed)
         verdict, comments, usage = ruling.verdict, ruling.comments, ruling.usage
         if verdict == Verdict.APPROVE:
             await self.rt.send(env.run, MsgType.WORKER_PROPOSAL, env.to, "hr", work_item=env.work_item,

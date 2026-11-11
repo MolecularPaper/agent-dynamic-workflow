@@ -218,6 +218,95 @@ async def test_a_new_worker_nobody_approved_is_not_created_at_the_limit(repo):
     assert [t["worker"] for t in plan.payload["tasks"]] == ["alice"]
 
 
+async def test_the_first_worker_of_a_team_is_created_at_the_limit_instead_of_proposed_again_forever(repo):
+    """PR #14 review: a team without a worker can only answer a declined proposal with another proposal, so
+    declining at the limit turned a path that ended (the forced approval) into a loop that only the budget
+    stopped. A proposal the work cannot go on without is accepted at the limit, and its REJECTs are counted
+    over every proposal of the work order: a new worker id does not start the count again."""
+    spec = {"name": "Tom", "specialty": "build", "persona": "p", "rationale": "nobody is on the team yet"}
+    twi = "W1/develop/tools"
+
+    async def propose(rt, run, worker, to=MGR, sender="ldr:develop/tools", **extra):
+        return await rt.send(run, MsgType.WORKER_PROPOSAL, sender, to, work_item=twi,
+                             payload={"worker": worker, "spec": spec, "team_path": "develop/tools", **extra})
+
+    # FEEDBACK round after round on one proposal
+    script = Script(manager_review_worker={"verdict": "FEEDBACK", "comments": "say more about the persona"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await rt.apply_org(ctx, lambda org: org.add_team("develop", "tools", "Tools", "build"), "an empty team")
+    for _ in range(3):
+        proposal = await propose(rt, run, "tom")
+        await rt.handlers["mgr"].on_worker_proposal(proposal)
+    view = await view_of(messenger, run)
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.FEEDBACK] * 3
+    await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, "tom"))
+    view = await view_of(messenger, run)
+    forwarded = view.of_type(MsgType.WORKER_PROPOSAL)[-1]
+    assert forwarded.to == "hr" and "Accepted with open issues" in forwarded.payload["manager_comments"]
+    assert view.of_type(MsgType.ESCALATION)[-1].payload["forced"] and script.count("manager_review_worker") == 4
+
+    # REJECT after REJECT, each answered with a proposal under another name
+    script.turns["manager_review_worker"] = {"verdict": "REJECT", "comments": "no"}
+    twi = "W2/develop/tools"
+    for worker in ("ann", "ben"):
+        await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, worker))
+    view = await view_of(messenger, run)
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.REJECT] * 2
+    await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, "cat"))
+    view = await view_of(messenger, run)
+    assert view.of_type(MsgType.WORKER_PROPOSAL)[-1].to == "hr"
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.REJECT] * 2
+
+    # HR has the same bound: the third proposal creates the worker
+    script.turns["hr_review_worker"] = {"verdict": "REJECT", "comments": "no"}
+    for worker in ("ann", "ben"):
+        await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, worker, to="hr", sender=MGR))
+    assert not ctx.org.department("develop").team("tools").workers
+    await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, "cat", to="hr", sender=MGR))
+    assert [w.id for w in ctx.org.department("develop").team("tools").workers] == ["cat"]
+    review = (await view_of(messenger, run)).last(MsgType.REVIEW, work_item=twi)
+    assert review.verdict == Verdict.APPROVE and review.sender == "hr"
+
+    # with a worker on the team the next proposal can be declined again: the work can go on without it
+    await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, "dan", to="hr", sender=MGR))
+    review = (await view_of(messenger, run)).last(MsgType.REVIEW, work_item=twi)
+    assert review.verdict == Verdict.REJECT and [w.id for w in ctx.org.department("develop").team("tools").workers] == ["cat"]
+
+
+async def test_after_a_declined_team_the_plan_uses_the_teams_the_department_has(repo):
+    """The same loop one level up: HR declines a new team, the Manager asks for a new plan, and the plan must
+    not propose another new team under another name."""
+    new_team = {"name": "Render", "specialty": "graphics", "rationale": "r"}
+
+    def plan(request, step):
+        if step == 0:
+            return [("submit", {"summary": "s", "steps": ["x"], "assignments": [
+                {"team": "render", "objective": "draw", "paths": ["gfx"], "new_team": new_team}]})]
+        assert "a new team (gfx) was declined for this work order" in request.messages[-1].content
+        return [("submit", {"summary": "s", "steps": ["x"], "assignments": [
+            {"team": "ui", "objective": "draw", "paths": ["gfx"]}]})]
+
+    script = Script(planner_plan=plan, hr_review_team={"verdict": "REJECT", "comments": "an existing team fits"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await rt.send(run, MsgType.REVIEW, "hr", MGR, work_item=WI,
+                  payload={"verdict": "REJECT", "comments": "no", "scope": "proposal", "team": "gfx"})
+    request = await rt.send(run, MsgType.PLAN_REQUEST, MGR, "pln:develop", work_item=WI, payload={"note": "re-plan"})
+    await rt.handlers["pln"].plan(request)
+    sent = (await view_of(messenger, run)).last(MsgType.PLAN, work_item=WI)
+    assert [a["team"] for a in sent.payload["assignments"]] == ["ui"]
+
+    # a department without a team: its first team is created at the limit, whatever name the proposals carry
+    await rt.apply_org(ctx, lambda org: org.department("develop").teams.clear(), "no teams left")
+    assert not ctx.org.department("develop").teams
+    for team in ("gfx", "render"):
+        await rt.handlers["hr"].on_team_proposal(await rt.send(
+            run, MsgType.TEAM_PROPOSAL, MGR, "hr", work_item="W2/develop", payload={"team": team, "spec": new_team}))
+    assert not ctx.org.department("develop").teams
+    await rt.handlers["hr"].on_team_proposal(await rt.send(
+        run, MsgType.TEAM_PROPOSAL, MGR, "hr", work_item="W2/develop", payload={"team": "draw", "spec": new_team}))
+    assert [t.id for t in ctx.org.department("develop").teams] == ["draw"]
+
+
 async def test_an_organization_change_nobody_approved_is_not_applied_at_the_limit(repo):
     script = Script(director_review_org={"verdict": "FEEDBACK", "comments": "not justified"})
     rt, messenger, run, ctx = await team_run(repo, script)

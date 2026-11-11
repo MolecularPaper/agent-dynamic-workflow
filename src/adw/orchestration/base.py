@@ -99,7 +99,8 @@ class AgentHandler:
     async def enforce_limits(self, env: Envelope, view: RunView, work_item: str | None, reviewer: str,
                              verdict: Verdict, comments: str, scope: str = "work", escalate_to: str = "log", *,
                              usage: Usage | None = None, superior: str | None = None,
-                             required_changes: list[str] | None = None, inspect: str | None = None) -> Ruling:
+                             required_changes: list[str] | None = None, inspect: str | None = None,
+                             needed: bool = False) -> Ruling:
         """Bound review loops without turning a verdict into its opposite silently.
 
         Below the limits the reviewer's verdict stands. At the limit (``workflow.max_feedback_rounds`` FEEDBACK
@@ -115,6 +116,11 @@ class AgentHandler:
         - a plan: taken as it is (the result is reviewed again when it is delivered).
         - a proposal for a new team or worker, or an organization change: declined (REJECT). Nothing is
           created or changed that its reviewer did not approve.
+        - a proposal the work cannot go on without (``needed``: the first worker of a team, the first team of
+          a department): accepted with the open issues, marked ``forced``. Declining it leaves nobody to do
+          the work, the proposer can only propose again, and that loop would end at the budget alone. For the
+          same reason its REJECTs are counted over every proposal of the work item, not per proposed id: a
+          new name must not start the count again.
 
         ``usage`` is the spend of the review turn: it comes back on the ``Ruling`` for the REVIEW to carry,
         unless a superior was consulted, in which case it is recorded on the ESCALATION that precedes the
@@ -129,7 +135,8 @@ class AgentHandler:
         else:
             subject = proposal_subject(env) if scope == "proposal" else None
             feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK, subject=subject)
-            rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT, subject=subject)
+            rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT,
+                                         subject=None if needed else subject)
             revises = 0
         exceeded = (verdict == Verdict.FEEDBACK and feedbacks >= wf.max_feedback_rounds) or (
             verdict == Verdict.REJECT and rejects >= wf.max_rejects
@@ -137,7 +144,7 @@ class AgentHandler:
         if not exceeded:
             return Ruling(verdict, comments, usage)
         rounds = f"{feedbacks} feedback / {rejects} reject rounds"
-        if scope in ("proposal", "org") and not legacy:
+        if scope in ("proposal", "org") and not legacy and not needed:
             note = f"Review limit reached ({rounds}). Not approved: {comments}"
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
                                reply_to=env.id, summary=note,
