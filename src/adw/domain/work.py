@@ -13,6 +13,7 @@ Work item ids are hierarchical:
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage, Verdict
 
@@ -152,6 +153,31 @@ class RunView:
             rounds += 1
         return rounds
 
+    def attempt_rounds(self, work_item: str | None, reviewer: str) -> tuple[int, int, int]:
+        """``(feedback rounds of the current attempt, rejects ever, "revise" rulings of the current attempt)``
+        for the quality reviews ``reviewer`` gave on ``work_item`` (merge-conflict notices are not quality
+        rounds). An attempt starts when the item is issued or re-issued and after every REJECT: the rounds a
+        discarded attempt used up do not count against the next one (they used to, so the first FEEDBACK on a
+        redone item was already "over the limit"). A superior's ``revise`` ruling gives the attempt one more
+        set of feedback rounds; rejects are bounded over the whole item."""
+        feedbacks = rejects = revises = 0
+        for e in self.envelopes:
+            if e.work_item != work_item:
+                continue
+            if e.type == MsgType.WORK_ORDER or (e.type == MsgType.TASK and e.payload.get("kind", "work") == "work"):
+                feedbacks = revises = 0
+            elif e.type == MsgType.ARBITRATION and e.payload.get("reviewer") == reviewer:
+                if e.payload.get("decision") == "revise":
+                    feedbacks, revises = 0, revises + 1
+            elif (e.type == MsgType.REVIEW and e.sender == reviewer and scope_of(e) == WORK_SCOPE
+                  and "conflict" not in e.payload):
+                if e.verdict == Verdict.FEEDBACK:
+                    feedbacks += 1
+                elif e.verdict == Verdict.REJECT:
+                    rejects += 1
+                    feedbacks = revises = 0
+        return feedbacks, rejects, revises
+
     def approved_reply(self, env_id: str) -> Envelope | None:
         """The APPROVE review answering ``env_id`` (plan/proposal approvals)."""
         for e in self.replies_to(env_id):
@@ -199,3 +225,31 @@ class RunView:
 
     def unacked_actionable(self) -> list[StoredMessage]:
         return [m for m in self.messages if not m.acked and not m.envelope.is_passive]
+
+    def failures(self) -> dict[str, dict[str, Any]]:
+        """Message id -> ``{"attempts", "dead", "error"}`` for the messages whose handler failed for a reason
+        other than its provider (the runtime's ERROR records of kind ``handler``), counted since the message's
+        last redelivery (a runtime STATUS of kind ``redeliver`` starts the count again)."""
+        out: dict[str, dict[str, Any]] = {}
+        for e in self.envelopes:
+            if e.sender != "runtime":
+                continue
+            if e.type == MsgType.STATUS and e.payload.get("kind") == "redeliver":
+                out.pop(str(e.payload.get("message_id")), None)
+            elif e.type == MsgType.ERROR and e.payload.get("kind") == "handler" and e.reply_to:
+                entry = out.setdefault(e.reply_to, {"attempts": 0, "dead": False, "error": ""})
+                entry["attempts"] += 1
+                entry["dead"] = bool(e.payload.get("dead_letter"))
+                entry["error"] = str(e.payload.get("error", ""))
+        return out
+
+    def dead_letters(self) -> list[StoredMessage]:
+        """Pending messages the runtime gave up on (every attempt failed): they are never re-dispatched on
+        their own, only by the operator (``Runtime.redeliver``)."""
+        failed = self.failures()
+        return [m for m in self.unacked_actionable() if failed.get(m.envelope.id, {}).get("dead")]
+
+    def pending(self) -> list[StoredMessage]:
+        """The messages a resume re-dispatches: unprocessed, addressed to an agent, and not a dead letter."""
+        dead = {m.envelope.id for m in self.dead_letters()}
+        return [m for m in self.unacked_actionable() if m.envelope.id not in dead]

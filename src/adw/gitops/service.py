@@ -232,6 +232,24 @@ class GitService:
             await self.run("commit", "--no-verify", "-m", message, cwd=worktree, env=self.author_env(author))
             return await self.out("rev-parse", "HEAD", cwd=worktree)
 
+    async def changed_files(self, worktree: Path) -> list[str]:
+        """Every path ``commit_all`` would commit from ``worktree`` right now: modified, deleted, renamed (both
+        names) and new files that are not ignored."""
+        out = (await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all", cwd=worktree))[1]
+        entries = out.split("\0")
+        files: set[str] = set()
+        i = 0
+        while i < len(entries):
+            entry = entries[i]
+            i += 1
+            if len(entry) < 4:
+                continue
+            files.add(entry[3:])
+            if entry[0] in "RC" and i < len(entries):  # a rename or copy: the next entry is the original path
+                files.add(entries[i])
+                i += 1
+        return sorted(files)
+
     async def _restore(self, worktree: Path, path: str, ref: str) -> None:
         log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
         exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0

@@ -1,0 +1,651 @@
+"""Reviews at their round limit, and who may change which files.
+
+The second test run accepted 277 submissions on its own when a reviewer's rounds were spent (among them reviews
+saying "Do not merge"), and re-issued 18-27% of its tasks to resolve merge conflicts between workers that had
+edited the same files in parallel. A review at its limit is now ruled on by the reviewer's superior, and the
+parts of a plan declare their paths: parts that share one are ordered, and a worker cannot submit outside its own.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.org import REGISTRY_PATH
+from adw.domain.work import RunView
+from adw.gitops import naming
+from adw.orchestration.dag import (
+    join_contracts,
+    normalize_path,
+    ownership_problem,
+    owns,
+    paths_overlap,
+    shared_paths,
+)
+from adw.tools.base import ToolBox
+from adw.tools.fs import fs_tools
+from tests.conftest import build_runtime, sh
+
+LDR, WKR, MGR = "ldr:develop/core", "wkr:develop/core/alice", "mgr:develop"
+WI, TWI, KWI = "W1/develop", "W1/develop/core", "W1/develop/core/K1"
+
+
+class Script:
+    """The scripted model: one answer per turn name (a submit payload, or a callable for multi-step turns)."""
+
+    def __init__(self, **turns) -> None:
+        self.turns = turns
+        self.log: list[tuple[str, str]] = []
+        self.prompts: dict[str, str] = {}
+
+    def __call__(self, request, step):
+        turn = request.metadata["turn"]
+        if step == 0:
+            self.log.append((turn, request.metadata["agent"]))
+            self.prompts[turn] = request.messages[0].content
+        answer = self.turns[turn]
+        return answer(request, step) if callable(answer) else [("submit", answer)]
+
+    def count(self, turn: str) -> int:
+        return sum(1 for t, _ in self.log if t == turn)
+
+
+async def team_run(repo, script, **kw):
+    """A run whose develop department has the team ``core`` (worker ``alice``) and its branches, with the task
+    K1 issued to alice."""
+    rt, messenger, provider, pr = build_runtime(repo, script, **kw)
+    run = await rt.start_run("main", "x")
+    ctx = await rt.context(run)
+
+    def staff(org):
+        org.add_team("develop", "core", "Core", "python")
+        org.add_worker("develop", "core", "alice", "Alice", "careful")
+        org.add_team("develop", "ui", "UI", "interface")
+        org.add_worker("develop", "ui", "ula", "Ula", "careful")
+
+    await rt.apply_org(ctx, staff, "staffed")
+    dept_branch, team_branch = naming.dept_branch(run, WI), naming.team_branch(run, TWI)
+    worker_branch = naming.worker_branch(run, KWI, "alice")
+    await rt.git.create_branch(dept_branch, ctx.work_branch)
+    await rt.git.create_branch(team_branch, dept_branch)
+    await rt.git.create_branch(worker_branch, team_branch)
+    await rt.send(run, MsgType.WORK_ORDER, MGR, LDR, work_item=TWI, branch=team_branch, payload={"objective": "core"})
+    await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=worker_branch,
+                  payload={"instructions": "write a.py", "kind": "work"})
+    return rt, messenger, run, ctx
+
+
+def submission(run: str, branch: str | None = None, **payload) -> Envelope:
+    return Envelope(run=run, type=MsgType.SUBMISSION, sender=WKR, to=LDR, work_item=KWI, branch=branch,
+                    summary="done", payload={"summary": "done", **payload})
+
+
+async def spend_rounds(rt, run: str, reviewer: str, to: str, work_item: str, verdict: str = "FEEDBACK", n: int = 3):
+    for i in range(n):
+        await rt.send(run, MsgType.REVIEW, reviewer, to, work_item=work_item,
+                      payload={"verdict": verdict, "comments": f"round {i + 1}"})
+
+
+async def view_of(messenger, run: str) -> RunView:
+    return RunView(await messenger.history(run))
+
+
+FEEDBACK = {"verdict": "FEEDBACK", "comments": "Do not merge: the naming is still off", "required_changes": ["rename"]}
+
+
+# ---------------------------------------------------------------------------- the round limit
+def _env(type_, sender, to, work_item=KWI, **payload) -> Envelope:
+    return Envelope(run="r", type=type_, sender=sender, to=to, work_item=work_item, payload=payload)
+
+
+def test_rounds_are_counted_per_attempt_and_rejects_over_the_whole_item():
+    from adw.domain.envelope import StoredMessage
+
+    def view(*envs) -> RunView:
+        return RunView(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate(envs))
+
+    fb = _env(MsgType.REVIEW, LDR, WKR, verdict="FEEDBACK")
+    rj = _env(MsgType.REVIEW, LDR, WKR, verdict="REJECT")
+    task = _env(MsgType.TASK, LDR, WKR, kind="work")
+    assert view(task, fb, fb).attempt_rounds(KWI, LDR) == (2, 0, 0)
+    # a REJECT and the re-issue start a new attempt: its first FEEDBACK is round one, not "over the limit"
+    assert view(task, fb, fb, fb, rj, task, fb).attempt_rounds(KWI, LDR) == (1, 1, 0)
+    # a superior's "revise" gives the attempt one more set of rounds, once
+    revise = _env(MsgType.ARBITRATION, MGR, "log", decision="revise", reviewer=LDR)
+    assert view(task, fb, fb, fb, revise, fb).attempt_rounds(KWI, LDR) == (1, 0, 1)
+    accept = _env(MsgType.ARBITRATION, MGR, "log", decision="accept", reviewer=LDR)
+    assert view(task, fb, accept).attempt_rounds(KWI, LDR) == (1, 0, 0)
+    # merge-conflict notices and tasks are not quality rounds and start no new attempt
+    conflict = _env(MsgType.REVIEW, LDR, WKR, verdict="FEEDBACK", conflict={"sync_ref": "x", "files": []})
+    conflict_task = _env(MsgType.TASK, LDR, WKR, kind="conflict")
+    assert view(task, fb, conflict, conflict_task, fb).attempt_rounds(KWI, LDR) == (2, 0, 0)
+    assert view(task, fb, _env(MsgType.REVIEW, "other", WKR, verdict="FEEDBACK")).attempt_rounds(KWI, LDR) == (1, 0, 0)
+
+
+async def test_at_the_limit_the_superior_rules_and_an_accept_is_marked_as_forced(repo):
+    script = Script(leader_review=FEEDBACK,
+                    arbitrate={"decision": "accept", "instructions": "the naming nit stays", "rationale": "meets the task"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await spend_rounds(rt, run, LDR, WKR, KWI)
+    env = submission(run, naming.worker_branch(run, KWI, "alice"))
+    await rt.handlers["ldr"].on_worker_submission(env)
+    view = await view_of(messenger, run)
+    assert script.log == [("leader_review", LDR), ("arbitrate", MGR)]  # the Manager decided, in one turn
+    assert "reached its round limit" in script.prompts["arbitrate"] and "Do not merge" in script.prompts["arbitrate"]
+    assert "['accept', 'revise', 'redo']" in script.prompts["arbitrate"]
+    escalation = view.of_type(MsgType.ESCALATION)[-1]
+    ruling = view.of_type(MsgType.ARBITRATION)[-1]
+    assert escalation.payload["arbitration"] and escalation.payload["verdict"] == "FEEDBACK" and escalation.usage.usd > 0
+    assert ruling.sender == MGR and ruling.reply_to == escalation.id and ruling.payload["decision"] == "accept"
+    assert ruling.payload["reviewer"] == LDR and ruling.usage.usd > 0
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.APPROVE and review.payload["forced"] and review.payload["decided_by"] == MGR
+    assert review.summary.startswith(f"Accepted by {MGR} at the review limit") and review.usage is None
+    # every turn that ran is on the ledger exactly once: the review on the escalation, the ruling on its record
+    assert view.total_usage().usd == escalation.usage.usd + ruling.usage.usd
+    assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is not None
+
+
+async def test_a_revise_ruling_binds_both_sides_and_is_given_once_per_attempt(repo):
+    script = Script(leader_review=FEEDBACK,
+                    arbitrate={"decision": "revise", "instructions": "1. rename f to g\n2. add the test", "rationale": "close"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await spend_rounds(rt, run, LDR, WKR, KWI)
+    branch = naming.worker_branch(run, KWI, "alice")
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.FEEDBACK and "forced" not in review.payload
+    assert review.summary.startswith(f"Binding instructions from {MGR}") and "rename f to g" in review.payload["comments"]
+    assert view.attempt_rounds(KWI, LDR) == (1, 0, 1)  # the binding feedback is round one of the new set
+    # the new set of rounds is spent as well: no second "revise"; the superior may only accept or restart
+    await spend_rounds(rt, run, LDR, WKR, KWI, n=2)
+    script.turns["arbitrate"] = lambda request, step: [("submit", {"decision": "revise", "instructions": "again"})] \
+        if step == 0 else [("submit", {"decision": "redo", "instructions": "start from the interface"})]
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    assert "['accept', 'redo']" in script.prompts["arbitrate"]
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.REJECT and "decided to restart this work" in review.summary
+    redo = view.last(MsgType.TASK, work_item=KWI)
+    assert redo.payload["kind"] == "work" and "start from the interface" in redo.payload["note"]
+    assert redo.payload["instructions"] == "write a.py"
+    assert view.attempt_rounds(KWI, LDR) == (0, 1, 0)  # a fresh attempt
+
+
+async def test_without_an_option_left_or_in_legacy_mode_nobody_is_consulted(repo):
+    script = Script(leader_review={"verdict": "REJECT", "comments": "wrong again"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await spend_rounds(rt, run, LDR, WKR, KWI, verdict="REJECT", n=2)  # the rejects are spent ...
+    await rt.send(run, MsgType.ARBITRATION, MGR, "log", work_item=KWI, payload={"decision": "revise", "reviewer": LDR})
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert script.count("arbitrate") == 0  # ... and so is the one revision: nothing to choose between
+    assert review.verdict == Verdict.APPROVE and review.payload["forced"] and review.payload["decided_by"] == LDR
+    assert "Accepted with open issues: wrong again" in review.summary
+
+    legacy = Script(leader_review=FEEDBACK)
+    rt, messenger, run, ctx = await team_run(repo.parent / "second" if False else repo, legacy)
+    rt.cfg.workflow.review_limit_action = "accept"
+    await spend_rounds(rt, run, LDR, WKR, KWI)
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    review = (await view_of(messenger, run)).last(MsgType.REVIEW, work_item=KWI)
+    assert legacy.count("arbitrate") == 0 and review.verdict == Verdict.APPROVE and review.payload["forced"]
+
+
+async def test_a_new_worker_nobody_approved_is_not_created_at_the_limit(repo):
+    script = Script(manager_review_worker={"verdict": "FEEDBACK", "comments": "an existing worker fits"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    spec = {"name": "Bob", "specialty": "python", "persona": "p", "rationale": "more hands"}
+    proposal = None
+    for i in range(4):
+        proposal = await rt.send(run, MsgType.WORKER_PROPOSAL, LDR, MGR, work_item=TWI,
+                                 payload={"worker": "bob", "spec": spec, "team_path": "develop/core"})
+        if i < 3:
+            await rt.send(run, MsgType.REVIEW, MGR, LDR, work_item=TWI, reply_to=proposal.id,
+                          payload={"verdict": "FEEDBACK", "comments": "no", "scope": "proposal", "worker": "bob"})
+    await rt.handlers["mgr"].on_worker_proposal(proposal)
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=TWI)
+    assert review.verdict == Verdict.REJECT and review.to == LDR and "Not approved" in review.summary
+    assert [e.to for e in view.of_type(MsgType.WORKER_PROPOSAL)] == [MGR] * 4  # never forwarded to HR
+    assert view.of_type(MsgType.ESCALATION)[-1].payload["declined"]
+    # the Leader then plans with the workers it has: a plan that proposes another new worker is turned down
+    script.turns["leader_decompose"] = lambda request, step: [("submit", {"tasks": [
+        {"worker": "carl", "instructions": "x", "new_worker": spec}]})] if step == 0 else [
+        ("submit", {"tasks": [{"worker": "alice", "instructions": "x"}]})]
+    await rt.handlers["ldr"].on_proposal_review(review)
+    plan = (await view_of(messenger, run)).last(MsgType.TEAM_PLAN, work_item=TWI)
+    assert [t["worker"] for t in plan.payload["tasks"]] == ["alice"]
+
+
+async def test_the_first_worker_of_a_team_is_created_at_the_limit_instead_of_proposed_again_forever(repo):
+    """PR #14 review: a team without a worker can only answer a declined proposal with another proposal, so
+    declining at the limit turned a path that ended (the forced approval) into a loop that only the budget
+    stopped. A proposal the work cannot go on without is accepted at the limit, and its REJECTs are counted
+    over every proposal of the work order: a new worker id does not start the count again."""
+    spec = {"name": "Tom", "specialty": "build", "persona": "p", "rationale": "nobody is on the team yet"}
+    twi = "W1/develop/tools"
+
+    async def propose(rt, run, worker, to=MGR, sender="ldr:develop/tools", **extra):
+        return await rt.send(run, MsgType.WORKER_PROPOSAL, sender, to, work_item=twi,
+                             payload={"worker": worker, "spec": spec, "team_path": "develop/tools", **extra})
+
+    # FEEDBACK round after round on one proposal
+    script = Script(manager_review_worker={"verdict": "FEEDBACK", "comments": "say more about the persona"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await rt.apply_org(ctx, lambda org: org.add_team("develop", "tools", "Tools", "build"), "an empty team")
+    for _ in range(3):
+        proposal = await propose(rt, run, "tom")
+        await rt.handlers["mgr"].on_worker_proposal(proposal)
+    view = await view_of(messenger, run)
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.FEEDBACK] * 3
+    await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, "tom"))
+    view = await view_of(messenger, run)
+    forwarded = view.of_type(MsgType.WORKER_PROPOSAL)[-1]
+    assert forwarded.to == "hr" and "Accepted with open issues" in forwarded.payload["manager_comments"]
+    assert view.of_type(MsgType.ESCALATION)[-1].payload["forced"] and script.count("manager_review_worker") == 4
+
+    # REJECT after REJECT, each answered with a proposal under another name
+    script.turns["manager_review_worker"] = {"verdict": "REJECT", "comments": "no"}
+    twi = "W2/develop/tools"
+    for worker in ("ann", "ben"):
+        await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, worker))
+    view = await view_of(messenger, run)
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.REJECT] * 2
+    await rt.handlers["mgr"].on_worker_proposal(await propose(rt, run, "cat"))
+    view = await view_of(messenger, run)
+    assert view.of_type(MsgType.WORKER_PROPOSAL)[-1].to == "hr"
+    assert [e.verdict for e in view.of_type(MsgType.REVIEW) if e.work_item == twi] == [Verdict.REJECT] * 2
+
+    # HR has the same bound: the third proposal creates the worker
+    script.turns["hr_review_worker"] = {"verdict": "REJECT", "comments": "no"}
+    for worker in ("ann", "ben"):
+        await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, worker, to="hr", sender=MGR))
+    assert not ctx.org.department("develop").team("tools").workers
+    await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, "cat", to="hr", sender=MGR))
+    assert [w.id for w in ctx.org.department("develop").team("tools").workers] == ["cat"]
+    review = (await view_of(messenger, run)).last(MsgType.REVIEW, work_item=twi)
+    assert review.verdict == Verdict.APPROVE and review.sender == "hr"
+
+    # with a worker on the team the next proposal can be declined again: the work can go on without it
+    await rt.handlers["hr"].on_worker_proposal(await propose(rt, run, "dan", to="hr", sender=MGR))
+    review = (await view_of(messenger, run)).last(MsgType.REVIEW, work_item=twi)
+    assert review.verdict == Verdict.REJECT and [w.id for w in ctx.org.department("develop").team("tools").workers] == ["cat"]
+
+
+async def test_after_a_declined_team_the_plan_uses_the_teams_the_department_has(repo):
+    """The same loop one level up: HR declines a new team, the Manager asks for a new plan, and the plan must
+    not propose another new team under another name."""
+    new_team = {"name": "Render", "specialty": "graphics", "rationale": "r"}
+
+    def plan(request, step):
+        if step == 0:
+            return [("submit", {"summary": "s", "steps": ["x"], "assignments": [
+                {"team": "render", "objective": "draw", "paths": ["gfx"], "new_team": new_team}]})]
+        assert "a new team (gfx) was declined for this work order" in request.messages[-1].content
+        return [("submit", {"summary": "s", "steps": ["x"], "assignments": [
+            {"team": "ui", "objective": "draw", "paths": ["gfx"]}]})]
+
+    script = Script(planner_plan=plan, hr_review_team={"verdict": "REJECT", "comments": "an existing team fits"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    await rt.send(run, MsgType.REVIEW, "hr", MGR, work_item=WI,
+                  payload={"verdict": "REJECT", "comments": "no", "scope": "proposal", "team": "gfx"})
+    request = await rt.send(run, MsgType.PLAN_REQUEST, MGR, "pln:develop", work_item=WI, payload={"note": "re-plan"})
+    await rt.handlers["pln"].plan(request)
+    sent = (await view_of(messenger, run)).last(MsgType.PLAN, work_item=WI)
+    assert [a["team"] for a in sent.payload["assignments"]] == ["ui"]
+
+    # a department without a team: its first team is created at the limit, whatever name the proposals carry
+    await rt.apply_org(ctx, lambda org: org.department("develop").teams.clear(), "no teams left")
+    assert not ctx.org.department("develop").teams
+    for team in ("gfx", "render"):
+        await rt.handlers["hr"].on_team_proposal(await rt.send(
+            run, MsgType.TEAM_PROPOSAL, MGR, "hr", work_item="W2/develop", payload={"team": team, "spec": new_team}))
+    assert not ctx.org.department("develop").teams
+    await rt.handlers["hr"].on_team_proposal(await rt.send(
+        run, MsgType.TEAM_PROPOSAL, MGR, "hr", work_item="W2/develop", payload={"team": "draw", "spec": new_team}))
+    assert [t.id for t in ctx.org.department("develop").teams] == ["draw"]
+
+
+async def test_an_organization_change_nobody_approved_is_not_applied_at_the_limit(repo):
+    script = Script(director_review_org={"verdict": "FEEDBACK", "comments": "not justified"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    for _ in range(3):
+        await rt.send(run, MsgType.REVIEW, "director", "hr", payload={"verdict": "FEEDBACK", "comments": "no", "scope": "org"})
+    proposal = await rt.send(run, MsgType.ORG_PROPOSAL, "hr", "director", payload={
+        "sufficient": False, "rationale": "r", "changes": [{
+            "action": "create_department", "id": "security", "name": "Security", "specialty": "s",
+            "division": "engineering", "rationale": "r"}]})
+    await rt.handlers["director"].on_org_proposal(proposal)
+    view = await view_of(messenger, run)
+    review = view.of_type(MsgType.REVIEW)[-1]
+    assert review.verdict == Verdict.APPROVE and review.payload["applied"] is False and review.payload["forced"]
+    assert "was not applied" in review.payload["comments"] and not ctx.org.has_department("security")
+    assert "security" not in await rt.git.read_file(ctx.work_branch, REGISTRY_PATH)
+
+
+async def test_the_director_closes_an_order_at_its_limit_as_unresolved(repo):
+    script = Script(director_review={"verdict": "FEEDBACK", "comments": "generator values are hardcoded"},
+                    director_final={"title": "t", "summary": "Not fully met.", "details": "d", "risks": []})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    head = ctx.org.division_head("engineering")
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"work_orders": [
+        {"id": "W1", "division": "engineering", "objective": "build", "depends_on": [], "paths": ["src"]}]})
+    await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
+    await spend_rounds(rt, run, "director", head, "W1")
+    result = Envelope(run=run, type=MsgType.SUBMISSION, sender=head, to="director", work_item="W1", payload={"merges": []})
+    await messenger.post(result)
+    await rt.handlers["director"].on_submission(result)
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item="W1")
+    assert script.count("arbitrate") == 0  # nobody is above the Director
+    assert review.verdict == Verdict.APPROVE and review.payload["forced"] and review.payload["decided_by"] == "director"
+    report = view.last(MsgType.FINAL_REPORT)
+    assert report.payload["unresolved_work_orders"] == ["W1"] and report.payload["checks_passed"] is True
+    assert "closed at the review limit" in script.prompts["director_final"]
+    # the review turn was shown every order with its objective, so it does not order the same work twice
+    assert '"objective": "build"' in script.prompts["director_review"] and "in any wording or language" in script.prompts["director_review"]
+
+
+# ---------------------------------------------------------------------------- path ownership
+def test_declared_paths_overlap_by_prefix():
+    assert normalize_path("./src/sim/") == "src/sim" and normalize_path("src/**") == "src"
+    assert paths_overlap("src/sim", "src/sim/world.py") and paths_overlap("src/sim/world.py", "src/sim/")
+    assert paths_overlap("a.py", "a.py") and not paths_overlap("src/sim", "src/simulation")
+    assert shared_paths(["src/sim", "docs"], ["src/sim/world.py", "tests"]) == ["src/sim", "src/sim/world.py"]
+    assert owns(["src/sim", "tests/test_sim.py"], "src/sim/world.py") and owns(["tests/test_sim.py"], "tests/test_sim.py")
+    assert not owns(["src/sim/world.py"], "src/sim") and not owns(["src/sim"], "src/ui/hud.py")
+
+
+def test_parts_of_a_plan_that_share_a_path_must_be_ordered():
+    assert ownership_problem({"1": ([], [])}, "task") is None  # a single part needs no paths
+    assert "declares no paths" in ownership_problem({"1": (["a.py"], []), "2": ([], [])}, "task")
+    clash = ownership_problem({"1": (["src/sim"], []), "2": (["src/sim/world.py"], [])}, "task")
+    assert "tasks 1 and 2 both change ['src/sim', 'src/sim/world.py']" in clash and "depends_on" in clash
+    assert ownership_problem({"1": (["src/sim"], []), "2": (["src/sim/world.py"], ["1"])}, "task") is None
+    # ordered through a third part
+    assert ownership_problem({"1": (["a.py"], []), "2": (["b.py"], ["1"]), "3": (["a.py"], ["2"])}, "task") is None
+    assert ownership_problem({"1": (["a.py"], []), "2": (["b.py"], [])}, "team") is None
+    assert "whole repository" in ownership_problem({"1": (["."], []), "2": (["b.py"], [])}, "task")
+    assert "without '..'" in ownership_problem({"1": (["../x"], []), "2": (["b.py"], [])}, "task")
+
+
+async def test_a_plan_with_overlapping_tasks_is_sent_back_and_dependent_tasks_wait(repo):
+    def decompose(request, step):
+        if step == 0:
+            return [("submit", {"tasks": [{"worker": "alice", "instructions": "model", "paths": ["sim/model.py"]},
+                                          {"worker": "alice", "instructions": "use it", "paths": ["sim"]}]})]
+        if step == 1:
+            assert "tasks 1 and 2 both change" in request.messages[-1].content
+            return [("submit", {"tasks": [{"worker": "alice", "instructions": "model", "paths": ["sim/model.py"]},
+                                          {"worker": "alice", "instructions": "use it", "paths": ["sim"], "depends_on": [1]}]})]
+        assert "`contracts` must state what they share" in request.messages[-1].content
+        return [("submit", {"contracts": "sim/model.py: class Item(name: str, stack: int)", "tasks": [
+            {"worker": "alice", "instructions": "model", "paths": ["./sim/model.py"]},
+            {"worker": "alice", "instructions": "use it", "paths": ["sim/"], "depends_on": [1]},
+            {"worker": "alice", "instructions": "docs", "paths": ["docs/sim.md"]}]})]
+
+    script = Script(leader_decompose=decompose)
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    order = (await view_of(messenger, run)).last(MsgType.WORK_ORDER, work_item=TWI)
+    await rt.handlers["ldr"].decompose(order)
+    view = await view_of(messenger, run)
+    assert "Planning rules" in script.prompts["leader_decompose"]
+    plan = view.last(MsgType.TEAM_PLAN, work_item=TWI)
+    # ids continue after K1 (already issued in this run); the dependency is recorded by id
+    assert [(t["id"], t["paths"], t["depends_on"]) for t in plan.payload["tasks"]] == [
+        ("K2", ["sim/model.py"], []), ("K3", ["sim"], ["K2"]), ("K4", ["docs/sim.md"], [])]
+    issued = [e.work_item for e in view.of_type(MsgType.TASK)]
+    assert f"{TWI}/K2" in issued and f"{TWI}/K4" in issued and f"{TWI}/K3" not in issued  # K3 waits for K2
+    task = view.last(MsgType.TASK, work_item=f"{TWI}/K2")
+    assert task.payload["paths"] == ["sim/model.py"] and "class Item" in task.payload["contracts"]
+    # everything issued is approved, but the plan is not delivered while a task still waits
+    for k in ("K1", "K2", "K4"):
+        await rt.send(run, MsgType.REVIEW, LDR, WKR, work_item=f"{TWI}/{k}", payload={"verdict": "APPROVE", "comments": "ok"})
+    await rt.handlers["ldr"].maybe_submit(ctx, LDR, TWI)
+    assert (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=TWI) is None
+    # K2 was merged meanwhile: K3 is issued and starts from the team branch as it is now
+    team_branch = naming.team_branch(run, TWI)
+    head = await rt.git.commit_file(team_branch, "sim/model.py", "class Item: ...\n", "K2")
+    await rt.handlers["ldr"].dispatch_tasks(ctx, LDR, TWI)
+    view = await view_of(messenger, run)
+    k3 = view.last(MsgType.TASK, work_item=f"{TWI}/K3")
+    assert k3 is not None and await rt.git.rev(k3.branch) == head
+    # a later plan (feedback) never reuses an id, issued or not
+    script.turns["leader_decompose"] = {"tasks": [{"worker": "alice", "instructions": "fix", "paths": ["sim/model.py"]}]}
+    await rt.handlers["ldr"].decompose(order, feedback={"comments": "fix"})
+    assert (await view_of(messenger, run)).last(MsgType.TEAM_PLAN, work_item=TWI).payload["tasks"][0]["id"] == "K5"
+
+
+async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo):
+    def execute(request, step):
+        if step == 0:
+            return [("write_file", {"path": "sim/model.py", "content": "class Item: ...\n"}),
+                    ("write_file", {"path": "docs/CHANGELOG.md", "content": "mine\n"}),
+                    ("delete_file", {"path": "README.md"})]
+        if step == 1:
+            return [("submit", {"summary": "done", "files_changed": ["sim/model.py"]})]
+        if step == 2:
+            refusal = request.messages[-1].content
+            assert "outside the paths of this task ['sim']" in refusal and "revert_file" in refusal
+            assert "README.md" in refusal and "docs/CHANGELOG.md" in refusal and "sim/model.py" not in refusal.split(":", 2)[2]
+            return [("revert_file", {"path": "docs/CHANGELOG.md"}), ("revert_file", {"path": "README.md"})]
+        return [("submit", {"summary": "done", "files_changed": ["sim/model.py"], "notes": "CHANGELOG needs an entry"})]
+
+    script = Script(worker_execute=execute)
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    branch = naming.worker_branch(run, KWI, "alice")
+    task = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                         payload={"instructions": "write the model", "kind": "work", "paths": ["sim"],
+                                  "contracts": "class Item(name, stack)"})
+    await rt.handlers["wkr"].execute(task)
+    view = await view_of(messenger, run)
+    done = view.last(MsgType.SUBMISSION, work_item=KWI)
+    assert done.payload["notes"] == "CHANGELOG needs an entry"
+    assert (await rt.git.out("show", "--name-only", "--format=", done.payload["commit"])).split() == ["sim/model.py"]
+    assert "Paths you own" in script.prompts["worker_execute"] and "class Item(name, stack)" in script.prompts["worker_execute"]
+    # resolving a conflict is not bound to the task's paths: the files of the other side are its subject
+    script.turns["worker_execute"] = lambda request, step: (
+        [("write_file", {"path": "other/x.py", "content": "y = 2\n"})] if step == 0 else [("submit", {"summary": "merged"})])
+    conflict = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                             payload={"kind": "conflict", "conflicts": [], "instructions": "resolve", "paths": ["sim"]})
+    await rt.handlers["wkr"].execute(conflict)
+    assert "other/x.py" in await rt.git.out("show", "--name-only", "--format=", branch)
+
+
+async def test_changed_files_and_revert_file_cover_new_changed_deleted_and_renamed_files(repo):
+    rt, _, _, _ = build_runtime(repo, lambda *_: None)
+    (repo / "keep.py").write_text("x = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "keep", cwd=repo)
+    (repo / "keep.py").write_text("x = 2\n")
+    (repo / "new dir").mkdir()
+    (repo / "new dir" / "n.py").write_text("n = 1\n")
+    (repo / "README.md").unlink()
+    assert await rt.git.changed_files(repo) == ["README.md", "keep.py", "new dir/n.py"]
+    box = ToolBox("wkr:x", fs_tools(repo, writable=True))
+    assert "reverted keep.py" in await box.call("revert_file", {"path": "keep.py"})
+    assert "removed new dir/n.py" in await box.call("revert_file", {"path": "new dir/n.py"})
+    assert "reverted README.md" in await box.call("revert_file", {"path": "README.md"})
+    assert await rt.git.changed_files(repo) == [] and (repo / "keep.py").read_text() == "x = 1\n"
+    assert "does not exist" in await box.call("revert_file", {"path": "never.py"})
+    sh("git", "mv", "keep.py", "moved.py", cwd=repo)
+    assert await rt.git.changed_files(repo) == ["keep.py", "moved.py"]  # a rename counts under both names
+
+
+# ---------------------------------------------------------------------------- conflicts
+async def test_a_resolved_conflict_is_merged_without_a_second_review_turn(repo):
+    script = Script(leader_review={"verdict": "APPROVE", "comments": "fine"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    team_branch, branch = naming.team_branch(run, TWI), naming.worker_branch(run, KWI, "alice")
+    await rt.git.commit_file(branch, "calc.py", "def add(a, b):\n    return a + b\n", "K1")
+    await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                  payload={"kind": "conflict", "conflicts": ["calc.py"], "instructions": "resolve"})
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    assert script.count("leader_review") == 0  # it was approved before the conflict
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.APPROVE and "Conflict resolved" in review.summary
+    assert await rt.git.is_ancestor(branch, team_branch)
+    assert view.last(MsgType.SUBMISSION, work_item=TWI) is not None  # the only task is done: the team delivers
+
+
+async def test_a_conflict_that_keeps_coming_back_restarts_the_task_on_the_current_team_branch(repo):
+    script = Script(leader_review={"verdict": "APPROVE", "comments": "fine"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    team_branch, branch = naming.team_branch(run, TWI), naming.worker_branch(run, KWI, "alice")
+    await rt.git.commit_file(branch, "calc.py", "mine = 1\n", "K1")
+    await rt.git.commit_file(team_branch, "calc.py", "theirs = 2\n", "K2 landed first")
+    # the first approval meets the conflict: the review turn's spend rides on the conflict task
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    conflict = view.last(MsgType.TASK, work_item=KWI)
+    assert conflict.payload["kind"] == "conflict" and conflict.payload["conflicts"] == ["calc.py"]
+    assert conflict.usage is not None and conflict.usage.usd > 0 and view.total_usage().usd == conflict.usage.usd
+    for _ in range(2):  # two more rounds went the same way
+        await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                      payload={"kind": "conflict", "conflicts": ["calc.py"], "instructions": "resolve"})
+    # the worker resolves it in its tree, and meanwhile yet another task lands on the team branch
+    tree = await rt.git.ensure_worktree(branch)
+    (tree / "calc.py").write_text("mine = 3\n")
+    await rt.git.commit_all(tree, "resolved", "adw wkr")
+    team_head = await rt.git.commit_file(team_branch, "calc.py", "theirs = 4\n", "K3 landed first")
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.REJECT and "conflict" in review.payload
+    assert view.attempt_rounds(KWI, LDR) == (0, 0, 0)  # not a quality reject
+    redo = view.last(MsgType.TASK, work_item=KWI)
+    assert redo.payload["kind"] == "work" and redo.payload["instructions"] == "write a.py" and "3 resolution rounds" in redo.payload["note"]
+    assert await rt.git.rev(branch) == team_head  # restarted on what the team branch is now
+    assert view.of_type(MsgType.ESCALATION)[-1].payload["conflict_rounds"] == 3
+
+
+async def test_the_contracts_of_the_levels_above_reach_the_teams_and_the_workers(repo):
+    """PR #14 review: the division's contracts stopped at the department. Two departments that must agree on one
+    interface only meet at merge time unless every team and worker below gets that contract as well."""
+    assert join_contracts(" a ", None, "", "b", "a") == "a\n\nb"
+    rt, messenger, run, ctx = await team_run(repo, Script())
+    await rt.send(run, MsgType.WORK_ORDER, "div:engineering", MGR, work_item=WI,
+                  payload={"objective": "o", "contracts": "save file: JSON, schema v1 (agreed with qa)"})
+    plan = await rt.send(run, MsgType.PLAN, "pln:develop", MGR, work_item=WI, payload={
+        "summary": "s", "steps": ["x"], "contracts": "sim.Item(name, stack)", "assignments": [
+            {"team": "ui", "objective": "hud", "paths": ["ui"]}]})
+    await rt.send(run, MsgType.REVIEW, MGR, "pln:develop", work_item=WI, reply_to=plan.id,
+                  payload={"verdict": "APPROVE", "comments": "ok", "scope": "plan"})
+    await rt.handlers["mgr"].dispatch_teams(ctx, MGR, WI)
+    ui = (await view_of(messenger, run)).last(MsgType.WORK_ORDER, work_item=f"{WI}/ui")
+    assert ui.payload["contracts"] == "save file: JSON, schema v1 (agreed with qa)\n\nsim.Item(name, stack)"
+
+    await rt.send(run, MsgType.TEAM_PLAN, "ldr:develop/ui", "log", work_item=f"{WI}/ui", payload={
+        "contracts": "ui/hud.py: draw(state)", "tasks": [
+            {"id": "K1", "worker": "ula", "instructions": "hud", "paths": ["ui"], "depends_on": []}]})
+    await rt.handlers["ldr"].dispatch_tasks(ctx, "ldr:develop/ui", f"{WI}/ui")
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=f"{WI}/ui/K1")
+    assert task.payload["contracts"] == ("save file: JSON, schema v1 (agreed with qa)\n\nsim.Item(name, stack)"
+                                         "\n\nui/hud.py: draw(state)")
+
+
+# ---------------------------------------------------------------------------- departments and work orders
+async def test_teams_are_issued_in_dependency_order_and_again_after_a_rejection(repo):
+    rt, messenger, run, ctx = await team_run(repo, Script())
+    plan = await rt.send(run, MsgType.PLAN, "pln:develop", MGR, work_item=WI, payload={
+        "summary": "s", "steps": ["x"], "contracts": "sim.Item(name, stack)", "assignments": [
+            {"team": "core", "objective": "model", "paths": ["sim"]},
+            {"team": "ui", "objective": "hud", "paths": ["ui", "sim/api.py"], "depends_on": ["core"]}]})
+    await rt.send(run, MsgType.REVIEW, MGR, "pln:develop", work_item=WI, reply_to=plan.id,
+                  payload={"verdict": "APPROVE", "comments": "ok", "scope": "plan"})
+    mgr = rt.handlers["mgr"]
+    before = len((await view_of(messenger, run)).of_type(MsgType.WORK_ORDER))
+    await mgr.dispatch_teams(ctx, MGR, WI)
+    view = await view_of(messenger, run)
+    assert len(view.of_type(MsgType.WORK_ORDER)) == before  # core was issued by the fixture; ui waits for it
+    await rt.send(run, MsgType.REVIEW, MGR, LDR, work_item=TWI, payload={"verdict": "APPROVE", "comments": "ok"})
+    await mgr.dispatch_teams(ctx, MGR, WI)
+    view = await view_of(messenger, run)
+    ui = view.last(MsgType.WORK_ORDER, work_item=f"{WI}/ui")
+    assert ui is not None and ui.payload["paths"] == ["ui", "sim/api.py"] and ui.payload["contracts"] == "sim.Item(name, stack)"
+    await mgr.maybe_submit(ctx, MGR, WI)
+    assert (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=WI) is None  # ui has not delivered
+    await rt.send(run, MsgType.REVIEW, MGR, "ldr:develop/ui", work_item=f"{WI}/ui", payload={"verdict": "APPROVE", "comments": "ok"})
+    await rt.send(run, MsgType.WORK_ORDER, "div:engineering", MGR, work_item=WI, payload={"objective": "o"})
+    await mgr.maybe_submit(ctx, MGR, WI)
+    assert (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=WI) is not None
+    # the division rejects the department result: a new round on the reset branch, in the same order
+    reject = await rt.send(run, MsgType.REVIEW, "div:engineering", MGR, work_item=WI,
+                           payload={"verdict": "REJECT", "comments": "wrong item model"})
+    await mgr.on_superior_review(reject)
+    view = await view_of(messenger, run)
+    again = [e for e in view.of_type(MsgType.WORK_ORDER) if e.work_item and e.work_item.startswith(WI + "/")][-1]
+    assert again.work_item == TWI and "wrong item model" in again.payload["note"]
+    assert sum(1 for e in view.of_type(MsgType.WORK_ORDER) if e.work_item == f"{WI}/ui") == 1  # ui waits for core again
+    await rt.send(run, MsgType.REVIEW, MGR, LDR, work_item=TWI, payload={"verdict": "APPROVE", "comments": "ok"})
+    await mgr.dispatch_teams(ctx, MGR, WI)
+    view = await view_of(messenger, run)
+    assert sum(1 for e in view.of_type(MsgType.WORK_ORDER) if e.work_item == f"{WI}/ui") == 2
+    await mgr.maybe_submit(ctx, MGR, WI)  # ui's approval is from the round before the rejection: it does not count
+    assert sum(1 for e in (await view_of(messenger, run)).of_type(MsgType.SUBMISSION) if e.work_item == WI) == 1
+
+
+async def test_work_orders_on_the_same_paths_are_not_in_progress_together(repo):
+    rt, messenger, run, ctx = await team_run(repo, Script(), ownership="enforce")
+    head = ctx.org.division_head("engineering")
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"work_orders": [
+        {"id": "W4", "division": "engineering", "objective": "fix recipes", "depends_on": [], "paths": ["game/recipes.py", "tests"]},
+        {"id": "W6", "division": "engineering", "objective": "fix recipes again", "depends_on": [], "paths": ["game"]},
+        {"id": "W7", "division": "governance", "objective": "docs", "depends_on": [], "paths": ["docs"]}]})
+    director = rt.handlers["director"]
+    await director.schedule(ctx)
+    issued = lambda view: [e.work_item for e in view.of_type(MsgType.WORK_ORDER) if e.sender == "director"]  # noqa: E731
+    assert issued(await view_of(messenger, run)) == ["W4", "W7"]  # W6 shares game/recipes.py with W4
+    await director.schedule(ctx)
+    assert issued(await view_of(messenger, run)) == ["W4", "W7"]
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W4", payload={"verdict": "APPROVE", "comments": "ok"})
+    await director.schedule(ctx)
+    assert issued(await view_of(messenger, run)) == ["W4", "W7", "W6"]
+
+
+async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_reports(repo):
+    script = Script(director_final={"title": "t", "summary": "The checks fail.", "details": "d", "risks": []})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.checks.commands, rt.cfg.checks.gate, rt.cfg.checks.max_fix_rounds = ["false"], True, 1
+    head = ctx.org.division_head("engineering")
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"work_orders": [
+        {"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]})
+    await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W1", payload={"verdict": "APPROVE", "comments": "ok"})
+    director = rt.handlers["director"]
+    await director.schedule(ctx)
+    view = await view_of(messenger, run)
+    fix = view.of_type(MsgType.DISPATCH_PLAN)[-1]
+    order = fix.payload["work_orders"][0]
+    assert fix.payload["kind"] == "check_fix" and order["id"] == "W2" and order["division"] == "engineering"
+    assert "$ false\nexit code 1" in order["objective"] and "do not delete, skip or weaken a test" in order["objective"]
+    assert order["acceptance_criteria"] == ["`false` exits with 0 on the run branch"]
+    assert view.last(MsgType.WORK_ORDER, work_item="W2") is not None and not view.finished
+    # the fix is approved but the check still fails and the rounds are spent: the run ends and says so
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W2", payload={"verdict": "APPROVE", "comments": "ok"})
+    await director.schedule(ctx)
+    view = await view_of(messenger, run)
+    report = view.last(MsgType.FINAL_REPORT)
+    assert report is not None and report.payload["checks_passed"] is False and report.payload["checks"][0]["exit_code"] == 1
+    assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 1
+
+
+async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_division_exists(repo):
+    """PR #14 review: without a ``develop`` department the order fell back to the first division of the registry,
+    which is HR in the seeded organization. The runtime does not let ``develop`` go (it is a required
+    department), so this takes a registry edited by hand."""
+    rt, messenger, run, ctx = await team_run(repo, Script())
+    fix_division = rt.handlers["director"]._fix_division
+    assert ctx.org.divisions[0].id == "hr" and fix_division(ctx.org) == "engineering"
+    with pytest.raises(ValueError, match="required departments would be removed"):
+        await rt.apply_org(ctx, lambda org: org.merge_departments(["develop"], "build", "Build", "code"), "merged")
+    edited = copy.deepcopy(ctx.org)
+    edited.department("develop").id = "build"
+    assert not edited.has_department("develop") and fix_division(edited) not in ("hr", None)
+    assert fix_division(edited) == next(d.id for d in edited.divisions if d.id != "hr")

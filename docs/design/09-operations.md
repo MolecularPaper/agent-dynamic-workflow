@@ -75,7 +75,7 @@ adw models check             # 모델 배정과 성능 서열 확인
 | 성능 회귀 | `tests/unit/test_perf_regressions.py` | 타임아웃 뒤에도 출력하는 명령의 반환, 출력 상한, 단일 패스 상태 맵, 규칙 캐시, 스레드 파일 탐색 |
 | 페이지(브라우저) 테스트 | `uv sync --extra browser && uv run playwright install chromium && uv run pytest tests/browser` | 7개 통과. `playwright`가 없거나 브라우저를 열 수 없으면 skip. `ADW_TEST_CHROMIUM`(개발 전용 변수)으로 기존 Chromium 지정 가능 |
 
-- CI: `.github/workflows/ci.yml`이 `dev`/`main` push와 PR마다 Python 3.11·3.12에서 위 정적 검사와 테스트를 실행하고(`test` job), 별도 `browser` job이 Playwright Chromium을 설치해 `tests/browser`를 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev`).
+- CI: `.github/workflows/ci.yml`이 PR이 갱신될 때마다 작업 하나(`test`, Python 3.11)에서 위 정적 검사와 테스트를 실행하고, 같은 작업에서 Playwright Chromium을 설치해 `tests/browser`를 실행한다. GitHub Actions는 작업 단위로 분을 올림해 청구하므로 push 트리거와 Python 3.12 작업, 별도 `browser` 작업은 두지 않는다(3.12는 리뷰 워크플로가 같은 테스트를 실행한다). 병합 뒤 `main`을 확인하려면 `workflow_dispatch`로 실행한다. 의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev --extra browser`).
 
 E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장소, bare 원격 저장소, PR 모의 객체를 사용하며 다음을 검증한다.
 - HR의 Department 생성 제안에 대해 Director가 FEEDBACK 후 APPROVE하고, 레지스트리가 커밋되는지

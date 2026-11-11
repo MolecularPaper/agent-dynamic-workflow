@@ -38,11 +38,16 @@ class ProviderConfig(BaseModel):
     cli_path: str | None = None  # claude_code: the `claude` executable (default: found on PATH)
     # OpenAI reasoning models require max_completion_tokens; many compatible servers only accept max_tokens.
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_completion_tokens"
+    # false takes the provider out of the organization without removing its entry (the three default providers
+    # are merged back into every configuration, so deleting one of them does not disable it)
+    enabled: bool = True
 
     def api_key(self) -> str | None:
         return os.environ.get(self.api_key_env) if self.api_key_env else None
 
     def available(self) -> bool:
+        if not self.enabled:
+            return False
         if self.kind == "fake":
             return True
         if self.kind == "claude_code":
@@ -80,6 +85,31 @@ class WorkflowConfig(BaseModel):
     # of the n-th entry in minutes (the last entry repeats) and are re-dispatched automatically; an empty list
     # leaves them pending until `/adw resume`.
     retry_backoff_minutes: list[float] = Field(default_factory=lambda: [1.0, 2.0, 4.0, 8.0, 16.0, 30.0])
+    # A handler that fails for a reason other than its provider (the turn limit, a crashed tool, a bug) leaves
+    # its message pending and gets a fresh attempt after handler_retry_seconds, up to max_handler_attempts in
+    # all. After that a Worker's partial work is handed to its Leader; any other message is reported as
+    # undeliverable (a "dead letter": pending, never re-dispatched on its own, redelivered by the operator).
+    max_handler_attempts: int = Field(default=3, ge=1)
+    handler_retry_seconds: float = Field(default=30.0, ge=0, allow_inf_nan=False)
+    # What a reviewer does when its feedback rounds are spent. arbitrate: its superior decides in one turn
+    # (accept as it is, revise with binding instructions, or redo) and no verdict is turned into an approval
+    # silently. accept: the former behaviour (accept with open issues, an ESCALATION for the record).
+    review_limit_action: Literal["arbitrate", "accept"] = "arbitrate"
+    # The same tool call repeated more than tool_repeat_limit times without a file change in between is
+    # answered with an error; a Worker gets a note after tool_idle_limit calls without a change. 0 disables.
+    tool_repeat_limit: int = Field(default=3, ge=0)
+    tool_idle_limit: int = Field(default=30, ge=0)
+    # A model whose provider names a wait of at least this many minutes (a spent daily quota) is taken out of
+    # the routing until then and its Department and Team agents move to the next eligible model. 0: never.
+    failover_after_minutes: float = Field(default=15.0, ge=0, allow_inf_nan=False)
+    # enforce: the parts of one plan (work orders, department orders, team assignments, worker tasks) declare
+    # the paths they change; two parts that share a path must be ordered by a dependency, a part is issued when
+    # what it depends on is merged, and a Worker cannot submit changes outside its task's paths. off: plans
+    # are free-form and parallel parts may edit the same file (the merge then fails and is resolved by a task).
+    ownership: Literal["off", "enforce"] = "enforce"
+    # Also move agents when a plan usage limit (e.g. the Claude subscription) pauses a provider. Off by
+    # default: the move is kept after the limit resets, and the next eligible model is usually a weaker one.
+    failover_on_usage_limit: bool = False
 
     @field_validator("retry_backoff_minutes")
     @classmethod
@@ -130,6 +160,11 @@ class ToolsConfig(BaseModel):
 
 class ChecksConfig(BaseModel):
     commands: list[str] = Field(default_factory=list)
+    # gate: a failing check command is not just quoted in the final report. The Director gets a work order to
+    # make the checks pass (the commands, exit codes and output tails are its objective), up to max_fix_rounds
+    # times; a run that still fails then ends with `checks_passed: false` in its FINAL_REPORT.
+    gate: bool = False
+    max_fix_rounds: int = Field(default=2, ge=0)
 
 
 class RulesConfig(BaseModel):

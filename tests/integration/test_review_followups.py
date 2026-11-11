@@ -258,7 +258,7 @@ async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(r
     """The merge-race conflict FEEDBACK (and the REJECT once the conflict rounds are spent) carries the usage
     of the Manager's review turn: the ledger is the only cost record the budget check reads."""
     approve = [("submit", {"verdict": "APPROVE", "comments": "ok"})]
-    rt, messenger, _, _ = build_runtime(repo, lambda req, step: approve)
+    rt, messenger, provider, _ = build_runtime(repo, lambda req, step: approve)
     run = await rt.start_run("main", "x")
     ctx = await rt.context(run)
     wi, twi = "W1/develop", "W1/develop/core"
@@ -278,9 +278,14 @@ async def test_the_review_turn_spend_reaches_the_ledger_on_the_merge_race_path(r
         await rt.handlers["mgr"].on_team_submission(_submission(run, "ldr:develop/core", "mgr:develop", twi))
     view = RunView(await messenger.history(run))
     reviews = [e for e in view.of_type(MsgType.REVIEW) if e.sender == "mgr:develop"]
-    assert len(reviews) == turns and all(e.usage is not None and e.usage.usd > 0 for e in reviews)
-    assert [e.verdict for e in reviews][-1] == Verdict.REJECT
-    assert view.total_usage().usd == sum(e.usage.usd for e in reviews)  # every review turn is accounted
+    assert len(reviews) == turns and [e.verdict for e in reviews][-1] == Verdict.REJECT
+    # One review turn was taken, and its spend is on the conflict FEEDBACK it led to. The resubmissions after
+    # it were already approved: they are merged (or bounced again) without another review turn, so that the
+    # next team's merge does not land in the minutes such a turn takes.
+    assert reviews[0].usage is not None and reviews[0].usage.usd > 0
+    assert all(e.usage is None for e in reviews[1:]) and len(provider.calls) == 1
+    assert all(e.payload.get("approved_comments") == "ok" for e in reviews)
+    assert view.total_usage().usd == reviews[0].usage.usd  # every review turn that ran is accounted
 
 
 def test_kept_secret_entries_keep_the_text_the_operator_typed(tmp_path):

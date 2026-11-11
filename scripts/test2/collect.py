@@ -20,9 +20,24 @@ import argparse
 import csv
 import json
 import posixpath
+import re
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
+
+SUBSCRIPTION_PROVIDERS = {"anthropic"}  # billed by a plan: their "usd" is a list-price estimate, not a charge
+ANNOTATION = re.compile(r"^\s*(?:created|modified|deleted|added|updated|new|removed|renamed|edited)\s*:\s*", re.I)
+TRAILER = re.compile(r"\s+\(|\s+-\s+|\s+—\s+|:\s+|\s+->\s+")
+
+
+def claimed_path(text: object) -> str:
+    """The path in one ``files_changed`` entry of a submission. Agents annotate the entries ("a.py (created)",
+    "deleted: b.py", "c.py - new module", "`d.py`"), and comparing the raw strings with the audited tool calls
+    counted every annotated entry as a file that was claimed but never written (the second test run's figure of
+    60% was mostly that; a hand check of ten flagged submissions found three real ones, one file each)."""
+    value = ANNOTATION.sub("", str(text).strip().strip("`'\""))
+    value = TRAILER.split(value, 1)[0]
+    return posixpath.normpath(value.strip().strip("`'\""))
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -60,6 +75,7 @@ def main() -> int:
     runs_rows, agents_rows, pauses_rows, items_rows, subs_rows = [], [], [], [], []
     questions_rows, errors_rows, escalations_rows, commands_rows = [], [], [], []
     by_provider: dict[str, Counter] = defaultdict(Counter)
+    counters: Counter = Counter()  # record types added after the second run: rulings, forced approvals, dead letters
 
     # model -> provider from the trace turn_start records (the catalog is not needed here)
     trace_root = Path(args.traces).expanduser()
@@ -116,6 +132,20 @@ def main() -> int:
                     # micro-dollars: a cheap turn (Flash/mini class, 0.0002-0.0004 USD) would round to 0 in milli-dollars
                     by_provider[p]["usd_micro"] += int(round(float(u.get("usd") or 0) * 1_000_000))
             t = e.get("type")
+            payload = e.get("payload") or {}
+            counters["messages"] += 1
+            if t == "ARBITRATION":
+                counters[f"arbitration_{payload.get('decision')}"] += 1
+            elif t == "REVIEW" and payload.get("forced"):
+                counters["forced_approvals"] += 1
+            elif t == "ERROR" and payload.get("dead_letter"):
+                counters["dead_letters"] += 1
+            elif t == "STATUS" and payload.get("kind") in ("reassign", "redeliver"):
+                counters[f"{payload['kind']}s"] += 1
+            elif t == "TASK":
+                counters["tasks"] += 1
+                if payload.get("kind") in ("conflict", "sync"):
+                    counters["conflict_tasks"] += 1
             if t == "STATUS" and (e.get("payload") or {}).get("kind") in ("usage_limit", "retry"):
                 pauses_rows.append({"run": run, "ts": e.get("ts"), **{k: e["payload"].get(k) for k in ("kind", "provider", "attempt", "resumes_at", "message_id")}})
             elif t == "QUESTION":
@@ -135,7 +165,7 @@ def main() -> int:
                 actual = {posixpath.normpath(str(w)) for w in writes.get((run, str(e.get("sender"))), set())}
                 subs_rows.append({"run": run, "ts": e.get("ts"), "sender": e.get("sender"), "work_item": e.get("work_item"),
                                   "claimed_files": len(claimed), "written_files": len(actual),
-                                  "claimed_not_written": len({posixpath.normpath(str(c)) for c in claimed} - actual),
+                                  "claimed_not_written": len({claimed_path(c) for c in claimed} - actual),
                                   "tests_run_claimed": (e.get("payload") or {}).get("tests_run"),
                                   "summary": e.get("summary", "")[:160]})
         for a in agent_tot.values():
@@ -178,10 +208,19 @@ def main() -> int:
                                  capture_output=True, text=True).stdout
         (out / "git-log.txt").write_text(git_log, encoding="utf-8")
     watchdog_summaries = sorted(Path(args.watchdog).expanduser().glob("summary-2*.json")) if args.watchdog else []  # not the summary-dryrun-* rehearsals
+    by_provider_usd = {p: round(c["usd_micro"] / 1_000_000, 6) for p, c in by_provider.items()}
     summary = {
         "runs": len(runs_rows), "finished": sum(r["finished"] for r in runs_rows),
         "cost_usd": round(sum(r["cost_usd"] for r in runs_rows), 4),
+        # two different things under one "usd": what paid APIs charged, and what the subscription's turns would
+        # have cost at list price (an estimate that is never invoiced)
+        "cost_billed_usd": round(sum(v for p, v in by_provider_usd.items() if p not in SUBSCRIPTION_PROVIDERS), 4),
+        "cost_subscription_nominal_usd": round(sum(v for p, v in by_provider_usd.items() if p in SUBSCRIPTION_PROVIDERS), 4),
         "by_provider": {p: {"turns": c["turns"], "usd": round(c["usd_micro"] / 1_000_000, 6)} for p, c in sorted(by_provider.items())},
+        "review_limit": {"arbitrations": {k[len("arbitration_"):]: v for k, v in sorted(counters.items()) if k.startswith("arbitration_")},
+                         "forced_approvals": counters["forced_approvals"]},
+        "conflict_task_share": round(counters["conflict_tasks"] / counters["tasks"], 4) if counters["tasks"] else 0.0,
+        "dead_letters": counters["dead_letters"], "redeliveries": counters["redelivers"], "reassignments": counters["reassigns"],
         "pauses": len(pauses_rows), "errors": len(errors_rows), "escalations": len(escalations_rows),
         "questions": len(questions_rows), "submissions": len(subs_rows),
         "submissions_claiming_unwritten_files": sum(1 for s in subs_rows if s["claimed_not_written"]),

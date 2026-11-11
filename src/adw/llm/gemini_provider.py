@@ -15,12 +15,33 @@ from adw.llm.base import (
     CompletionRequest,
     LLMError,
     LLMProvider,
+    ProviderExhaustedError,
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    retry_after_from_text,
 )
 
 RETRYABLE = frozenset({408, 409, 429})
+
+
+def classify_api_error(code: int, text: str) -> Exception | None:
+    """The ADW error for a Gemini ``APIError`` (None: not ours to classify, re-raise as it is).
+
+    A 429 names how long to wait (``retryDelay``); a free-tier quota of ``limit: 0`` means the account may not
+    use that model at all, which no wait clears. 401/403 and a rejected key are the provider's, 404 the model's."""
+    lowered = text.lower()
+    if code == 429:
+        if "limit: 0" in lowered:
+            return ProviderExhaustedError(text, scope="model")
+        return TransientLLMError(text, retry_after=retry_after_from_text(text))
+    if code in (401, 403) or "api key not valid" in lowered or "api_key_invalid" in lowered:
+        return ProviderExhaustedError(text)
+    if code == 404:
+        return ProviderExhaustedError(text, scope="model")
+    if code in RETRYABLE or code >= 500:
+        return TransientLLMError(text)
+    return None
 
 
 class GeminiProvider(LLMProvider):
@@ -68,9 +89,9 @@ class GeminiProvider(LLMProvider):
                 model=request.model, contents=self._contents(request.messages), config=config
             )
         except self._api_error as exc:
-            code = getattr(exc, "code", 0) or 0
-            if code in RETRYABLE or code >= 500:
-                raise TransientLLMError(str(exc)) from exc
+            classified = classify_api_error(getattr(exc, "code", 0) or 0, str(exc))
+            if classified is not None:
+                raise classified from exc
             raise
         except httpx.TransportError as exc:
             raise TransientLLMError(str(exc)) from exc

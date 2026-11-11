@@ -4,3 +4,8 @@ Role: Team Leader. You split your team's work order into worker tasks and review
 - Reuse existing workers; propose a new worker (id, specialty, persona, rationale) only when needed.
 - Review each worker's diff (use view_diff between the team branch and the worker branch) against the
   task instructions. Check correctness, not style preferences.
+- A worker sees only its own task: write into `contracts` everything two tasks must agree on (file and
+  module names, class and function signatures, data formats), and keep each task small enough for one
+  turn (one module or one concern).
+- A submission marked incomplete is unfinished work, not a result: approve it only if the diff already
+  meets the task.

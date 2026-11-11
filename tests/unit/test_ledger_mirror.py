@@ -108,3 +108,107 @@ async def test_mirror_failures_are_reported_never_raised(repo, tmp_path):
     assert dead.last_commit != mirror.last_commit and dead.last_error
     assert dead.status()["last_error"] == dead.last_error and dead.last_sync_at is None
     assert any("push" in e or "nowhere" in e for e in errors)
+
+
+def _commit_on(remote_clone: Path, branch: str, name: str) -> str:
+    """Somebody else (an operator's clone) adds a commit to ``branch`` on the shared remote."""
+    sh("git", "fetch", "-q", "origin", branch, cwd=remote_clone)
+    sh("git", "checkout", "-q", "-B", branch, "FETCH_HEAD", cwd=remote_clone)
+    (remote_clone / name).write_text(name + "\n")
+    sh("git", "add", "-A", cwd=remote_clone)
+    sh("git", "-c", "user.email=o@example.com", "-c", "user.name=operator", "commit", "-qm", f"operator: {name}",
+       cwd=remote_clone)
+    sh("git", "push", "-q", "origin", branch, cwd=remote_clone)
+    return sh("git", "rev-parse", "HEAD", cwd=remote_clone)
+
+
+async def test_a_branch_somebody_else_moved_on_the_remote_is_never_overwritten(repo, tmp_path):
+    """The second test run: the operator merged a fix into the run branch on the remote, and 46 seconds later
+    the mirror's ``push --force adw/*`` put the old head back. Under the lease the remote's commits are taken
+    over when the local branch did not diverge, and left alone (and reported) when it did."""
+    git = GitService(repo, repo.parent / "worktrees")
+    remote = repo.parent / "remote.git"
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n', encoding="utf-8")
+    errors: list[str] = []
+    mirror = _mirror(git, ledger, errors)
+    await mirror.start()
+    await git.create_branch("adw/r1/_base", "main")
+    await git.create_branch("adw/r1/develop.w1/_dept", "main")
+    await mirror.sync()
+    first = sh("git", "rev-parse", "adw/r1/_base", cwd=remote)
+    operator = tmp_path / "operator"
+    sh("git", "clone", "-q", str(remote), str(operator), cwd=tmp_path)
+
+    # 1. the remote moved, this machine did not: the mirror does not put the old head back ...
+    merged = _commit_on(operator, "adw/r1/_base", "fix.txt")
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n{"k": "ack"}\n', encoding="utf-8")  # something to sync
+    await mirror.sync()
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=remote) == merged != first
+    # ... and takes the remote's commits over (a fast-forward of a branch without a working tree)
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=repo) == merged and errors == [] and mirror.held == {}
+
+    # 2. both sides moved and this machine contains the remote's commits: an ordinary push
+    ahead = await git.commit_file("adw/r1/_base", "more.txt", "more\n", "runtime: more")
+    await mirror.sync()
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=remote) == ahead
+
+    # 3. both sides moved apart: neither is overwritten, and the mirror says so once
+    theirs = _commit_on(operator, "adw/r1/_base", "operator-only.txt")
+    ours = await git.commit_file("adw/r1/_base", "runtime-only.txt", "x\n", "runtime: diverged")
+    await mirror.sync()
+    await mirror.sync()
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=remote) == theirs
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=repo) == ours
+    assert list(mirror.held) == ["adw/r1/_base"] and mirror.status()["held"]["adw/r1/_base"]
+    assert len([e for e in errors if "adw/r1/_base is not mirrored" in e]) == 1
+    # the other branches and the ledger are mirrored all the same
+    assert sh("git", "rev-parse", "adw/ledger", cwd=remote) == sh("git", "rev-parse", "adw/ledger", cwd=repo)
+
+    # 4. a branch this machine reset (a REJECT) is still force-pushed: the remote holds what was pushed last
+    sh("git", "checkout", "-q", "-b", "tmp", cwd=repo)
+    (repo / "x.txt").write_text("x\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "x", cwd=repo)
+    sh("git", "checkout", "-q", "main", cwd=repo)
+    await git.commit_file("adw/r1/develop.w1/_dept", "d.txt", "d\n", "dept work")
+    await mirror.sync()
+    sh("git", "branch", "-f", "adw/r1/develop.w1/_dept", "tmp", cwd=repo)
+    await mirror.sync()
+    assert sh("git", "rev-parse", "adw/r1/develop.w1/_dept", cwd=remote) == sh("git", "rev-parse", "tmp", cwd=repo)
+    await mirror.stop()
+
+
+async def test_the_lease_survives_a_restart_and_starts_from_what_a_fresh_clone_fetched(repo, tmp_path):
+    git = GitService(repo, repo.parent / "worktrees")
+    remote = repo.parent / "remote.git"
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n', encoding="utf-8")
+    mirror = _mirror(git, ledger, [])
+    await mirror.start()
+    await git.create_branch("adw/r1/_base", "main")
+    await mirror.stop()
+    pushed = sh("git", "rev-parse", "adw/r1/_base", cwd=remote)
+    # what was pushed is kept as a ref of its own: a new process leases against it
+    assert sh("git", "rev-parse", "refs/adw-mirror/origin/adw/r1/_base", cwd=repo) == pushed
+    operator = tmp_path / "operator"
+    sh("git", "clone", "-q", str(remote), str(operator), cwd=tmp_path)
+    theirs = _commit_on(operator, "adw/r1/_base", "fix.txt")
+    errors: list[str] = []
+    again = _mirror(git, ledger, errors)  # the restarted process
+    await again.start()
+    ours = await git.commit_file("adw/r1/_base", "runtime-only.txt", "x\n", "runtime: diverged")
+    await again.sync()
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=remote) == theirs and list(again.held) == ["adw/r1/_base"]
+    assert sh("git", "rev-parse", "adw/r1/_base", cwd=repo) == ours
+    await again.stop()
+
+    # a fresh clone restores the branches and records them as the remote's state
+    fresh = tmp_path / "fresh"
+    sh("git", "clone", "-q", str(remote), str(fresh), cwd=tmp_path)
+    fresh_git = GitService(fresh, tmp_path / "fresh-worktrees")
+    restored = _mirror(fresh_git, tmp_path / "fresh-ledger", [])
+    assert await restored.restore()
+    assert sh("git", "rev-parse", "refs/adw-mirror/origin/adw/r1/_base", cwd=fresh) == theirs

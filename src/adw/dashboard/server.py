@@ -129,6 +129,7 @@ class DashboardServer:
             web.post("/api/runs/{run}/answer", self.answer),
             web.post("/api/runs/{run}/cancel", self.cancel),
             web.post("/api/runs/{run}/resume", self.resume),
+            web.post("/api/runs/{run}/redeliver", self.redeliver),
             web.get("/api/settings", self.settings),
             web.post("/api/settings", self.save_settings),
             web.get("/api/secrets", self.secrets_status),
@@ -300,12 +301,16 @@ class DashboardServer:
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
             # The ledger is append-only: the same message count and last id give the same summary, so a run
             # that did not change since the last poll (every finished one) is not rebuilt.
-            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run))
+            until = (health.get("paused_until") or {}).get(run)
+            # acks are not messages: a run whose last message was just processed changes state without growing
+            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run), until,
+                   sum(1 for m in view.messages if m.acked))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
                 provider, kind = paused.get(run, ("", "usage_limit"))
                 cached = (key, data.run_summary(run, view, paused_for_limit=run in paused,
-                                                paused_provider=provider or None, paused_kind=kind))
+                                                paused_provider=provider or None, paused_kind=kind,
+                                                paused_until=until))
                 self._summaries[run] = cached
             runs.append(cached[1])
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
@@ -334,12 +339,14 @@ class DashboardServer:
         if org is None and view.directive is not None:
             text = await git.read_file(naming.base_branch(run), REGISTRY_PATH) if branches else None
             org = OrgRegistry.from_yaml(text) if text else None
-        paused = self._paused_providers(self._health())
+        health = self._health()
+        paused = self._paused_providers(health)
         provider, kind = paused.get(run, ("", "usage_limit"))
         return web.json_response(data.run_detail(run, view, branches=branches,
                                                  org_summary=org.summary() if org else None,
                                                  paused_for_limit=run in paused,
-                                                 paused_provider=provider or None, paused_kind=kind))
+                                                 paused_provider=provider or None, paused_kind=kind,
+                                                 paused_until=(health.get("paused_until") or {}).get(run)))
 
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")
@@ -400,6 +407,15 @@ class DashboardServer:
                                                "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
                                      status=409)
         return web.json_response({"result": await self.rt.resume_command(await self._existing(request))})
+
+    async def redeliver(self, request: web.Request) -> web.Response:
+        """Give the run's undeliverable messages (or the one named by ``message_id``) a new set of attempts."""
+        if not self.live:
+            return web.json_response({"error": "redelivery needs the process that runs the agents (`adw serve`)"},
+                                     status=409)
+        body = await _json_object(request) if request.can_read_body else {}
+        message_id = str(body.get("message_id") or "").strip() or None
+        return web.json_response({"result": await self.rt.redeliver_command(await self._existing(request), message_id)})
 
     # ------------------------------------------------------------------ settings and secrets
     def _root(self) -> Path:

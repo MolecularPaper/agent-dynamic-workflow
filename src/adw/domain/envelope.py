@@ -35,6 +35,7 @@ class MsgType(StrEnum):
     REVIEW = "REVIEW"
     MERGE_NOTICE = "MERGE_NOTICE"
     ESCALATION = "ESCALATION"
+    ARBITRATION = "ARBITRATION"  # a superior's decision on a review that reached its round limit (a record)
     STATUS = "STATUS"
     FINAL_REPORT = "FINAL_REPORT"
     CANCEL = "CANCEL"

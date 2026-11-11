@@ -2,9 +2,11 @@ name: Claude Review Retry
 
 # 사용량 한도로 보류된 Claude Code Review 실행을 한도 해제 이후 재실행한다.
 # 주의: schedule 트리거는 기본 브랜치에 병합된 워크플로우 파일에서만 동작한다.
+# 점검 주기는 6시간이다. 실행 1회가 Actions 1분으로 청구되므로(작업 단위 올림) 30분 주기는 보류 건이 없어도
+# 하루 48분을 썼다. 보류된 리뷰를 더 빨리 다시 돌려야 하면 workflow_dispatch 로 직접 실행한다.
 on:
   schedule:
-    - cron: "*/30 * * * *" # 30분 간격으로 보류 건을 점검
+    - cron: "23 */6 * * *" # 6시간 간격(매시 정각을 피한 23분)으로 보류 건을 점검
   workflow_dispatch:
 
 permissions:
@@ -19,6 +21,7 @@ concurrency:
 jobs:
   retry:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       # GITHUB_TOKEN으로 재실행이 거부(403)되면 actions 쓰기 권한이 있는 PAT로 교체한다.
       GH_TOKEN: ${{ github.token }}

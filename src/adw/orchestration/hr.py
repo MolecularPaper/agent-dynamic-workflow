@@ -71,7 +71,9 @@ class HRAgent(AgentHandler):
         await self.assess(env, feedback=env.payload)
 
     # ------------------------------------------------------------------ team / worker creation
-    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict) -> tuple[Verdict, str, Usage]:
+    async def _review_creation(self, env: Envelope, kind: str, spec_text: dict, needed: bool
+                               ) -> tuple[Verdict, str, Usage | None]:
+        """``needed``: nobody can do the work without what is proposed (see ``enforce_limits``)."""
         ctx = await self.ctx(env)
         view = await self.view(env)
         prompt = render(f"A {kind} creation plan was submitted. Review it.", [
@@ -82,16 +84,17 @@ class HRAgent(AgentHandler):
         ])
         decision, usage = await self.rt.llm(ctx, ME, f"hr_review_{kind}", prompt, ReviewDecision,
                                             work_item=env.work_item)
-        verdict, comments = await self.enforce_limits(env, view, env.work_item, ME, decision.verdict,
-                                                      decision.comments, scope="proposal", escalate_to="director")
-        return verdict, comments, usage
+        ruling = await self.enforce_limits(env, view, env.work_item, ME, decision.verdict, decision.comments,
+                                           scope="proposal", escalate_to="director", usage=usage, needed=needed)
+        return ruling.verdict, ruling.comments, ruling.usage
 
     async def on_team_proposal(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
         dept_id = env.sender.split(":", 1)[1]
         team_id = env.payload["team"]
         spec = NewTeamSpec.model_validate(env.payload["spec"])
-        verdict, comments, usage = await self._review_creation(env, "team", env.payload)
+        verdict, comments, usage = await self._review_creation(env, "team", env.payload,
+                                                               needed=not ctx.org.department(dept_id).teams)
         if verdict == Verdict.APPROVE and not ctx.org.department(dept_id).has_team(team_id):
             try:
                 await self.rt.apply_org(
@@ -110,8 +113,8 @@ class HRAgent(AgentHandler):
         dept_id, team_id = env.payload["team_path"].split("/")
         worker_id = env.payload["worker"]
         spec = NewWorkerSpec.model_validate(env.payload["spec"])
-        verdict, comments, usage = await self._review_creation(env, "worker", env.payload)
         team = ctx.org.department(dept_id).team(team_id)
+        verdict, comments, usage = await self._review_creation(env, "worker", env.payload, needed=not team.workers)
         if verdict == Verdict.APPROVE and not any(w.id == worker_id for w in team.workers):
             try:
                 await self.rt.apply_org(

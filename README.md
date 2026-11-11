@@ -70,4 +70,4 @@ uv sync --extra dev --extra browser
 uv run playwright install chromium
 uv run pytest tests/browser
 ```
-이미 설치된 Chromium을 쓰려면 `ADW_TEST_CHROMIUM=/path/to/chrome`을 지정한다. CI(`.github/workflows/ci.yml`의 `browser` job)도 같은 테스트를 실행하고, `desktop-build.yml`이 Windows·macOS·Linux 실행 파일을 빌드한다(수동 실행 또는 `v*` 태그).
+이미 설치된 Chromium을 쓰려면 `ADW_TEST_CHROMIUM=/path/to/chrome`을 지정한다. CI(`.github/workflows/ci.yml`의 페이지 테스트 단계)도 같은 테스트를 실행하고, `desktop-build.yml`이 Windows·macOS·Linux 실행 파일을 빌드한다(수동 실행 또는 `v*` 태그).

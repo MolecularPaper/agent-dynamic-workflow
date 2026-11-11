@@ -84,7 +84,8 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
 
         trace = TraceWriter(trace_dir, redact=redact)
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm,
-                             trace=trace)
+                             trace=trace, tool_repeat_limit=cfg.workflow.tool_repeat_limit,
+                             tool_idle_limit=cfg.workflow.tool_idle_limit)
     audit = ToolAudit()
     if trace is not None:
         def audit_sink(agent: str, tool: str, target: str, run: str | None, trace: TraceWriter = trace) -> None:

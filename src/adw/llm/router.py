@@ -9,6 +9,8 @@ Rules:
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -40,6 +42,10 @@ class ModelRouter:
         self.available = available_providers
         self.management_model = management_model
         self.strategy = strategy
+        # Models (by id) and whole providers ("provider:<name>") taken out of the routing until an epoch time
+        # (math.inf: until the process restarts): a spent quota, rejected credentials, a model the account
+        # may not use. Selection skips them; `reassign_blocked` moves the agents that sit on one.
+        self.blocked: dict[str, float] = {}
         try:
             info = catalog.get(management_model)
         except KeyError as exc:
@@ -53,6 +59,61 @@ class ModelRouter:
         if info.performance_score is None:
             raise SetupError(f"models.management_model: {management_model} has no performance_score in the catalog "
                              "(set it in .adw/models.yaml); the score bounds the models of the lower tiers")
+
+    # ------------------------------------------------------------------ blocks
+    def block(self, *, model: str | None = None, provider: str | None = None, until: float = math.inf) -> None:
+        """Take ``model`` or every model of ``provider`` out of the routing until ``until`` (epoch seconds)."""
+        key = model if model is not None else f"provider:{provider}"
+        self.blocked[key] = max(self.blocked.get(key, 0.0), until)
+
+    def blocked_until(self, model: str) -> float | None:
+        """Until when ``model`` is out of the routing (its own block or its provider's); None when it is usable.
+        Expired blocks are dropped."""
+        now = time.time()
+        for key in [k for k, until in self.blocked.items() if until <= now]:
+            del self.blocked[key]
+        keys = [model] + ([f"provider:{self.catalog.get(model).provider}"] if self.catalog.has(model) else [])
+        found = [self.blocked[k] for k in keys if k in self.blocked]
+        return max(found) if found else None
+
+    def usable(self, model: str | None) -> bool:
+        return bool(model) and self.catalog.has(model) and self.catalog.get(model).provider in self.available \
+            and self.blocked_until(model) is None
+
+    def reassign_blocked(self, org: OrgRegistry) -> list[str]:
+        """Move every Department and Team agent whose model is blocked to the best usable model of its tier.
+        An agent with no usable alternative stays where it is (it waits for its provider), and so do the
+        Management agents, which run on the management model only. Returns the change log."""
+        changes: list[str] = []
+        mgmt_score = self.catalog.score(self.management_model)
+
+        def move(addr: str, spec, ceiling: float, above: float | None = None) -> None:
+            if self.usable(spec.model) or not spec.model:
+                return
+            try:
+                chosen = self.select(spec.requirement, ceiling, above=above, usable_only=True).model
+            except NoEligibleModel:
+                return
+            changes.append(f"{addr}: {spec.model} -> {chosen}")
+            spec.model = chosen
+
+        for dept in org.departments:
+            acting = org.is_single_department_division(dept.division)
+            if not acting:
+                # the new Manager model must still rank above every agent of its teams
+                scores = [self.catalog.score(a.model) for t in dept.teams for a in [t.leader, *t.workers]
+                          if a.model and self.catalog.has(a.model)]
+                move(f"mgr:{dept.id}", dept.manager, mgmt_score, above=max(scores) if scores else None)
+            move(f"pln:{dept.id}", dept.planner, mgmt_score)
+            # a Manager whose model has left the catalog (and that found no replacement above) bounds its
+            # teams like the management model does: there is no score to compare against
+            listed = bool(dept.manager.model) and self.catalog.has(dept.manager.model)
+            ceiling = self.catalog.score(dept.manager.model) if listed and not acting else mgmt_score
+            for team in dept.teams:
+                move(f"ldr:{dept.id}/{team.id}", team.leader, ceiling)
+                for w in team.workers:
+                    move(f"wkr:{dept.id}/{team.id}/{w.id}", w, ceiling)
+        return changes
 
     # ------------------------------------------------------------------ selection
     def eligible(self, req: ModelRequirement, ceiling: float) -> list[ModelInfo]:
@@ -82,8 +143,13 @@ class ModelRouter:
         weight = 2.0 if req.quality == "high" else 1.0
         return sorted(good, key=lambda m: -((m.performance_score or 0) ** weight) / (1 + m.price_in + m.price_out))
 
-    def select(self, req: ModelRequirement, ceiling: float) -> Selection:
-        ranked = self._rank(self.eligible(req, ceiling), req)
+    def select(self, req: ModelRequirement, ceiling: float, *, above: float | None = None,
+               usable_only: bool = False) -> Selection:
+        """The best model for ``req`` scoring below ``ceiling`` (and above ``above`` when given). Blocked models
+        are passed over while a usable one exists; with ``usable_only`` they are never chosen."""
+        pool = [m for m in self.eligible(req, ceiling) if above is None or (m.performance_score or 0) > above]
+        usable = [m for m in pool if self.blocked_until(m.id) is None]
+        ranked = self._rank(usable or ([] if usable_only else pool), req)
         if not ranked:
             raise NoEligibleModel(f"no available model below score {ceiling} satisfies {req.model_dump()}")
         chain = [m.id for m in ranked[:3]]

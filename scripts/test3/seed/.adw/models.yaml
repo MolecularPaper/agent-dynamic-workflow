@@ -1,0 +1,84 @@
+# 운영자 카탈로그(ADW 3차 테스트, 2차 테스트 시작 시점의 카탈로그와 같은 내용). 패키지 카탈로그(src/adw/resources/models.yaml)의 Claude 항목에 더해 로드된다.
+#
+# 단가는 USD / 1M tokens(표준 계층, 짧은 프롬프트 구간). 캐시 단가는 공식 페이지가 명시한 경우에만 적고, 없으면 ADW 기본값
+# (캐시 쓰기 = price_in x 1.25, 캐시 읽기 = price_in x 0.1)을 쓴다. context는 라우터의 최소 컨텍스트 조건에만 쓰인다.
+# performance_score는 운영자 판단이며 벤치마크가 아니다: 관리 계층(claude-opus-5-5 96) > Manager급(GPT 89, Gemini 86, Grok 85)
+# > 팀 계층(claude-sonnet-5 85, claude-sonnet-4-6 80, GPT mini 76, Gemini Flash 74, Grok 4.3 72, claude-haiku-4-5 70, GPT nano 64, Flash-Lite 62).
+# 조회일: 2026-10-20 (UTC). 출처는 각 블록의 주석에 적었다. 3차 테스트 전에 단가를 다시 확인하지는 않았다(유료 API 지출 상한의
+# 계산에만 쓰이며, 2차 테스트에서 실제 과금은 gemini 0.45 USD 였다).
+# 2차 테스트에서 운영자가 손으로 지웠던 모델(gemini-4-argon, gemini-3.5-flash-lite)과 프로바이더(xai)를 그대로 둔다. 쓸 수 없는
+# 모델과 프로바이더는 이제 런타임이 배정에서 빼고 에이전트를 옮긴다(ProviderExhausted, failover_after_minutes).
+models:
+  # --- OpenAI ---
+  # 출처: https://developers.openai.com/api/docs/pricing , https://developers.openai.com/api/docs/models/gpt-5.4-mini ,
+  #       https://developers.openai.com/api/docs/models/gpt-5.4-nano (조회일 2026-10-20).
+  # 주의: 이 값은 공식 페이지를 직접 열지 못한 환경(developers.openai.com 미허용)에서 검색 결과의 공식 페이지 스니펫으로 확인했다.
+  #       운영 시작 전에 공식 페이지에서 다시 대조한다. gpt-6.1-sol의 단가는 입력 272K 토큰 이하 구간이며 초과분은 4.00/0.20/5.00/15.00.
+  - id: gpt-6.1-sol
+    provider: openai
+    context: 922000          # 최대 입력 922K(컨텍스트 창은 1,050,000으로 표기하는 자료도 있음) → 보수적으로 최대 입력을 적음
+    price_in: 2.0
+    price_cache_read: 0.10
+    price_cache_write: 2.50
+    price_out: 10.0
+    performance_score: 89
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-5.4-mini
+    provider: openai
+    context: 400000
+    price_in: 0.75
+    price_cache_read: 0.075
+    price_out: 4.5
+    performance_score: 76
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-5.4-nano
+    provider: openai
+    context: 400000
+    price_in: 0.20
+    price_cache_read: 0.02
+    price_out: 1.25
+    performance_score: 64
+    domains: [docs, general]
+  # --- Google Gemini ---
+  # 출처: https://ai.google.dev/gemini-api/docs/pricing (단가), https://ai.google.dev/gemini-api/docs/models/<id> (토큰 한도),
+  #       직접 조회 2026-10-20. 입력 한도 1,048,576 / 출력 65,536 (gemini-4-argon은 입력·출력 통합 1,048,576).
+  # 주의: gemini-4-argon 단가는 2026-11-30까지 2.00/10.00이고 2026-12-01부터 4.00/20.00; gemini-3.8-flash는 2026-12-31까지 0.75/3.75,
+  #       2027-01-01부터 1.50/7.50. 2주 테스트 기간(2026-10~11월 초)은 전자 구간이다.
+  - id: gemini-4-argon
+    provider: gemini
+    context: 1048576
+    price_in: 2.0
+    price_out: 10.0
+    performance_score: 86
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-3.8-flash
+    provider: gemini
+    context: 1048576
+    price_in: 0.75
+    price_out: 3.75
+    performance_score: 74
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-3.5-flash-lite
+    provider: gemini
+    context: 1048576
+    price_in: 0.30
+    price_out: 2.50
+    performance_score: 62
+    domains: [docs, general]
+  # --- xAI Grok ---
+  # 출처: https://docs.x.ai/docs/models (직접 조회 2026-10-20). 단가는 프롬프트 200K 토큰 미만 구간이며 200K 이상이면 요청 전체에
+  #       grok-4.7 4.00/12.00, grok-4.3 2.50/5.00이 적용된다.
+  - id: grok-4.7
+    provider: xai
+    context: 500000
+    price_in: 2.0
+    price_out: 6.0
+    performance_score: 85
+    domains: [code, docs, test, analysis, general]
+  - id: grok-4.3
+    provider: xai
+    context: 1000000
+    price_in: 1.25
+    price_out: 2.50
+    performance_score: 72
+    domains: [code, docs, test, analysis, general]
