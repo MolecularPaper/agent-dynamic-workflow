@@ -610,3 +610,16 @@ async def test_claude_code_names_the_turn_limit():
     with pytest.raises(TurnLimitError) as info:
         await _claude(max_turns)
     assert info.value.usage.input_tokens == 10 and info.value.usd == 0.001
+
+
+def test_the_claude_code_provider_is_available_through_the_cli_bundled_in_the_sdk(monkeypatch):
+    """A systemd service runs with a PATH that lacks ~/.local/bin, where the Claude Code installer puts `claude`.
+    The runtime calls Claude through the CLI that claude-agent-sdk ships, so that one makes the provider usable."""
+    import adw.config as config
+
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    provider = ProviderConfig(kind="claude_code")
+    monkeypatch.setattr(config, "bundled_claude_cli", lambda: None)
+    assert not provider.available()
+    monkeypatch.setattr(config, "bundled_claude_cli", lambda: "/sdk/_bundled/claude")
+    assert provider.available()

@@ -51,10 +51,29 @@ class ProviderConfig(BaseModel):
         if self.kind == "fake":
             return True
         if self.kind == "claude_code":
-            return bool(self.cli_path or shutil.which("claude"))
+            # claude-agent-sdk runs the CLI it ships before one on PATH (a service's PATH often lacks ~/.local/bin)
+            return bool(self.cli_path or bundled_claude_cli() or shutil.which("claude"))
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())
+
+
+def bundled_claude_cli() -> str | None:
+    """The Claude Code CLI that ships inside claude-agent-sdk (the 'claude-code' extra), or None."""
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("claude_agent_sdk")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    for root in spec.submodule_search_locations:
+        for name in ("claude", "claude.exe"):
+            path = Path(root) / "_bundled" / name
+            if path.is_file():
+                return str(path)
+    return None
 
 
 def default_providers() -> dict[str, ProviderConfig]:
