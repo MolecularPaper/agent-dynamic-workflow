@@ -7,17 +7,22 @@
 # 하는 일
 #   1. 시스템 패키지: 빌드 도구(cmake, ninja, g++), Vulkan 소프트웨어 드라이버(lavapipe)와 헤더, 셰이더 컴파일러,
 #      가상 디스플레이(xvfb), Windows 빌드 실행 확인용 Wine(선택, WITH_WINE=0 으로 생략)
-#   2. ADW: 이 저장소에서 uv sync (gemini·claude-code extra 포함)
+#   2. ADW: 이 저장소에서 uv sync (gemini·claude-code extra 포함). 호스트에서 구동되는 것은 ADW 런타임이다.
 #   3. 게임 도구용 venv($T3_HOME/venv): ziglang(교차 컴파일러), cmake, pyyaml, playwright(대시보드 캡처, 선택)
 #   4. 툴체인 자체 점검(toolchain_check/check.sh): Linux·Windows·macOS 대상 빌드와 실행 확인
-#   5. 게임 저장소 clone, 3차 테스트 기준 브랜치가 없으면 시드 생성(seed_repo.py)
+#   5. 게임 저장소 clone, 3차 테스트 기준 브랜치가 없으면 시드 생성(seed_repo.py). 게임 저장소는 ADW 가 작업하는
+#      대상 프로젝트로 받아 두는 것이다(ADW 가 여기서 worktree 와 브랜치를 만들고 결과를 push 한다).
 #   6. systemd 사용자 유닛: adw-serve.service(상시 구동, 실패 시 재시작), adw-watchdog.timer(30분마다 tick)
 #      systemd 를 쓸 수 없는 환경이면 crontab 한 줄을 출력한다.
 #
 # 이 스크립트가 하지 않는 일(사람이 한 번 해야 하는 것)
-#   - Claude Code 로그인: `claude setup-token` 으로 만든 토큰을 $T3_HOME/env 에 CLAUDE_CODE_OAUTH_TOKEN=... 로 적는다.
+#   - Claude 로그인 토큰: ADW 의 에이전트는 이 호스트의 ADW 프로세스가 내는 모델 호출이므로 호스트에 로그인 토큰이
+#     있어야 한다. Claude Code 를 따로 설치할 필요는 없다. 런타임은 claude-agent-sdk(2단계에서 설치)에 들어 있는
+#     CLI 를 쓴다. 토큰은 Claude Code 가 있는 아무 기기에서 `claude setup-token` 으로 만들거나, 이 호스트에서
+#     6단계 뒤에 출력되는 경로의 CLI 로 만든다. 값을 $T3_HOME/env 에 CLAUDE_CODE_OAUTH_TOKEN=... 로 적는다.
 #   - 다른 프로바이더 키(GEMINI_API_KEY 등)도 같은 파일에 적는다. 파일 권한은 600 이어야 한다.
-#   - 게임 저장소 쓰기 권한: 호스트의 SSH 공개 키를 저장소의 배포 키(쓰기 허용)로 등록한다.
+#   - 게임 저장소 쓰기 권한: 호스트의 SSH 공개 키를 게임 저장소의 deploy key(쓰기 허용)로 등록한다. deploy key 는
+#     저장소 하나에만 쓰이는 SSH 키를 가리키는 GitHub 용어이며, 게임을 서버에 배포한다는 뜻이 아니다.
 set -euo pipefail
 ADW_REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T3_HOME=${T3_HOME:-$HOME/adw-test3}
@@ -35,11 +40,14 @@ libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxkbcommon-d
 $SUDO apt-get update -qq
 DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends $PKGS
 command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; export PATH="$HOME/.local/bin:$PATH"; }
-command -v claude >/dev/null || echo "note: the Claude Code CLI is not installed yet (https://code.claude.com/docs/en/setup); install it before starting the runtime"
 
 say "2/6 ADW ($ADW_REPO)"
 (cd "$ADW_REPO" && uv sync --frozen --inexact --extra gemini --extra claude-code -q)
 "$ADW_REPO/.venv/bin/adw" --help >/dev/null
+# The runtime calls Claude through the CLI that ships inside claude-agent-sdk: no separate Claude Code install.
+CLAUDE_CLI=$(ls "$ADW_REPO"/.venv/lib/python*/site-packages/claude_agent_sdk/_bundled/claude 2>/dev/null | head -1 || true)
+[ -n "$CLAUDE_CLI" ] || command -v claude >/dev/null \
+  || echo "note: this claude-agent-sdk build carries no CLI; install Claude Code (https://code.claude.com/docs/en/setup)"
 
 say "3/6 tool venv ($T3_HOME/venv)"
 [ -x "$T3_HOME/venv/bin/python" ] || python3 -m venv "$T3_HOME/venv"
@@ -111,6 +119,7 @@ WantedBy=timers.target
 UNIT
   systemctl --user daemon-reload
   loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || echo "note: run 'sudo loginctl enable-linger $(id -un)' so the units keep running after logout"
+  [ -z "$CLAUDE_CLI" ] || echo "login token (if you have none yet): $CLAUDE_CLI setup-token"
   echo "units installed. After the login token is in $T3_HOME/env:"
   echo "  systemctl --user enable --now adw-serve.service adw-watchdog.timer"
 else
