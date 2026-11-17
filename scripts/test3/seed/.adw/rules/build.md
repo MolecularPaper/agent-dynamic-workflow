@@ -33,7 +33,7 @@
   처음 한 번 빌드해 캐시하며, 이 호스트에서는 그 한 번에 6~14분이 걸린다. 캐시는 사용자 단위(`~/.cache/zig`)여서 작업
   트리가 달라도 공유된다. `Release`(-O3)와 CMake 의 컴파일러 확인(최적화 없음)에 쓰이는 조합은 이미 캐시되어 있다.
   다른 최적화 수준을 쓰면 그 조합을 다시 빌드한다.
-- Wine 이 없는 호스트에서는 Windows 묶음을 실행해 보지 못하고 파일 형식만 검사한다.
+- Windows 묶음은 Wine 으로 실행해 검사한다(테스트 호스트에 설치되어 있다). Wine 이 없는 호스트에서는 파일 형식만 검사한다.
 
 ## 3. 세 플랫폼 묶음
 
@@ -47,8 +47,9 @@
 | macOS arm64, x86_64 | `zig-macos-arm64.cmake`, `zig-macos-x86_64.cmake` | `dist/autofactory-<버전>-macos-<arch>.zip` 두 개(또는 universal 하나) 안에 `AutoFactory.app` |
 
 테스트 호스트에서 리허설로 확인한 방법이다. 점검용 C++20 + Vulkan + GLFW 프로그램을 이 저장소의 `third_party/` 와
-툴체인으로 아래와 같이 빌드해, `linux` 프리셋 빌드와 네 대상의 묶음을 만들고 4절의 검사를 통과시켰다. Linux 빌드는
-소프트웨어 Vulkan 으로 오프스크린 그림을 그렸다. Windows 와 macOS 빌드는 이 호스트에서 실행해 보지 못했다.
+툴체인으로 아래와 같이 빌드해, `linux` 프리셋 빌드와 네 대상의 묶음을 만들고 4절의 검사를 통과시켰다. Linux 묶음과
+Windows 묶음(Wine)은 같은 `state-hash` 를 냈고 소프트웨어 Vulkan 으로 오프스크린 그림을 그렸다. macOS 묶음은 Linux 에서
+실행할 수 없어 구성과 파일 형식만 확인했다.
 
 - 공통: Vulkan 은 링크하지 않는다. `VK_NO_PROTOTYPES` 를 정의하고 volk(`volkInitialize`)로 로드한다.
 - GLFW(Linux, Windows): `third_party/glfw` 를 `add_subdirectory` 로 넣어 정적 라이브러리로 빌드한다.

@@ -113,7 +113,7 @@ After=network-online.target
 [Service]
 Type=forking
 PIDFile=$T3_HOME/serve.pid
-Environment=T3_HOME=$T3_HOME ADW_REPO=$ADW_REPO
+Environment=T3_HOME=$T3_HOME ADW_REPO=$ADW_REPO ADW_SERVE_UNIT=1 PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=$ADW_REPO/scripts/test3/serve.sh start
 ExecStop=$ADW_REPO/scripts/test3/serve.sh stop
 Restart=on-failure

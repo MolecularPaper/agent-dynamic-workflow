@@ -8,7 +8,9 @@
 - OCI 서버, Ubuntu 22.04.5, x86_64, vCPU 2개, 메모리 956 MB, 스왑 4 GB. 같은 서버에서 다른 사용자(`ubuntu`)의
   Node 서비스가 PM2 로 돌고 있다.
 - ADW: `~/agent-dynamic-workflow`(브랜치 `dev`). 테스트 홈: `~/adw-test3`.
-- Wine 은 설치하지 않았다. Windows 묶음은 형식만 검사하고 실행하지 않는다.
+- Wine 6.0.3(`wine64` 패키지, `/usr/lib/wine/wine64`)이 설치되어 있다. Windows 묶음은 Wine 으로 실행해 검사한다.
+  운영자는 11-16 과 11-17 에 `command -v wine64` 로만 확인하고 "설치되지 않았다"고 잘못 안내했다. Ubuntu 의 wine64
+  패키지는 PATH 에 `wine64` 를 두지 않는다.
 
 ## 첫 번째 시작(2026-11-16 18:25:48, 실패)
 

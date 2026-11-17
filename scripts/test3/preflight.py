@@ -211,8 +211,11 @@ def note_memory() -> Check:
 
 
 def note_wine() -> Check:
-    found = shutil.which("wine64") or shutil.which("wine")
-    return Check("Wine", bool(found), "Windows 묶음을 실행해 확인합니다" if found else "없음: Windows 묶음은 형식만 검사하고 실행하지 않습니다",
+    """The same lookup the archive check uses: Ubuntu's wine64 package installs no `wine64` on PATH."""
+    import verify_build
+
+    found = verify_build.wine_binary()
+    return Check("Wine", bool(found), f"Windows 묶음을 실행해 확인합니다({found})" if found else "없음: Windows 묶음은 형식만 검사하고 실행하지 않습니다",
                  f"{APT} wine64", required=False)
 
 
