@@ -72,9 +72,7 @@ def main() -> int:
         elif target.startswith("windows"):
             root = stage / name
             root.mkdir(parents=True)
-            shutil.copy2(out / "autofactory.exe", root / "autofactory.exe")
-            for dll in sorted((prebuilt / "windows").glob("*.dll")):
-                shutil.copy2(dll, root / dll.name)
+            shutil.copy2(out / "autofactory.exe", root / "autofactory.exe")  # GLFW and the runtime are linked in
             shutil.copytree(ROOT / "assets", root / "assets")
             zip_tree(root, dist / f"{name}.zip")
         else:
@@ -83,8 +81,8 @@ def main() -> int:
             (contents / "Frameworks").mkdir()
             shutil.copy2(out / "autofactory", contents / "MacOS" / "autofactory")
             (contents / "MacOS" / "autofactory").chmod(0o755)
-            for lib in ("libglfw.3.dylib", "libMoltenVK.dylib"):
-                shutil.copy2(prebuilt / "macos" / arch / lib, contents / "Frameworks" / lib)
+            shutil.copy2(prebuilt / "macos" / "glfw" / f"lib-{arch}" / "libglfw.3.dylib", contents / "Frameworks" / "libglfw.3.dylib")
+            shutil.copy2(prebuilt / "macos" / "moltenvk" / "libMoltenVK.dylib", contents / "Frameworks" / "libMoltenVK.dylib")
             shutil.copytree(ROOT / "assets", contents / "Resources" / "assets")
             (contents / "Info.plist").write_text(PLIST.format(version=VERSION), encoding="utf-8")
             zip_tree(stage / name / "AutoFactory.app", dist / f"{name}.zip")

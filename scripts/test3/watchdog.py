@@ -37,6 +37,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
+import preflight  # noqa: E402
 import report  # noqa: E402
 from lib import iso, now, run, scrub  # noqa: E402
 
@@ -168,7 +169,8 @@ class Watchdog:
             self.log("state.json is not an object; left untouched for the operator, this tick does nothing")
             return False
         for key, default in (("started_at", None), ("finished", False), ("milestones", {}), ("restarts", 0),
-                             ("redelivered", []), ("reports", 0), ("fingerprint", None), ("reported_commit", None)):
+                             ("redelivered", []), ("reports", 0), ("fingerprint", None), ("reported_commit", None),
+                             ("attempts", [])):
             self.state.setdefault(key, default)
         return True
 
@@ -201,6 +203,35 @@ class Watchdog:
             time.sleep(5)
         self.alerts.append(f"런타임이 {STARTUP_WINDOW}초 안에 응답하지 않습니다. 호스트의 serve 로그를 확인해야 합니다.")
         return False
+
+    # ----- 1b. starting over
+    def restart(self, rows: dict[str, dict], reason: str) -> bool:
+        """Start the test again from the first milestone with a new window (``--restart REASON``): the runs of
+        this start are cancelled, what was started is kept as a closed attempt, and the rest of this tick starts
+        the first milestone on the base branch. The report numbers go on; the test keeps its number. Refused once
+        a milestone is merged: the base branch then holds work that starting over would build on."""
+        merged = [m for m, record in self.state["milestones"].items() if record.get("merged")]
+        if merged:
+            self.alerts.append(f"다시 시작하지 않았습니다: {', '.join(merged)} 이 이미 기준 브랜치에 병합되어 있습니다. "
+                               "기준 브랜치를 어떻게 할지 운영자가 먼저 정해야 합니다.")
+            self.log(f"restart refused: {merged} already merged into {self.plan['base_branch']}")
+            return False
+        runs: list[str] = []
+        for milestone_id, record in self.state["milestones"].items():
+            for run_id in [*record.get("previous_runs", []), *([record["run"]] if record.get("run") else [])]:
+                runs.append(run_id)
+                row = rows.get(run_id)
+                if row is not None and row.get("state") not in ("finished", "cancelled"):
+                    self.log(f"restart: cancelling {run_id} ({milestone_id}, {row.get('state')})")
+                    if not self.dry_run:
+                        self.dash.call(f"/api/runs/{run_id}/cancel", {})
+        self.state["attempts"].append({"started_at": self.state.get("started_at"), "ended_at": iso(), "reason": reason,
+                                       "runs": runs})
+        self.state.update({"started_at": None, "finished": False, "milestones": {}, "redelivered": []})
+        for key in ("finished_at", "final_report"):
+            self.state.pop(key, None)
+        self.log(f"restart: start {len(self.state['attempts'])} is closed ({reason}); the test starts again with a new window")
+        return True
 
     # ----- 2. budget questions
     def approve_budgets(self, rows: dict[str, dict]) -> None:
@@ -251,6 +282,20 @@ class Watchdog:
                 return milestone, record
         return None
 
+    def not_ready(self) -> list[str]:
+        """Why no run may be started on this host now ([] when it may). The first start on the test host ran for
+        an hour on a git that could not merge: a run is started only where the checks have passed."""
+        problems = preflight.quick()
+        if self.plan.get("require_preflight"):
+            result = preflight.stored(self.home)
+            if result is None:
+                problems.append(f"이 호스트에서 사전 점검을 실행한 기록이 없습니다. 조치: python3 {Path(preflight.__file__).name} --rehearsal")
+            elif not result.get("passed") or not result.get("rehearsal"):
+                failed = [c["name"] for c in result.get("checks", []) if c.get("required") and not c.get("ok")]
+                problems.append("사전 점검을 통과하지 못했습니다" + (f"({', '.join(failed)})" if failed else "(리허설을 실행하지 않음)")
+                                + f". 조치: {self.home / preflight.RESULT} 의 조치를 수행한 뒤 사전 점검을 다시 실행합니다")
+        return problems
+
     def advance(self, rows: dict[str, dict], over: bool) -> None:
         current = self.active()
         if current is None:
@@ -267,6 +312,11 @@ class Watchdog:
                     self.log(f"git fetch of the base failed ({code}): {out.strip()[-200:]}; the run waits for the next tick")
                     return
             text = record.get("fix_instruction") or instruction_for(self.plan, milestone)
+            blocked = self.not_ready()
+            if blocked:
+                self.log(f"{milestone['id']}: no run is started: {' | '.join(blocked)}")
+                self.alerts += [f"{milestone['id']}: run 을 시작하지 않았습니다. {problem}" for problem in blocked]
+                return
             self.log(f"{milestone['id']}: starting a run on {base}")
             if self.dry_run:
                 return
@@ -451,13 +501,13 @@ class Watchdog:
         self.state.update({"reports": number, "fingerprint": mark, "reported_commit": head or self.state.get("reported_commit")})
 
     # ----- one tick
-    def tick(self, force_report: bool = False) -> int:
+    def tick(self, force_report: bool = False, restart: str | None = None) -> int:
         if not self.load():
             return 1
-        if self.state["finished"] and not force_report:
+        if self.state["finished"] and not force_report and restart is None:
             self.log("the test is finished; nothing to do")
             return 0
-        if not self.state["finished"] and not self.ensure_serve():
+        if (not self.state["finished"] or restart is not None) and not self.ensure_serve():
             # The one state that needs a person must not be the one state nothing is reported in: the alert of
             # ensure_serve lives in this process only, and the log is uploaded with a report. It is written when
             # the runtime goes down (the fingerprint changes) and not again on every tick it stays down.
@@ -468,6 +518,8 @@ class Watchdog:
         rows = {r["run"]: r for r in overview["runs"] if isinstance(r, dict) and r.get("run")}
         for branch, why in ((overview.get("health") or {}).get("ledger_mirror") or {}).get("held", {}).items():
             self.alerts.append(f"원장 미러가 {branch} 를 올리지 않고 있습니다: {why}")
+        if restart is not None and self.restart(rows, restart):
+            force_report = True
         if not self.state["finished"]:
             self.approve_budgets(rows)
             self.redeliver(rows)
@@ -498,6 +550,8 @@ def main() -> int:
     ap.add_argument("--game-dir", type=Path, default=HOME / "game")
     ap.add_argument("--serve", default=str(Path(__file__).with_name("serve.sh")))
     ap.add_argument("--once-report", action="store_true", help="write a progress report now, whatever changed")
+    ap.add_argument("--restart", metavar="REASON",
+                    help="start the test again from the first milestone with a new window; REASON goes into the reports")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     plan = yaml.safe_load(args.plan.read_text(encoding="utf-8"))
@@ -508,7 +562,8 @@ def main() -> int:
     except OSError:
         print("a previous tick is still running; skipping this one")
         return 1
-    return Watchdog(plan, home=HOME, game_dir=args.game_dir, serve=args.serve, dry_run=args.dry_run).tick(args.once_report)
+    dog = Watchdog(plan, home=HOME, game_dir=args.game_dir, serve=args.serve, dry_run=args.dry_run)
+    return dog.tick(args.once_report, restart=args.restart)
 
 
 if __name__ == "__main__":

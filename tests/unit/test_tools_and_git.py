@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from adw.domain.org import Role
+from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.pr import parse_github_remote
-from adw.gitops.service import GitService
+from adw.gitops.service import GitError, GitService, git_version, require_git
 from adw.tools.base import ToolAudit, ToolDenied
 from adw.tools.fs import Sandbox, fs_tools
 from adw.tools.permissions import toolbox_for
@@ -280,3 +281,34 @@ async def test_pull_request_creation_is_idempotent_and_reports_github_errors():
     rejected = GitHubPullRequests("tok", transport=github([]))
     with pytest.raises(RuntimeError, match="A pull request already exists"):
         await rejected.create(remote, "adw/r1/_base", "main", "t", "b")
+
+
+def test_a_git_that_cannot_merge_is_refused_before_a_run_starts(repo: Path, monkeypatch):
+    """The third test run started on git 2.34 (Ubuntu 22.04): `merge-tree --write-tree` needs 2.38, and the first
+    merge failed an hour into the run. The version is checked when a runtime that will merge is built."""
+    assert git_version("git version 2.34.1") == (2, 34, 1)
+    assert git_version("git version 2.39.3 (Apple Git-146)") == (2, 39, 3)
+    assert git_version("git version 2.45.GIT") == (2, 45) and git_version("no version here") is None
+    require_git((2, 38))
+    require_git((2, 56, 1))
+    with pytest.raises(SetupError, match="git 2.34.1 is too old.*needs git 2.38"):
+        require_git((2, 34, 1))
+    with pytest.raises(SetupError, match="was not found"):
+        require_git(None, probe=False)
+
+    import adw.agents.factory as factory
+    from adw.messaging.memory_transport import InMemoryMessenger
+    from adw.project import init_project
+
+    init_project(repo)
+    monkeypatch.setattr(factory, "require_git", lambda: require_git((2, 34, 1)))
+    with pytest.raises(SetupError, match="too old"):
+        factory.build_runtime(repo, InMemoryMessenger())
+    # a runtime that only reads and posts messages (the standalone dashboard) never merges: it still starts
+    factory.build_runtime(repo, InMemoryMessenger(), require_providers=False)
+
+
+async def test_a_failing_merge_tree_says_what_git_said(git: GitService):
+    head = await git.rev("main")
+    with pytest.raises(GitError, match=r"merge-tree failed for a <- b \(exit code \d+\): .+"):
+        await git._merge_tree("a", head, "b", "0" * 40)

@@ -27,6 +27,13 @@
 - 호스트에는 GPU 가 없다. Vulkan 은 Mesa 의 소프트웨어 드라이버(lavapipe)로 실행된다(`VK_ICD_FILENAMES` 가 설정되어 있다).
   렌더러는 Vulkan 1.1 기능만 쓰고, 확장과 기능은 사용 전에 장치에 물어본다.
 - 사용할 수 있는 도구: `cmake`(3.25 이상), `ninja`, 호스트 C++ 컴파일러, `glslangValidator`, `python3`, Zig 0.13(`tools/zig/*`).
+- 컴파일러는 둘이다. `linux` 프리셋은 호스트 컴파일러(테스트 호스트는 Ubuntu 22.04 의 g++ 11)를, 묶음은 Zig 0.13 의
+  clang 18 과 libc++ 를 쓴다. 두 컴파일러 모두에서 빌드되는 코드만 쓴다. g++ 11 에는 `<format>` 이 없다.
+- 호스트는 작고 느리다(테스트 호스트: vCPU 2개, 메모리 1 GB). Zig 는 대상과 최적화 수준의 조합마다 C++ 표준 라이브러리를
+  처음 한 번 빌드해 캐시하며, 이 호스트에서는 그 한 번에 6~14분이 걸린다. 캐시는 사용자 단위(`~/.cache/zig`)여서 작업
+  트리가 달라도 공유된다. `Release`(-O3)와 CMake 의 컴파일러 확인(최적화 없음)에 쓰이는 조합은 이미 캐시되어 있다.
+  다른 최적화 수준을 쓰면 그 조합을 다시 빌드한다.
+- Wine 이 없는 호스트에서는 Windows 묶음을 실행해 보지 못하고 파일 형식만 검사한다.
 
 ## 3. 세 플랫폼 묶음
 
@@ -39,16 +46,26 @@
 | Windows x86_64 | `zig-windows-x86_64.cmake` | `dist/autofactory-<버전>-windows-x86_64.zip` 안에 `autofactory.exe`(PE) 와 `assets/` |
 | macOS arm64, x86_64 | `zig-macos-arm64.cmake`, `zig-macos-x86_64.cmake` | `dist/autofactory-<버전>-macos-<arch>.zip` 두 개(또는 universal 하나) 안에 `AutoFactory.app` |
 
-이 호스트에서 확인된 사실(시드와 함께 제공되는 툴체인으로 C++20 + Vulkan + GLFW 프로그램을 네 대상 모두 빌드했고,
-Linux 와 Windows(Wine) 빌드가 같은 화면을 그렸다):
+테스트 호스트에서 리허설로 확인한 방법이다. 점검용 C++20 + Vulkan + GLFW 프로그램을 이 저장소의 `third_party/` 와
+툴체인으로 아래와 같이 빌드해, `linux` 프리셋 빌드와 네 대상의 묶음을 만들고 4절의 검사를 통과시켰다. Linux 빌드는
+소프트웨어 Vulkan 으로 오프스크린 그림을 그렸다. Windows 와 macOS 빌드는 이 호스트에서 실행해 보지 못했다.
 
 - 공통: Vulkan 은 링크하지 않는다. `VK_NO_PROTOTYPES` 를 정의하고 volk(`volkInitialize`)로 로드한다.
-- Linux: `third_party/glfw` 를 소스에서 정적 라이브러리로 빌드한다(X11). glibc 2.28 대상이라 배포판을 가리지 않는다.
-- Windows: `third_party/glfw` 를 소스에서 정적 빌드한다. 링크 옵션에 `-static` 을 넣어 런타임 DLL 이 필요 없게 한다.
-  실행 시 `vulkan-1.dll` 은 그래픽 드라이버가 제공한다.
-- macOS: GLFW 는 Objective-C 소스라 Apple SDK 없이는 빌드할 수 없다. `third_party/prebuilt/macos/` 의 공식 빌드
-  `libglfw.3.dylib` 에 직접 링크하고, 실행 파일에 rpath `@executable_path/../Frameworks` 를 준다.
-  `AutoFactory.app/Contents/Frameworks/` 에 `libglfw.3.dylib` 와 `libMoltenVK.dylib` 를 복사한다. volk 가
+- GLFW(Linux, Windows): `third_party/glfw` 를 `add_subdirectory` 로 넣어 정적 라이브러리로 빌드한다.
+  `GLFW_BUILD_WAYLAND`, `GLFW_BUILD_DOCS`, `GLFW_BUILD_TESTS`, `GLFW_BUILD_EXAMPLES`, `GLFW_INSTALL` 을 끈다.
+  호스트에 Wayland 개발 패키지가 없어 Wayland 를 켜면 구성이 실패한다.
+- Linux, `linux` 프리셋(호스트 컴파일러): GLFW 의 `find_package(X11)` 이 호스트에 설치된 X11 개발 헤더를 찾는다.
+- Linux 묶음(Zig, glibc 2.28 대상이라 배포판을 가리지 않는다): 교차 빌드는 호스트의 `/usr/include` 를 읽지 않는다.
+  GLFW 의 X11 백엔드가 쓰는 헤더는 `third_party/x11/include` 에 있다. GLFW 를 넣기 전에 캐시 변수
+  `X11_X11_INCLUDE_PATH`, `X11_Xrandr_INCLUDE_PATH`, `X11_Xinerama_INCLUDE_PATH`, `X11_Xkb_INCLUDE_PATH`,
+  `X11_Xcursor_INCLUDE_PATH`, `X11_Xi_INCLUDE_PATH`, `X11_Xshape_INCLUDE_PATH` 를 그 경로로, `X11_X11_LIB` 를 빈 값이
+  아닌 문자열로 지정한다. GLFW 3.4 는 X11 라이브러리를 실행 중에 열기 때문에 링크하는 X11 라이브러리는 없다.
+- Windows 묶음: 링크 옵션에 `-static` 을 넣어 런타임 DLL 이 필요 없게 한다. 실행 시 `vulkan-1.dll` 은 그래픽
+  드라이버가 제공한다.
+- macOS 묶음: GLFW 는 Objective-C 소스라 Apple SDK 없이는 빌드할 수 없다. 공식 빌드
+  `third_party/prebuilt/macos/glfw/lib-arm64/libglfw.3.dylib`(x86_64 는 `lib-x86_64`)에 직접 링크하고, 실행 파일에
+  rpath `@executable_path/../Frameworks` 를 준다. `AutoFactory.app/Contents/Frameworks/` 에 그 `libglfw.3.dylib` 와
+  `third_party/prebuilt/macos/moltenvk/libMoltenVK.dylib`(arm64 와 x86_64 를 함께 담은 파일)를 복사한다. volk 가
   `libMoltenVK.dylib` 를 찾도록 로드 경로에 번들의 Frameworks 를 포함한다. `Contents/Info.plist` 와
   `Contents/MacOS/autofactory`, `Contents/Resources/assets/` 를 둔다.
 - 인스턴스 생성 시 macOS 에서는 `VK_KHR_portability_enumeration` 확장과

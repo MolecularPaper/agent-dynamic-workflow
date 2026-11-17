@@ -74,6 +74,21 @@ class Stub:
         return None
 
 
+async def until(condition, timeout: float = 30.0):
+    """Wait until ``condition()`` (plain or async) is true and return its value. A fixed sleep turned a slow
+    machine into a failed test (the 1 GB test host of the third run)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = condition()
+        if asyncio.iscoroutine(value):
+            value = await value
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError("the awaited condition did not become true")
+        await asyncio.sleep(0.01)
+
+
 def catalog() -> ModelCatalog:
     """Management and Managers on ``fake``; the best Team model on ``gpt``, a weaker one on ``fake``."""
     return ModelCatalog([
@@ -236,10 +251,9 @@ async def test_an_agent_with_nowhere_to_go_waits_for_its_provider_instead_of_los
     await rt.start()
     directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
                               payload={"instruction": "x", "base_branch": "main"})
-    await asyncio.sleep(0.2)
+    pause = await until(lambda: rt._pauses.get("fake"))
     view = await view_of(messenger)
     assert director.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [directive.id]
-    pause = rt._pauses["fake"]
     assert pause.kind == "retry" and 250 < pause.until - time.time() <= 300  # the first cooldown step
     assert "no other eligible model" in view.of_type(MsgType.ERROR)[0].summary
     await rt.stop()
@@ -267,10 +281,13 @@ async def test_a_manager_whose_model_left_the_catalog_does_not_break_the_reassig
     assert await rt._move_agents("r1", "team-model is blocked") == []
     worker = rt.handlers["wkr"] = Failing(ProviderExhausted("limit: 0 for this model", "gpt", "team-model", "model"))
     task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
-    await asyncio.sleep(0.2)
+
+    async def reported():
+        return any(e.reply_to == task.id for e in (await view_of(messenger)).of_type(MsgType.ERROR))
+
+    await until(reported)
     view = await view_of(messenger)
     assert worker.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [task.id]
-    assert any(e.reply_to == task.id for e in view.of_type(MsgType.ERROR))
     await rt.stop()
 
 
@@ -291,7 +308,7 @@ async def test_without_failover_the_provider_is_parked_for_the_wait_it_named(rep
     worker = rt.handlers["wkr"] = Failing(
         ProviderUnavailable("provider gpt asked to retry in 12240s", "gpt", model="team-model", retry_after=12240.0))
     await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
-    await asyncio.sleep(0.2)
+    await until(lambda: rt._pauses.get("gpt"))
     assert worker.calls == 1 and rt.spec_for(ctx, "wkr:develop/core/alice").model == "team-model"
     assert 12000 < rt._pauses["gpt"].until - time.time() <= 12240  # not the one-minute schedule step
     assert rt.health()["paused_until"]["r1"] == rt.health()["pauses"][0]["until"]

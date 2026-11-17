@@ -9,7 +9,7 @@ from pathlib import Path
 from adw.agents.executor import AgentExecutor
 from adw.config import AdwConfig, SetupError
 from adw.gitops.pr import HostedPullRequests
-from adw.gitops.service import GitService
+from adw.gitops.service import GitService, require_git
 from adw.llm.base import AgentLoopProvider, LLMProvider
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
@@ -62,6 +62,8 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     cfg = cfg or AdwConfig.load(project_root)
     catalog = load_catalog(cfg, project_root)
     providers = build_providers(cfg, catalog)
+    if require_providers:
+        require_git()  # before the first run, not at the first merge an hour into it
     if require_providers and "anthropic" not in providers:
         raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
                          "models.providers.anthropic.kind to claude_code to use the Claude Code login "

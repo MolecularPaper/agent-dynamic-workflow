@@ -14,19 +14,50 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from adw.errors import SetupError
 
 log = logging.getLogger(__name__)
 
 CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
 LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
+MIN_GIT = (2, 38)  # `git merge-tree --write-tree` (the merge of every integration branch) exists since 2.38
 
 
 class GitError(RuntimeError):
     pass
+
+
+def git_version(text: str | None = None) -> tuple[int, ...] | None:
+    """The version of the host's ``git`` as numbers (``git version 2.39.3 (Apple Git-146)`` -> ``(2, 39, 3)``);
+    None when git cannot be run or its answer cannot be read. ``text`` is that answer, for callers that have it."""
+    if text is None:
+        try:
+            text = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(part) for part in found.groups() if part is not None) if found else None
+
+
+def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> None:
+    """Refuse to start on a git that cannot merge. The third test run was started on Ubuntu 22.04's git 2.34:
+    the organization planned and worked for an hour, then every merge of a Worker's result failed, 81 times,
+    and the run stopped with eleven undeliverable messages. Nothing had checked the version."""
+    version = found if found is not None or not probe else git_version()
+    if version is None:
+        raise SetupError("`git` was not found or did not answer `git --version`; ADW needs git "
+                         f"{MIN_GIT[0]}.{MIN_GIT[1]} or newer")
+    if version[:2] < MIN_GIT:
+        raise SetupError(f"git {'.'.join(map(str, version))} is too old: ADW merges integration branches with "
+                         f"`git merge-tree --write-tree`, which needs git {MIN_GIT[0]}.{MIN_GIT[1]} or newer. "
+                         "Upgrade git before starting (Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && "
+                         "sudo apt-get update && sudo apt-get install git`)")
 
 
 @dataclass
@@ -289,14 +320,17 @@ class GitService:
     async def _merge_tree(self, target: str, target_head: str, source: str, source_head: str
                           ) -> tuple[str | None, list[str]]:
         """``(tree, [])`` when the two heads merge cleanly, ``(None, conflicted paths)`` when not."""
-        code, stdout, _ = await self.run(
+        code, stdout, stderr = await self.run(
             "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
         )
         lines = stdout.splitlines()
-        if code == 1:
+        if code == 1 and lines:  # conflicts: the tree id, then the conflicted paths
             return None, [p for p in lines[1:] if p.strip()]
-        if code != 0 or not lines:
-            raise GitError(f"merge-tree failed for {target} <- {source}")
+        if code != 0 or not lines:  # also exit code 1 without a tree: a head that is "not something we can merge"
+            # what git said belongs in the error: "merge-tree failed" alone hid an unknown option for 81 failures
+            said = (stderr.strip() or stdout.strip()).splitlines()
+            raise GitError(f"merge-tree failed for {target} <- {source} (exit code {code})"
+                           + (f": {said[0][:300]}" if said else ""))
         return lines[0].strip(), []
 
     async def merge_into_worktree(self, worktree: Path, ref: str, author: str) -> list[str]:

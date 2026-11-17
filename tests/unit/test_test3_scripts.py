@@ -515,3 +515,150 @@ def test_the_collector_reads_annotated_file_names_and_separates_billed_from_nomi
     assert summary["review_limit"] == {"arbitrations": {"revise": 1}, "forced_approvals": 1}
     assert summary["conflict_task_share"] == 0.5 and summary["dead_letters"] == 1 and summary["reassignments"] == 1
     assert (summary["cost_billed_usd"], summary["cost_subscription_nominal_usd"], summary["cost_usd"]) == (0.5, 2.0, 2.5)
+
+
+# ---------------------------------------------------------------------------- starting over, and not starting at all
+def test_a_restart_cancels_the_run_keeps_the_start_as_a_record_and_opens_a_new_window(wd, repo):
+    """The first start on the test host stopped on the host's git. Starting over is one command: the run is
+    cancelled, the window is counted anew, the reports go on and say why."""
+    dog = wd()
+    assert dog.tick() == 0
+    first = state_of(dog)
+    assert first["milestones"]["M1"]["run"] == "r1" and first["started_at"] and first["reports"] == 1
+    assert dog.tick(restart="호스트의 git 2.34 가 병합을 실행하지 못함") == 0
+    state = state_of(dog)
+    assert dog.dash.posts("/r1/cancel") == [{}]
+    assert state["attempts"] == [{"started_at": first["started_at"], "ended_at": state["attempts"][0]["ended_at"],
+                                  "reason": "호스트의 git 2.34 가 병합을 실행하지 못함", "runs": ["r1"]}]
+    assert state["milestones"]["M1"] == {"run": "r2", "merged": False}  # the same tick starts the first milestone again
+    assert state["started_at"] >= state["attempts"][0]["ended_at"] and state["redelivered"] == []
+    assert state["reports"] == 2  # the numbering goes on
+    text = sorted((dog.dir / "reports").glob("0002-*.md"))[0].read_text(encoding="utf-8")
+    assert "### 다시 시작한 기록" in text and "지금은 2번째 시작" in text
+    assert "| 1 | " in text and "`r1`" in text and "호스트의 git 2.34 가 병합을 실행하지 못함" in text
+    # a finished test can be started over as well
+    state["finished"], state["final_report"] = True, True
+    dog.state_path.write_text(json.dumps(state), encoding="utf-8")
+    assert dog.tick() == 0 and len(dog.dash.started) == 2
+    assert dog.tick(restart="again") == 0
+    state = state_of(dog)
+    assert not state["finished"] and "final_report" not in state and len(state["attempts"]) == 2 and len(dog.dash.started) == 3
+
+
+def test_a_restart_is_refused_once_a_milestone_is_merged(wd, repo):
+    dog = wd()
+    dog.tick()
+    run_branch(repo, "r1")
+    dog.dash.rows["r1"]["state"] = "finished"
+    dog.tick()
+    before = state_of(dog)
+    assert before["milestones"]["M1"]["merged"]
+    assert dog.tick(restart="start over") == 0
+    state = state_of(dog)
+    assert state["attempts"] == [] and state["milestones"]["M1"]["merged"] and state["started_at"] == before["started_at"]
+    assert any("다시 시작하지 않았습니다" in a for a in dog.alerts)
+
+
+def test_no_run_is_started_on_a_host_that_has_not_passed_the_preflight(wd, monkeypatch):
+    """`안 되면 동작시키지 말고 조치를 먼저 요구한다`: the watchdog starts nothing and says what is missing."""
+    dog = wd(require_preflight=True)
+    assert dog.tick() == 0
+    assert dog.dash.started == [] and state_of(dog)["started_at"] is None
+    assert any("사전 점검을 실행한 기록이 없습니다" in a for a in dog.alerts)
+    report_text = sorted((dog.dir / "reports").glob("0001-*.md"))[0].read_text(encoding="utf-8")
+    assert "run 을 시작하지 않았습니다" in report_text
+    result = {"at": "2026-11-17T00:00:00+00:00", "passed": False, "rehearsal": False,
+              "checks": [{"name": "git", "ok": False, "required": True, "detail": "git 2.34.1", "action": "upgrade"}]}
+    (dog.home / "preflight.json").write_text(json.dumps(result), encoding="utf-8")
+    dog.alerts.clear()
+    dog.tick()
+    assert dog.dash.started == [] and any("사전 점검을 통과하지 못했습니다(git)" in a for a in dog.alerts)
+    (dog.home / "preflight.json").write_text(json.dumps({**result, "passed": True, "rehearsal": False, "checks": []}), encoding="utf-8")
+    dog.alerts.clear()
+    dog.tick()
+    assert dog.dash.started == [] and any("리허설을 실행하지 않음" in a for a in dog.alerts)  # the quick checks alone do not count
+    (dog.home / "preflight.json").write_text(json.dumps({**result, "passed": True, "rehearsal": True, "checks": []}), encoding="utf-8")
+    dog.alerts.clear()
+    dog.tick()
+    assert len(dog.dash.started) == 1 and dog.alerts == []
+    # a git that cannot merge stops the next start whatever the stored result says
+    monkeypatch.setattr(dog.module.preflight, "quick", lambda: ["git 2.34.1: 병합에 2.38 이상이 필요합니다. 조치: upgrade"])
+    dog.dash.rows["r1"]["state"] = "cancelled"
+    dog.tick()
+    dog.tick()
+    assert len(dog.dash.started) == 1 and any("git 2.34.1" in a for a in dog.alerts)
+
+
+def test_the_preflight_reads_versions_links_and_a_broken_environment(tmp_path, monkeypatch):
+    preflight = load("preflight")
+    assert preflight.version_tuple("git version 2.34.1") == (2, 34, 1) and preflight.version_tuple("cmake version 4.4.5\n") == (4, 4, 5)
+    assert preflight.version_tuple("nothing") == ()
+    assert preflight.check_git().ok  # this machine runs the test suite: its git merges
+    answers = {"--version": (0, "git version 2.34.1\n")}
+    monkeypatch.setattr(preflight, "run", lambda argv, **kw: answers.get(argv[-1], (0, "")))
+    old = preflight.check_git()
+    assert not old.ok and "2.34.1" in old.detail and "ppa:git-core/ppa" in old.action
+    assert preflight.quick() and "조치:" in preflight.quick()[0]
+    # an environment whose python is the system's unversioned link breaks when the default changes
+    bin_dir = tmp_path / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "python").symlink_to("/usr/bin/python3")
+    assert preflight.link_chain(bin_dir / "python")[0] == "/usr/bin/python3"
+    monkeypatch.setattr(preflight, "run", lambda argv, **kw: (0, "3.12.1\n"))
+    moving = preflight.check_environment("env", bin_dir / "python", ["yaml"], "rebuild")
+    assert not moving.ok and "버전 없는 /usr/bin/python3" in moving.detail and moving.action == "rebuild"
+    monkeypatch.setattr(preflight, "run", lambda argv, **kw: (1, "ModuleNotFoundError: No module named 'yaml'\n"))
+    assert "No module named 'yaml'" in preflight.check_environment("env", bin_dir / "python", ["yaml"], "rebuild").detail
+    assert not preflight.check_environment("env", tmp_path / "missing" / "python", ["yaml"], "rebuild").ok
+    assert preflight.stored(tmp_path) is None
+    (tmp_path / "preflight.json").write_text('{"passed": true}', encoding="utf-8")
+    assert preflight.stored(tmp_path) == {"passed": True}
+
+
+def test_the_seed_carries_the_x11_headers_and_is_refreshed_with_a_commit_on_top(repo, tmp_path, monkeypatch):
+    """The Linux archive is cross-built and reads nothing of the host, so the X11 headers GLFW needs are part of
+    the seed. An existing seed branch is brought up to date by a commit, never when it holds the organization's work."""
+    seed = load("seed_repo")
+    source = tmp_path / "usr-include-X11"
+    for name in seed.X11_NEEDED:
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(f"/* {name} */\n")
+    monkeypatch.setattr(seed, "X11_SOURCE", source)
+    monkeypatch.setattr(seed, "host_packages", lambda files: {"libx11-dev": "2:1.7.5"})
+    third = tmp_path / "third_party"
+    (third / "glfw").mkdir(parents=True)
+    (third / "glfw" / "LICENSE.md").write_text("zlib\n")
+    (third / "VERSIONS.json").write_text(json.dumps({"fetched_at": "t", "packages": [{"name": "glfw", "version": "3.4"}]}))
+
+    def seed_main(*argv: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["seed_repo.py", "--game", str(repo), "--branch", "t3/main", *argv])
+        return seed.main()
+
+    assert seed_main("--third-party", str(third)) == 0
+    files = sh("git", "ls-tree", "-r", "--name-only", "t3/main", cwd=repo).split()
+    assert "third_party/x11/include/X11/Xlib.h" in files and "third_party/x11/include/X11/extensions/Xrandr.h" in files
+    assert "third_party/glfw/LICENSE.md" in files and "third_party/x11/README.md" in files
+    versions = json.loads(sh("git", "show", "t3/main:third_party/VERSIONS.json", cwd=repo))
+    assert [p["name"] for p in versions["packages"]] == ["glfw", "x11-headers"]
+    assert versions["packages"][1]["packages"] == {"libx11-dev": "2:1.7.5"} and versions["packages"][1]["files"] == len(seed.X11_NEEDED)
+    first = sh("git", "rev-parse", "t3/main", cwd=repo)
+    assert seed_main() == 0 and sh("git", "rev-parse", "t3/main", cwd=repo) == first  # exists: left alone
+    assert seed_main("--refresh") == 0 and sh("git", "rev-parse", "t3/main", cwd=repo) == first  # nothing changed
+    (source / "Xlib.h").write_text("/* a newer Xlib.h */\n")
+    assert seed_main("--refresh") == 0
+    second = sh("git", "rev-parse", "t3/main", cwd=repo)
+    assert second != first and sh("git", "rev-parse", "t3/main~1", cwd=repo) == first  # a commit on top, no rewrite
+    assert sh("git", "show", "t3/main:third_party/x11/include/X11/Xlib.h", cwd=repo) == "/* a newer Xlib.h */"
+    assert "third_party/glfw/LICENSE.md" in sh("git", "ls-tree", "-r", "--name-only", "t3/main", cwd=repo)  # kept, not downloaded
+    # a branch that holds work of the organization is not touched
+    sh("git", "checkout", "-q", "t3/main", cwd=repo)
+    (repo / "game.cpp").write_text("int main() {}\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "M1: work", cwd=repo)
+    sh("git", "checkout", "-q", "main", cwd=repo)
+    with pytest.raises(SystemExit, match="not seed commits"):
+        seed_main("--refresh")
+    # a host without the headers is told what to install
+    monkeypatch.setattr(seed, "X11_SOURCE", tmp_path / "nowhere")
+    with pytest.raises(SystemExit, match="apt-get install -y libx11-dev"):
+        seed.add_x11_headers(tmp_path / "tree")

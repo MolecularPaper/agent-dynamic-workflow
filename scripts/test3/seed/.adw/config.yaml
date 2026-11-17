@@ -50,7 +50,7 @@ tools:
     - xvfb-run -a ./build/linux/autofactory
     - python3 tools/package.py
     - python3 tools/verify_build.py
-  command_timeout: 1800
+  command_timeout: 3600   # 테스트 호스트(vCPU 2개)에서 네 대상 묶음의 첫 빌드가 30분을 넘는다
   sandbox: {kind: none}
 checks:
   # 최종 보고 전에 run 브랜치의 깨끗한 체크아웃에서 실행한다. 실패하면 수정 지시서가 나간다(gate).

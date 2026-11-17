@@ -15,7 +15,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <format>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -54,7 +53,8 @@ static PFN_vkCreateInstance vkCreateInstance;
 VK_FUNCTIONS(DECLARE)
 
 static void check(VkResult result, const char* what) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::format("{} failed: VkResult {}", what, static_cast<int>(result)));
+    if (result != VK_SUCCESS)
+        throw std::runtime_error(std::string(what) + " failed: VkResult " + std::to_string(static_cast<int>(result)));
 }
 
 struct Rect { int x, y, w, h; float r, g, b; };

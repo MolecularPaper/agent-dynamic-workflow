@@ -9,6 +9,7 @@ budget_increase_usd: 30         # 예산 질문 1회당 자동 증액
 api_spend_cap_usd: 500          # 호출당 과금되는 프로바이더(구독 제외)의 지출 상한
 max_fix_runs: 2                 # 게이트를 통과하지 못한 마일스톤의 보완 run 횟수
 gate_requires_resolved: true    # Director 가 검토 한도에서 미해결로 닫은 지시서가 있으면 병합하지 않는다
+require_preflight: true         # 사전 점검(preflight.py --rehearsal)을 통과한 호스트에서만 run 을 시작한다
 
 common: |
   공통 조건

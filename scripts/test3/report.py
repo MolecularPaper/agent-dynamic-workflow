@@ -36,7 +36,8 @@ def fingerprint(state: dict, run_row: dict | None, head: str | None) -> str:
     milestones = {k: (v.get("run"), v.get("merged"), v.get("fix_runs", 0)) for k, v in sorted(state.get("milestones", {}).items())}
     row = run_row or {}
     seen = (milestones, state.get("finished"), head, row.get("state"), (row.get("work_items") or {}).get("approved"),
-            row.get("dead_letters"), row.get("paused_until"), row.get("unresolved_work_orders"))
+            row.get("dead_letters"), row.get("paused_until"), row.get("unresolved_work_orders"),
+            len(state.get("attempts") or []))
     return hashlib.sha256(json.dumps(seen, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -111,6 +112,16 @@ def render(*, number: int, plan: dict, state: dict, run_row: dict | None, change
     lines = [f"# 진행 보고 {number:04d}", "", f"- 작성 시각(UTC): {iso()}"]
     if window_end:
         lines.append(f"- 테스트 종료 예정(UTC): {window_end}")
+    attempts = state.get("attempts") or []
+    if attempts:
+        lines += ["", "### 다시 시작한 기록", "",
+                  f"이 테스트는 {len(attempts)}회 중단하고 다시 시작했습니다. 지금은 {len(attempts) + 1}번째 시작이며, 테스트 기간은 "
+                  "이번 시작에서 첫 run 을 투입한 시각부터 셉니다.", "",
+                  "| 시작 | 시작 시각(UTC) | 중단 시각(UTC) | run | 중단 사유 |", "|---|---|---|---|---|"]
+        for number_, attempt in enumerate(attempts, 1):
+            runs = ", ".join(f"`{r}`" for r in attempt.get("runs", [])) or "-"
+            lines.append(f"| {number_} | {attempt.get('started_at') or '-'} | {attempt.get('ended_at') or '-'} | {runs} | "
+                         f"{scrub(str(attempt.get('reason', ''))).replace('|', '/')} |")
     lines += ["", "## 1. 마일스톤", "", "| 마일스톤 | 제목 | 상태 | run |", "|---|---|---|---|"]
     for m in plan.get("milestones", []):
         record = state.get("milestones", {}).get(m["id"], {})
