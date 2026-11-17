@@ -259,7 +259,8 @@ class Watchdog:
     # ----- 3. undeliverable messages
     def redeliver(self, rows: dict[str, dict]) -> None:
         for row in rows.values():
-            if not row.get("dead_letters"):
+            # a run that is over keeps its dead letters in the ledger: sending them again serves nobody
+            if not row.get("dead_letters") or row.get("state") in ("cancelled", "finished"):
                 continue
             detail = self.dash.call(f"/api/runs/{row['run']}") or {}
             for message in detail.get("dead_letter_rows", []):

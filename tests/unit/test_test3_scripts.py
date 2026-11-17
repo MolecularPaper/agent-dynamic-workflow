@@ -411,6 +411,15 @@ def test_an_undeliverable_message_is_redelivered_once_and_then_reported(wd):
     dog.tick()
     assert len(dog.dash.posts("/redeliver")) == 1
     assert any("재전달 뒤에도 모든 시도에서 실패했습니다" in a for a in dog.alerts) and any("배달 실패 메시지만 남기고 멈췄습니다" in a for a in dog.alerts)
+    # a run that is over keeps its dead letters in the ledger: they are not sent again (the restart of the third
+    # run cleared the list of what had been redelivered, and the cancelled run's eleven messages went out once more)
+    dog.dash.rows["r1"]["state"] = "cancelled"
+    dog.dash.details["r1"]["dead_letter_rows"].append({"id": "m2", "type": "REVIEW", "to": "ldr:develop/core", "error": "boom"})
+    state = state_of(dog)
+    state["redelivered"] = []
+    dog.state_path.write_text(json.dumps(state), encoding="utf-8")
+    dog.tick()
+    assert len(dog.dash.posts("/redeliver")) == 1 and state_of(dog)["redelivered"] == []
 
 
 def test_a_cancelled_run_is_started_again_and_a_dead_runtime_is_started(wd):
