@@ -39,13 +39,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
 import preflight  # noqa: E402
 import report  # noqa: E402
-from lib import iso, now, run, scrub  # noqa: E402
+from lib import PAUSE, iso, now, pause_in_force, run, scrub  # noqa: E402
 
 DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
 HOME = Path(os.environ.get("T3_HOME", Path.home() / "adw-test3"))
 SUBSCRIPTION_PROVIDERS = {"anthropic"}  # billed by a plan, not per call: outside the API spend cap
 STARTUP_WINDOW = 240  # seconds a started runtime gets to restore its ledger and open the dashboard port
 MAX_PUBLISH_BYTES = 95 * 1024 * 1024  # GitHub refuses files of 100 MB; a larger archive is reported, not pushed
+RESUMED = "resumed.json"   # pauses that are over and not yet in the state file: the next tick records them
 
 
 class Dashboard:
@@ -78,6 +79,55 @@ class Dashboard:
 
 
 # ---------------------------------------------------------------------------- decisions (no I/O)
+def set_pause(home: Path, reason: str, keep_running: bool) -> dict:
+    """Write the marker. No lock is taken: a tick that is running reads the marker before it starts a run, gates
+    or merges, so a pause holds from this moment whatever that tick was doing."""
+    path = home / "watchdog" / PAUSE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    marker = {"at": (pause_in_force(home) or {}).get("at") or iso(), "reason": reason,
+              "runtime": "running" if keep_running else "stopped"}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(marker, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return marker
+
+
+def end_pause(home: Path) -> dict | None:
+    """Remove the marker and leave the pause that ended for the next tick to record (None when not paused)."""
+    marker = pause_in_force(home)
+    if marker is None:
+        return None
+    done_path = home / "watchdog" / RESUMED
+    try:
+        done = json.loads(done_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        done = []
+    ended = {"from": marker.get("at"), "to": iso(), "reason": marker.get("reason"), "runtime": marker.get("runtime")}
+    tmp = done_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps([*(done if isinstance(done, list) else []), ended], ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(done_path)
+    (home / "watchdog" / PAUSE).unlink(missing_ok=True)
+    return ended
+
+
+def operator_pause(home: Path, serve: str, *, pause: str | None, keep_running: bool, resume: bool) -> str | None:
+    """Apply ``--pause REASON [--keep-running]`` or ``--resume`` before the tick; returns what to say when a tick
+    is already running (None when neither option was given). The tick that follows writes the report and, after
+    a resume, starts the runtime again."""
+    if pause is not None:
+        marker = set_pause(home, pause, keep_running)
+        print(f"paused since {marker['at']} ({marker['runtime']}): {marker['reason']}")
+        if not keep_running:
+            code, out = run([serve, "stop"], timeout=300)
+            print(out.strip() or f"serve.sh stop: exit code {code}")
+        return "a tick is running: it reads the pause before it starts a run, gates or merges; its report follows"
+    if resume:
+        ended = end_pause(home)
+        print(f"the pause since {ended['from']} is over ({ended['reason']})" if ended else "the test was not paused")
+        return "a tick is running: the next one starts the runtime and goes on"
+    return None
+
+
 def window_end(state: dict, days: float) -> datetime | None:
     try:
         return datetime.fromisoformat(str(state.get("started_at"))) + timedelta(days=days) if state.get("started_at") else None
@@ -170,8 +220,31 @@ class Watchdog:
             return False
         for key, default in (("started_at", None), ("finished", False), ("milestones", {}), ("restarts", 0),
                              ("redelivered", []), ("reports", 0), ("fingerprint", None), ("reported_commit", None),
-                             ("attempts", [])):
+                             ("attempts", []), ("pauses", []), ("paused", None)):
             self.state.setdefault(key, default)
+        return True
+
+    def pause(self) -> dict | None:
+        """The operator's pause as this tick finds it; the state file carries it into the reports. Pauses that
+        ended since the last tick are recorded first."""
+        done_path = self.dir / RESUMED
+        if done_path.exists() and not self.dry_run:
+            try:
+                done = json.loads(done_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                done = []
+            self.state["pauses"] += [d for d in done if isinstance(d, dict)] if isinstance(done, list) else []
+            done_path.unlink(missing_ok=True)
+        self.state["paused"] = pause_in_force(self.home)
+        return self.state["paused"]
+
+    def held(self, what: str) -> bool:
+        """True while the operator's pause is in force. Read again at each step that cannot be taken back: the
+        pause may have been set while this tick was building a report or gating."""
+        marker = pause_in_force(self.home)
+        if marker is None:
+            return False
+        self.log(f"paused by the operator since {marker.get('at')}: {what} ({marker.get('reason')})")
         return True
 
     def save(self) -> None:
@@ -318,6 +391,8 @@ class Watchdog:
                 self.log(f"{milestone['id']}: no run is started: {' | '.join(blocked)}")
                 self.alerts += [f"{milestone['id']}: run 을 시작하지 않았습니다. {problem}" for problem in blocked]
                 return
+            if self.held(f"{milestone['id']}: no run is started"):
+                return
             self.log(f"{milestone['id']}: starting a run on {base}")
             if self.dry_run:
                 return
@@ -326,6 +401,7 @@ class Watchdog:
                 record["run"] = answer["run"]
                 record.pop("fix_instruction", None)
                 self.state["started_at"] = self.state["started_at"] or iso()
+                self.save()  # a tick that dies while it writes its report must not start this milestone twice
             return
         row = rows.get(run_id)
         if row is None:
@@ -340,7 +416,7 @@ class Watchdog:
             self.alerts.append(f"{milestone['id']}: run {run_id} 이 배달 실패 메시지만 남기고 멈췄습니다.")
         if row.get("state") == "stalled":
             self.alerts.append(f"{milestone['id']}: run {run_id} 에 처리할 메시지가 하나도 없습니다(메시지 유실). 운영자 확인이 필요합니다.")
-        if row.get("state") != "finished":
+        if row.get("state") != "finished" or self.held(f"{milestone['id']}: the finished run {run_id} is not gated"):
             return
         self.judge(milestone, record, row)
 
@@ -357,10 +433,15 @@ class Watchdog:
         unresolved = list(row.get("unresolved_work_orders") or []) if self.plan.get("gate_requires_resolved", True) else []
         record["gate"] = {"at": result["at"], "commit": result.get("commit"), "passed": result["passed"],
                           "failed": [r["name"] for r in gate.failures(result)], "unresolved": unresolved}
+        if self.held(f"{milestone['id']}: the gate result of {run_id} is not acted on"):
+            record.pop("gate", None)  # the branch is gated again after the pause, by the rules in force then
+            self.gate_result = None
+            return
         if result["passed"] and not unresolved:
             merged = self.merge(ref, f"{milestone['id']}: {milestone.get('title', '')} (ADW run {run_id})")
             if merged:
                 record.update({"merged": True, "merged_commit": merged, "merged_at": iso()})
+                self.save()
                 self.log(f"{milestone['id']}: merged into {self.plan['base_branch']} at {merged[:12]}")
                 self.publish_builds(milestone["id"], Path(result["tree"]) / "dist")
             return
@@ -508,6 +589,21 @@ class Watchdog:
         if self.state["finished"] and not force_report and restart is None:
             self.log("the test is finished; nothing to do")
             return 0
+        pause = self.pause()
+        if pause is not None and not self.state["finished"]:
+            stopped = pause.get("runtime") != "running"
+            self.alerts.append(f"운영자가 {pause.get('at')} 부터 테스트를 일시정지했습니다. 사유: {pause.get('reason')}. "
+                               + ("런타임을 내렸고 조직은 일하지 않습니다. " if stopped else "조직은 계속 일합니다. ")
+                               + "재개할 때까지 run 시작, 병합 게이트, 병합을 하지 않습니다.")
+            if restart is not None:
+                self.log("restart refused: the test is paused by the operator (--resume first)")
+                restart = None
+            if stopped:
+                # the runtime is down on purpose: it is not started, and nothing of a run is touched
+                overview = self.dash.overview() or {"runs": []}
+                self.write_report({r["run"]: r for r in overview["runs"] if isinstance(r, dict) and r.get("run")}, force=force_report)
+                self.save()
+                return 0
         if (not self.state["finished"] or restart is not None) and not self.ensure_serve():
             # The one state that needs a person must not be the one state nothing is reported in: the alert of
             # ensure_serve lives in this process only, and the log is uploaded with a report. It is written when
@@ -526,7 +622,8 @@ class Watchdog:
             self.redeliver(rows)
             end = window_end(self.state, float(self.plan.get("days", 14)))
             over = end is not None and now() >= end
-            self.advance(rows, over)
+            if pause is None:
+                self.advance(rows, over)
             if over:
                 self.finish(rows)
             elif self.active() is None:
@@ -553,18 +650,27 @@ def main() -> int:
     ap.add_argument("--once-report", action="store_true", help="write a progress report now, whatever changed")
     ap.add_argument("--restart", metavar="REASON",
                     help="start the test again from the first milestone with a new window; REASON goes into the reports")
+    ap.add_argument("--pause", metavar="REASON",
+                    help="the operator fixes something: stop the runtime; no run is started, gated or merged until --resume")
+    ap.add_argument("--keep-running", action="store_true",
+                    help="with --pause: leave the runtime up (the organization works on; only starting, gating and merging wait)")
+    ap.add_argument("--resume", action="store_true", help="end the operator's pause and go on")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    if args.resume and args.pause is not None:
+        ap.error("--pause and --resume exclude each other")
     plan = yaml.safe_load(args.plan.read_text(encoding="utf-8"))
     (HOME / "watchdog").mkdir(parents=True, exist_ok=True)
+    busy = operator_pause(HOME, args.serve, pause=args.pause, keep_running=args.keep_running, resume=args.resume) \
+        or "a previous tick is still running; skipping this one"
     lock = (HOME / "watchdog" / "watchdog.lock").open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print("a previous tick is still running; skipping this one")
-        return 1
+        print(busy)
+        return 0 if args.pause is not None or args.resume else 1
     dog = Watchdog(plan, home=HOME, game_dir=args.game_dir, serve=args.serve, dry_run=args.dry_run)
-    return dog.tick(args.once_report, restart=args.restart)
+    return dog.tick(args.once_report or args.pause is not None or args.resume, restart=args.restart)
 
 
 if __name__ == "__main__":

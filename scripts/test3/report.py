@@ -37,7 +37,7 @@ def fingerprint(state: dict, run_row: dict | None, head: str | None) -> str:
     row = run_row or {}
     seen = (milestones, state.get("finished"), head, row.get("state"), (row.get("work_items") or {}).get("approved"),
             row.get("dead_letters"), row.get("paused_until"), row.get("unresolved_work_orders"),
-            len(state.get("attempts") or []))
+            len(state.get("attempts") or []), bool(state.get("paused")), len(state.get("pauses") or []))
     return hashlib.sha256(json.dumps(seen, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -122,6 +122,16 @@ def render(*, number: int, plan: dict, state: dict, run_row: dict | None, change
             runs = ", ".join(f"`{r}`" for r in attempt.get("runs", [])) or "-"
             lines.append(f"| {number_} | {attempt.get('started_at') or '-'} | {attempt.get('ended_at') or '-'} | {runs} | "
                          f"{scrub(str(attempt.get('reason', ''))).replace('|', '/')} |")
+    pauses = [*(state.get("pauses") or []), *([{"from": state["paused"].get("at"), "to": None, **state["paused"]}]
+                                               if isinstance(state.get("paused"), dict) else [])]
+    if pauses:
+        lines += ["", "### 운영자가 일시정지한 기록", "",
+                  "운영자가 문제를 고치는 동안 run 시작, 병합 게이트, 병합을 멈춘 기간입니다. 테스트 기간은 그대로 흐릅니다.", "",
+                  "| 시작(UTC) | 끝(UTC) | 조직 | 사유 |", "|---|---|---|---|"]
+        for pause in pauses:
+            lines.append(f"| {pause.get('from') or '-'} | {pause.get('to') or '진행 중'} | "
+                         f"{'계속 일함' if pause.get('runtime') == 'running' else '멈춤'} | "
+                         f"{scrub(str(pause.get('reason', ''))).replace('|', '/')} |")
     lines += ["", "## 1. 마일스톤", "", "| 마일스톤 | 제목 | 상태 | run |", "|---|---|---|---|"]
     for m in plan.get("milestones", []):
         record = state.get("milestones", {}).get(m["id"], {})

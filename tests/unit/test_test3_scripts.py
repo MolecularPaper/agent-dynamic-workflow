@@ -459,6 +459,189 @@ def test_at_the_end_of_the_window_the_run_is_cancelled_the_last_report_written_a
     assert "test window over: no further runs are started" in (dog.dir / "watchdog.log").read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------- the operator's pause
+def test_an_operator_pause_stops_the_runtime_and_nothing_is_started_gated_or_merged_until_the_resume(wd, repo, capsys):
+    """Every hour the operator looks for problems; one that is found is fixed with the test paused, without
+    waiting for the user (2026-11-18). A pause that the watchdog undoes at its next tick would be no pause: it
+    must not start the runtime, and a finished run must wait with its gate for the rules the fix brings."""
+    dog = wd()
+    module, remote = dog.module, str(repo.parent / "remote.git")
+    dog.tick()
+    run_branch(repo, "r1")
+    dog.dash.rows["r1"]["state"] = "finished"
+    before = state_of(dog)["reports"]
+    serve = dog.serve
+    said = module.operator_pause(dog.home, serve, pause="게이트의 화면 검사를 고치는 중", keep_running=False, resume=False)
+    assert "it reads the pause" in said and dog.serve_calls() == ["stop"]
+    assert module.pause_in_force(dog.home)["runtime"] == "stopped"
+    dog.dash.up = False  # the runtime is down, on purpose
+    fresh = wd()
+    fresh.dash = dog.dash
+    assert fresh.tick() == 0 and fresh.serve_calls() == ["stop"]  # not started again
+    state = state_of(fresh)
+    assert not state["milestones"]["M1"]["merged"] and "gate" not in state["milestones"]["M1"]
+    assert state["paused"]["reason"] == "게이트의 화면 검사를 고치는 중" and state["reports"] == before + 1
+    text = sorted((fresh.dir / "reports").glob(f"{state['reports']:04d}-*.md"))[0].read_text(encoding="utf-8")
+    assert "### 운영자가 일시정지한 기록" in text and "| 진행 중 | 멈춤 | 게이트의 화면 검사를 고치는 중 |" in text
+    assert "런타임을 내렸고 조직은 일하지 않습니다" in text and "### 확인이 필요한 사항" in text
+    assert wd().tick() == 0 and state_of(fresh)["reports"] == before + 1  # one report for the pause, not one per tick
+    at = module.pause_in_force(dog.home)["at"]
+    assert module.set_pause(dog.home, "다른 사유", keep_running=False)["at"] == at  # the pause began when it began
+    # the resume: the pause is recorded, the runtime started, the finished run gated and merged
+    assert "the next one starts the runtime" in module.operator_pause(dog.home, serve, pause=None, keep_running=False, resume=True)
+    assert module.pause_in_force(dog.home) is None
+    assert "was not paused" not in capsys.readouterr().out
+    again = wd()
+    again.dash = dog.dash
+    assert again.tick() == 1 and again.serve_calls() == ["stop", "start"]  # the runtime of the test never comes up...
+    dog.dash.up = True
+    assert again.tick() == 0  # ...here it has
+    state = state_of(again)
+    assert state["milestones"]["M1"]["merged"] and sh("git", "show", "main:ok.txt", cwd=remote) == "r1"
+    assert state["paused"] is None and [p["reason"] for p in state["pauses"]] == ["다른 사유"]
+    assert state["pauses"][0]["from"] == at and state["pauses"][0]["to"] >= at
+    module.operator_pause(dog.home, serve, pause=None, keep_running=False, resume=True)
+    assert "the test was not paused" in capsys.readouterr().out
+
+
+def test_a_pause_that_keeps_the_organization_working_holds_only_the_start_the_gate_and_the_merge(wd, repo, monkeypatch):
+    dog = wd()
+    module = dog.module
+    module.set_pause(dog.home, "수락 기준을 고치는 중", keep_running=True)
+    assert dog.tick() == 0 and dog.dash.started == []  # no run is started while the rules are being changed
+    assert any("조직은 계속 일합니다" in a for a in dog.alerts)
+    module.end_pause(dog.home)
+    dog = wd()
+    dog.tick()
+    assert dog.dash.started and state_of(dog)["milestones"]["M1"]["run"] == "r1"
+    # held again while the run works: its budget question is still answered, its dead letters still redelivered
+    module.set_pause(dog.home, "수락 기준을 고치는 중", keep_running=True)
+    dog.dash.rows["r1"]["open_question"] = {"kind": "budget", "id": "q1"}
+    dog.dash.rows["r1"]["state"] = "paused_budget"
+    dog = wd_with(dog, wd)
+    assert dog.tick() == 0 and dog.dash.posts("/answer")[0]["budget_usd"] == 30 and dog.serve_calls() == []
+    # the run finishes: its branch waits
+    run_branch(repo, "r1")
+    dog.dash.rows["r1"].update({"state": "finished", "open_question": None})
+    dog = wd_with(dog, wd)
+    assert dog.tick() == 0 and "gate" not in state_of(dog)["milestones"]["M1"]
+    # a pause set while the gate is running: the result is dropped, the branch is gated again after the resume
+    module.end_pause(dog.home)
+    real_gate = module.gate.run_gate
+
+    def gate_during_which_the_operator_pauses(*args, **kwargs):
+        module.set_pause(dog.home, "게이트 도중", keep_running=True)
+        return real_gate(*args, **kwargs)
+
+    monkeypatch.setattr(module.gate, "run_gate", gate_during_which_the_operator_pauses)
+    dog = wd_with(dog, wd)
+    assert dog.tick() == 0
+    record = state_of(dog)["milestones"]["M1"]
+    assert not record["merged"] and "gate" not in record and record["run"] == "r1"
+    monkeypatch.setattr(module.gate, "run_gate", real_gate)
+    module.end_pause(dog.home)
+    dog = wd_with(dog, wd)
+    assert dog.tick() == 0 and state_of(dog)["milestones"]["M1"]["merged"]
+    assert [p["reason"] for p in state_of(dog)["pauses"]] == ["수락 기준을 고치는 중", "수락 기준을 고치는 중", "게이트 도중"]
+
+
+def wd_with(previous, make):
+    """A watchdog for the next tick (each tick is a process of its own) on the same fake dashboard."""
+    dog = make()
+    dog.dash = previous.dash
+    return dog
+
+
+def test_a_state_file_written_at_once_keeps_a_dying_tick_from_starting_a_milestone_twice(wd, monkeypatch):
+    dog = wd()
+
+    def dies(*args, **kwargs):
+        raise KeyboardInterrupt  # the tick is killed while it writes its report
+
+    monkeypatch.setattr(dog, "write_report", dies)
+    with pytest.raises(KeyboardInterrupt):
+        dog.tick()
+    assert state_of(dog)["milestones"]["M1"]["run"] == "r1"
+    after = wd_with(dog, wd)
+    assert after.tick() == 0 and len(after.dash.started) == 1
+
+
+# ---------------------------------------------------------------------------- the hourly look
+def seen_ok(health, **changes) -> dict:
+    at = health.now()
+    seen = {"at": health.iso(at), "pause": None, "finished": False, "started_at": health.iso(at - timedelta(days=1)),
+            "attempts": 1, "reports": 50, "milestones": {"M1": "running"}, "milestone": "M1", "run": "r1",
+            "dashboard": True, "serve": "active", "timer": "active", "tick_result": "success", "tick_active": "inactive",
+            "watchdog_log_minutes": 10, "not_pushed": 0,
+            "row": {"state": "in_progress", "messages": 900, "work_items": {"approved": 87, "total": 91}, "cost_usd": 183.9,
+                    "errors": 8, "dead_letters": 0, "pending_messages": 1, "paused_until": None},
+            "question": None, "last_message": health.iso(at - timedelta(minutes=20)), "inflight": 1,
+            "mirror_error": None, "mirror_held": [], "report": "0050-20261118-1908.md", "alerts": [],
+            "disk_free_gb": 19.9, "swap_free_mb": 2600, "mem_available_mb": 250, "git": [2, 56], "adw_cli": True}
+    for key, value in changes.items():
+        if key == "row" and isinstance(value, dict):
+            seen["row"] = {**seen["row"], **value}
+        else:
+            seen[key] = value
+    return seen
+
+
+def test_the_hourly_look_names_what_stopped_the_first_two_starts_and_stays_quiet_when_the_run_moves():
+    health = load("health")
+    codes = lambda seen, previous=None: [code for code, _ in health.judge(seen, previous)]  # noqa: E731
+    assert codes(seen_ok(health)) == []
+    assert "VERDICT: OK" in health.render(seen_ok(health), None, [])
+    # the first start: a git that cannot merge (errors by the dozen); the second: one task nobody could deliver
+    assert codes(seen_ok(health, git=[2, 34])) == ["env"]
+    previous = seen_ok(health, row={"errors": 8})
+    assert codes(seen_ok(health, row={"errors": 30}), previous) == ["errors-rising"]
+    blocked = seen_ok(health, row={"state": "blocked", "dead_letters": 1},
+                      alerts=["M1: run r1 이 배달 실패 메시지만 남기고 멈췄습니다."])
+    assert codes(blocked) == ["blocked", "dead-letters", "alert"]
+    text = health.render(blocked, None, health.judge(blocked, None))
+    assert "VERDICT: PROBLEM alert blocked dead-letters" in text and "! blocked: run 이 배달 실패 메시지만 남기고 멈췄습니다" in text
+    # what else needs the operator
+    assert codes(seen_ok(health, serve="failed", dashboard=False, row=None)) == ["runtime-down"]
+    assert codes(seen_ok(health, timer="inactive")) == ["watchdog-down"]
+    assert codes(seen_ok(health, tick_result="exit-code")) == ["watchdog-down"]
+    assert codes(seen_ok(health, adw_cli=False)) == ["env"]
+    assert codes(seen_ok(health, disk_free_gb=1.2)) == ["disk"]
+    assert codes(seen_ok(health, not_pushed=2)) == ["report-push"]
+    assert codes(seen_ok(health, mirror_held=["adw/ledger-t3"])) == ["mirror"]
+    assert codes(seen_ok(health, row=None)) == ["run-missing"]
+    assert codes(seen_ok(health, question="clarification")) == ["question"]
+    quiet = seen_ok(health)
+    quiet["last_message"] = health.iso(health.now() - timedelta(minutes=200))
+    assert codes(quiet) == ["silent"]
+    # waiting that is part of the run: a usage limit, and a budget question the watchdog answers at its next tick
+    assert codes(seen_ok(health, row={"state": "paused_usage_limit", "paused_until": "2026-11-18T21:00:00+00:00"})) == []
+    asked = seen_ok(health, row={"state": "paused_budget"}, question="budget")
+    assert codes(asked) == []
+    earlier = {**seen_ok(health, row={"state": "paused_budget"}), "state_since": health.iso(health.now() - timedelta(minutes=90))}
+    assert codes(asked, earlier) == ["budget-wait"]
+    # the operator's own pause is named at every look until the test is resumed; the runtime it stopped is no finding
+    paused = seen_ok(health, serve="inactive", dashboard=False, row=None, run="r1",
+                     pause={"at": health.iso(health.now() - timedelta(minutes=45)), "reason": "게이트를 고치는 중", "runtime": "stopped"},
+                     alerts=["운영자가 2026-11-18 부터 테스트를 일시정지했습니다. 사유: 게이트를 고치는 중."])
+    found = health.judge(paused, None)
+    assert [code for code, _ in found] == ["paused"] and "45분째" in found[0][1] and "게이트를 고치는 중" in found[0][1]
+    held = seen_ok(health, pause={"at": health.iso(), "reason": "수락 기준", "runtime": "running"}, serve="failed", dashboard=False, row=None)
+    assert codes(held) == ["paused", "runtime-down"]  # the organization was to work on: its runtime is down
+    assert codes(seen_ok(health, finished=True, serve="inactive", dashboard=False, row=None)) == []
+    assert "VERDICT: FINISHED" in health.render(seen_ok(health, finished=True), None, [])
+
+
+def test_the_hourly_look_reads_the_alerts_of_the_newest_report(tmp_path):
+    health = load("health")
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "0001-a.md").write_text("# 진행 보고 0001\n\n### 확인이 필요한 사항\n\n- 옛 문제\n", encoding="utf-8")
+    (reports / "0002-b.md").write_text("# 진행 보고 0002\n\n## 2. run\n\n### 확인이 필요한 사항\n\n- M1: 재전달 뒤에도 실패했습니다.\n"
+                                       "- 둘째\n\n## 3. 이번 보고의 변경 사항\n\n- 변경\n", encoding="utf-8")
+    assert health.newest_report(reports) == ("0002-b.md", ["M1: 재전달 뒤에도 실패했습니다.", "둘째"])
+    assert health.newest_report(tmp_path / "none") == (None, [])
+
+
 def test_the_plan_and_the_seed_of_the_third_run_are_consistent():
     gate = load("gate")
     real = yaml.safe_load((SCRIPTS / "milestones.yaml").read_text(encoding="utf-8"))

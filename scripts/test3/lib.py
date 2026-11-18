@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ from pathlib import Path
 USERINFO = re.compile(r"(?<=://)[^/\s@]+@")  # user:token@ in a url
 SECRET_VALUE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})")
 BEARER = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)
+PAUSE = "paused.json"  # in $T3_HOME/watchdog: the operator's pause in force (watchdog.py --pause / --resume)
 
 
 def now() -> datetime:
@@ -23,6 +25,20 @@ def now() -> datetime:
 
 def iso(moment: datetime | None = None) -> str:
     return (moment or now()).isoformat(timespec="seconds")
+
+
+def pause_in_force(home: Path) -> dict | None:
+    """The operator's pause, ``{"at", "reason", "runtime"}``, or None. ``runtime`` is ``stopped`` (the
+    organization does not work either) or ``running`` (it works on; only starting, gating and merging wait).
+    A marker that cannot be read still pauses everything: whoever wrote it wanted nothing to move."""
+    path = Path(home) / "watchdog" / PAUSE
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    return data if isinstance(data, dict) else {"at": None, "reason": "(읽을 수 없는 일시정지 표시)", "runtime": "stopped"}
 
 
 def scrub(text: str) -> str:
