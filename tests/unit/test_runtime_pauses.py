@@ -86,15 +86,20 @@ async def test_a_usage_limit_of_one_provider_resumes_after_its_reset(repo):
         async def handle(self, env):
             calls.append(env.to)
             if len(calls) == 1:
-                raise UsageLimitReached("limit", resets_at=time.time() + 0.2, provider="fake")
+                # long enough for the planner's message to be handled inside the pause on a slow machine too
+                # (0.2 s was over before that on the 1 GB test host, and the retry came first)
+                raise UsageLimitReached("limit", resets_at=time.time() + 2.0, provider="fake")
 
     rt.handlers["mgr"] = rt.handlers["pln"] = Limited()
     await rt.start()
     await _start_run(rt)
     await rt.send("r1", MsgType.WORK_ORDER, "div:engineering", "mgr:develop", work_item="W1/develop")
-    await asyncio.sleep(0.05)  # the manager fails first and pauses fake
+    for _ in range(1000):  # the manager fails first and pauses fake
+        if "fake" in rt._pauses:
+            break
+        await asyncio.sleep(0.01)
     await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
-    for _ in range(100):
+    for _ in range(400):
         await asyncio.sleep(0.05)
         if len(calls) == 3 and not RunView(await messenger.history("r1")).unacked_actionable():
             break

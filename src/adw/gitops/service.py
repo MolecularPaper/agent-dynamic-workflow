@@ -281,6 +281,22 @@ class GitService:
                 i += 1
         return sorted(files)
 
+    async def untracked_files(self, worktree: Path) -> list[str]:
+        """The new files of ``worktree`` that git does not know and does not ignore."""
+        out = (await self.run("ls-files", "--others", "--exclude-standard", "-z", cwd=worktree))[1]
+        return sorted(name for name in out.split("\0") if name)
+
+    async def discard(self, worktree: Path, paths: list[str]) -> None:
+        """Undo the uncommitted change to each of ``paths``: a tracked file returns to its committed version, a
+        new one is removed."""
+        for path in paths:
+            tracked = (await self.run("cat-file", "-e", f"HEAD:{path}", cwd=worktree, check=False))[0] == 0
+            await self.run("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, cwd=worktree, check=False)
+            if tracked:
+                await self.run("checkout", "HEAD", "--", path, cwd=worktree)
+            else:
+                (worktree / path).unlink(missing_ok=True)
+
     async def _restore(self, worktree: Path, path: str, ref: str) -> None:
         log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
         exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0

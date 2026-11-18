@@ -32,7 +32,6 @@ from adw.agents.executor import (
     Check,
     ProviderExhausted,
     ProviderUnavailable,
-    TurnLimitReached,
     UsageLimitReached,
 )
 from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
@@ -440,8 +439,8 @@ class Runtime:
            otherwise the provider is parked for the wait it named or for the next cooldown step.
         3. Anything else (the turn limit, a tool loop, a refusal, a failing git command, a bug): a fresh attempt
            after ``workflow.handler_retry_seconds``, ``workflow.max_handler_attempts`` in all. Then a Worker
-           that ran out of turns hands its partial work to its Leader, and any other message becomes a dead
-           letter: pending, visible, never retried on its own (``redeliver``)."""
+           hands what it has to its Leader as unfinished work (whatever kept it from delivering), and any
+           other message becomes a dead letter: pending, visible, never retried on its own (``redeliver``)."""
         env = stored.envelope
         wf = self.cfg.workflow
         usage = exc.usage if isinstance(exc, AgentError) else None
@@ -502,7 +501,10 @@ class Runtime:
                          kind="handler", retryable=True, attempt=attempt)
             self._redispatch(stored, wf.handler_retry_seconds)
             return True
-        if isinstance(exc, TurnLimitReached) and env.to.startswith("wkr:"):
+        if env.to.startswith("wkr:") and env.type in (MsgType.TASK, MsgType.REVIEW):
+            # A Worker that delivered nothing acceptable in every attempt (out of turns, a submission refused each
+            # time, a session that ended without one) hands what it has to its Leader, who decides. A dead letter
+            # here stopped the whole third test run for fourteen hours on one task.
             try:
                 await self.handlers["wkr"].submit_partial(env, str(exc))
             except Exception:  # noqa: BLE001 - fall through to the dead letter

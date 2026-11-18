@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 from adw.agents.prompting import render
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
@@ -12,6 +15,23 @@ from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, history_of
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
+
+log = logging.getLogger(__name__)
+
+FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file"})  # the tools a Worker puts a file into its worktree with
+
+
+def scope_error(paths: list[str], outside: list[str]) -> str:
+    """What a Worker is told when its worktree holds changes outside the paths of its task. The files to undo
+    come first and by name: a Worker that read the earlier wording ("outside the paths of this task [its path]:
+    [the files]") undid its own deliverable, six attempts in a row."""
+    listed = ", ".join(f"`{f}`" for f in outside[:20]) + (f" and {len(outside) - 20} more" if len(outside) > 20 else "")
+    return (f"not accepted: these files were changed outside the paths of your task and are not yours to change: "
+            f"{listed}. Call `revert_file` on each of them, with the path exactly as written here, then call "
+            f"`submit` again. Do not revert the files inside your paths ({', '.join(paths)}). If the task cannot "
+            "be completed without a change outside your paths, revert it anyway, finish what your paths allow, "
+            "and name the needed change in `notes` so the Leader assigns it.")
+
 
 PLANNING_RULES = (
     "Give every task the `paths` it creates or changes (files, or directories that cover everything under "
@@ -342,18 +362,17 @@ class WorkerAgent(AgentHandler):
         paths = task.payload.get("paths") or [] if task.payload.get("kind", "work") == "work" else []
         scoped = bool(paths) and self.rt.cfg.workflow.ownership == "enforce"
 
+        byproducts: list[str] = []
+
         async def check(_: WorkerResult) -> str | None:
             left = GitService.files_with_markers(worktree, conflicts) if conflicts else []
             if left:
                 return f"conflict markers remain in {left}"
             if scoped:
-                outside = [f for f in await self.rt.git.changed_files(worktree)
-                           if not owns(paths, f) and f not in RUNTIME_OWNED_PATHS]
+                removed, outside = await self.outside_scope(env.to, worktree, paths)
+                byproducts.extend(f for f in removed if f not in byproducts)
                 if outside:
-                    return (f"you changed files outside the paths of this task {paths}: {outside[:20]}. Another "
-                            "task owns them. Undo each with `revert_file`; if the task cannot be completed "
-                            "without such a change, undo it anyway, finish what your paths allow, and name the "
-                            "needed change in `notes` so the Leader assigns it.")
+                    return scope_error(paths, outside)
             return None
 
         prompt = render(f"Task {kwi}.", [
@@ -372,11 +391,36 @@ class WorkerAgent(AgentHandler):
         head = commit or await self.rt.git.rev(branch)
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, usage=usage, summary=result.summary[:1500],
-                           payload={**result.model_dump(), "commit": head})
+                           payload={**result.model_dump(), "commit": head,
+                                    **({"byproducts_removed": byproducts[:50]} if byproducts else {})})
+
+    async def outside_scope(self, agent: str, worktree: Path, paths: list[str]) -> tuple[list[str], list[str]]:
+        """``(removed, outside)``: what the worktree holds outside the task's ``paths``, after removing what the
+        Worker did not put there itself.
+
+        A new file that none of the Worker's file tools wrote is a by-product of a command it ran: a build tool
+        left it next to the sources and the project does not ignore it. It is not the Worker's change, so it is
+        deleted: not held against the Worker, and not committed (two Workers committing the same by-product
+        would conflict). In the third test run CMake asked the Zig compiler to write to ``-``, Zig wrote a file
+        of that name into the worktree, and a Worker that never touched it had every submission refused, six
+        attempts long, until the run stopped. ``outside`` is what remains: files the Worker wrote or changed."""
+        changed = [f for f in await self.rt.git.changed_files(worktree)
+                   if not owns(paths, f) and f not in RUNTIME_OWNED_PATHS]
+        if not changed:
+            return [], []
+        written = {normalize_path(target) for who, tool, target in self.rt.audit.entries
+                   if who == agent and tool in FILE_WRITE_TOOLS}
+        untracked = set(await self.rt.git.untracked_files(worktree))
+        removed = [f for f in changed if f in untracked and f not in written]
+        for name in removed:
+            (worktree / name).unlink(missing_ok=True)
+        if removed:
+            log.info("%s: removed by-products of its commands outside the task's paths: %s", agent, removed[:20])
+        return removed, [f for f in changed if f not in removed]
 
     async def submit_partial(self, env: Envelope, reason: str) -> None:
         """Hand a task the Worker could not finish within its attempts to the Leader as it stands (called by the
-        runtime after the last attempt ran out of turns). Whatever the worktree holds is committed and submitted
+        runtime after the last attempt failed). What the worktree holds inside the task's paths is committed and submitted
         with ``outcome: "incomplete"``: the Leader decides (FEEDBACK continues from this state, REJECT restarts)
         instead of waiting for a submission that never comes. A conflict resolution that still has markers is
         not submitted (the caller then records the message as undeliverable)."""
@@ -391,12 +435,21 @@ class WorkerAgent(AgentHandler):
             left = GitService.files_with_markers(worktree, task.payload.get("conflicts", []))
             if left:
                 raise RuntimeError(f"conflict markers remain in {left}: unfinished conflict work is not submitted")
+        # The paths of the task bind unfinished work as well: what lies outside them is not committed.
+        paths = task.payload.get("paths") or [] if task.payload.get("kind", "work") == "work" else []
+        removed: list[str] = []
+        undone: list[str] = []
+        if paths and self.rt.cfg.workflow.ownership == "enforce":
+            removed, undone = await self.outside_scope(env.to, worktree, paths)
+            await self.rt.git.discard(worktree, undone)
         commit = await self.rt.git.commit_all(worktree, f"{kwi}: unfinished work"[:200], f"adw {env.to}",
                                               protected=RUNTIME_OWNED_PATHS)
         head = commit or await self.rt.git.rev(branch)
-        summary = ("INCOMPLETE: the worker used every step of each attempt without submitting. The branch holds "
-                   "the work done so far; it was not finished or verified by the worker.")
+        summary = ("INCOMPLETE: the worker did not deliver an accepted result in any of its attempts. The branch "
+                   "holds the work done so far; it was not finished or verified by the worker.")
+        notes = reason[:1000] + (f"\nThe runtime undid changes outside the paths of the task: {undone[:20]}." if undone else "")
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, summary=summary,
-                           payload={"summary": summary, "files_changed": [], "tests_run": [], "notes": reason[:1000],
-                                    "outcome": "incomplete", "commit": head})
+                           payload={"summary": summary, "files_changed": [], "tests_run": [], "notes": notes,
+                                    "outcome": "incomplete", "commit": head,
+                                    **({"byproducts_removed": removed[:50]} if removed else {})})

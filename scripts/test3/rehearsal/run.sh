@@ -45,7 +45,7 @@ VK_ICD_FILENAMES=$ICD "$PY" "$T3/gate.py" --repo "$WORK/game" --ref "adw/$RUN/_b
 
 echo "== progress report with pictures"
 VK_ICD_FILENAMES=$ICD "$PY" - "$WORK" "$T3" "$RUN" <<'PYEOF'
-import json, sys
+import json, subprocess, sys
 from pathlib import Path
 work, t3, run_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, str(t3))
@@ -86,6 +86,12 @@ if verify.exists():
         problems.append("the Linux archive was not run on this x86_64 host")
 elif gate_result["passed"]:
     problems.append("the archive verification left no result")
+# What the commands leave behind and git does not ignore would count as a Worker's change outside its paths
+# (CMake + Zig left a file named "-" next to the sources; one Worker could not submit because of it).
+stray = subprocess.run(["git", "-C", str(work / "gate-tree"), "status", "--porcelain", "--untracked-files=all"],
+                       capture_output=True, text=True).stdout.splitlines()
+if stray:
+    problems.append(f"the commands left files that git does not ignore: {[line[3:] for line in stray][:10]}")
 if problems:
     print("rehearsal FAILED: " + "; ".join(problems))
     sys.exit(1)

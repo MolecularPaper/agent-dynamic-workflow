@@ -20,6 +20,7 @@ import pytest
 
 import adw.orchestration.runtime as runtime_module
 from adw.agents.executor import (
+    AgentError,
     AgentExecutor,
     ProviderExhausted,
     ProviderUnavailable,
@@ -210,6 +211,45 @@ async def test_a_worker_out_of_turns_on_every_attempt_hands_its_partial_work_to_
     errors = [e for e in view.of_type(MsgType.ERROR) if e.reply_to == task.id]
     assert [e.payload.get("partial", False) for e in errors] == [False, True] and view.dead_letters() == []
     assert leader.calls == 1 and view.unacked_actionable() == []  # the Leader reviews it; nothing waits for good
+    await rt.stop()
+
+
+async def test_a_worker_that_delivers_nothing_acceptable_does_not_stop_the_run(repo):
+    """Out of turns is one way not to deliver; a submission refused every time is another. In both the Leader
+    gets what there is, inside the paths of the task: the run does not wait for an operator on one task."""
+    rt, messenger, ctx = await staffed(repo)
+    rt.cfg.workflow.max_handler_attempts, rt.cfg.workflow.ownership = 2, "enforce"
+    leader = rt.handlers["ldr"] = Failing()
+    worker = rt.handlers["wkr"]
+    me = "wkr:develop/core/alice"
+
+    async def never_accepted(env):
+        tree = await rt.git.ensure_worktree(env.branch)
+        (tree / "docs" / "qa").mkdir(parents=True, exist_ok=True)
+        (tree / "docs" / "qa" / "REPORT.md").write_text("# report\n")  # the deliverable, inside the paths
+        (tree / "-").write_text("# 1 CXX-DetectStdlib.h\n")  # left by a build command
+        (tree / "README.md").write_text("# changed by the worker\n")  # a tracked file of somebody else
+        (tree / "notes.txt").write_text("mine\n")
+        rt.audit.record(me, "write_file", "notes.txt")  # a new file the Worker wrote outside its paths
+        raise AgentError(f"{me} did not submit a valid result")
+
+    worker.execute = never_accepted
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await rt.git.create_branch(branch, ctx.work_branch)
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", me, work_item="W1/develop/core/K1", branch=branch,
+                         payload={"instructions": "write the report", "kind": "work", "paths": ["docs/qa/REPORT.md"]})
+    await rt.idle()
+    view = await view_of(messenger)
+    submission = view.last(MsgType.SUBMISSION, work_item="W1/develop/core/K1")
+    assert submission is not None and submission.to == "ldr:develop/core" and submission.payload["outcome"] == "incomplete"
+    assert "did not submit a valid result" in submission.payload["notes"]
+    assert "undid changes outside the paths of the task: ['README.md', 'notes.txt']" in submission.payload["notes"]
+    assert submission.payload["byproducts_removed"] == ["-"]
+    assert (await rt.git.out("show", "--name-only", "--format=", submission.payload["commit"])).split() == ["docs/qa/REPORT.md"]
+    assert (await rt.git.out("show", f"{branch}:README.md")) == "# demo"  # the other file is as it was
+    errors = [e for e in view.of_type(MsgType.ERROR) if e.reply_to == task.id]
+    assert [e.payload.get("partial", False) for e in errors] == [False, True] and view.dead_letters() == []
+    assert leader.calls == 1 and view.unacked_actionable() == []
     await rt.stop()
 
 

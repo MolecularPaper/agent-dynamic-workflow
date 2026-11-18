@@ -9,6 +9,7 @@ parts of a plan declare their paths: parts that share one are ordered, and a wor
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -422,8 +423,20 @@ async def test_a_plan_with_overlapping_tasks_is_sent_back_and_dependent_tasks_wa
 
 
 async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo):
+    """What the Worker wrote or changed outside its paths is refused, by name. What a command of its left there
+    is not its change: it is removed and the submission says so.
+
+    The third test run stopped on this for fourteen hours. CMake asked the Zig compiler to write to ``-``, Zig
+    created a file of that name in the worktree, and every submission of a Worker that had never touched it was
+    refused with "outside the paths of this task ['docs/qa/REPORT.md']: ['-']". The Worker read that as its
+    own report being outside and reverted the report, six attempts in a row."""
+    worktree: list[Path] = []
+
     def execute(request, step):
         if step == 0:
+            (worktree[0] / "-").write_text("# 1 CXX-DetectStdlib.h\n")  # by-products of a build command
+            (worktree[0] / "Testing" / "Temporary").mkdir(parents=True)
+            (worktree[0] / "Testing" / "Temporary" / "LastTest.log").write_text("ok\n")
             return [("write_file", {"path": "sim/model.py", "content": "class Item: ...\n"}),
                     ("write_file", {"path": "docs/CHANGELOG.md", "content": "mine\n"}),
                     ("delete_file", {"path": "README.md"})]
@@ -431,14 +444,17 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
             return [("submit", {"summary": "done", "files_changed": ["sim/model.py"]})]
         if step == 2:
             refusal = request.messages[-1].content
-            assert "outside the paths of this task ['sim']" in refusal and "revert_file" in refusal
-            assert "README.md" in refusal and "docs/CHANGELOG.md" in refusal and "sim/model.py" not in refusal.split(":", 2)[2]
+            # the files to undo come first and by name; the Worker's own path is named as what not to revert
+            assert refusal.index("`README.md`") < refusal.index("Do not revert the files inside your paths (sim)")
+            assert "`docs/CHANGELOG.md`" in refusal and "revert_file" in refusal
+            assert "sim/model.py" not in refusal and "`-`" not in refusal and "LastTest.log" not in refusal
             return [("revert_file", {"path": "docs/CHANGELOG.md"}), ("revert_file", {"path": "README.md"})]
         return [("submit", {"summary": "done", "files_changed": ["sim/model.py"], "notes": "CHANGELOG needs an entry"})]
 
     script = Script(worker_execute=execute)
     rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
     branch = naming.worker_branch(run, KWI, "alice")
+    worktree.append(await rt.git.ensure_worktree(branch))
     task = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
                          payload={"instructions": "write the model", "kind": "work", "paths": ["sim"],
                                   "contracts": "class Item(name, stack)"})
@@ -447,6 +463,9 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
     done = view.last(MsgType.SUBMISSION, work_item=KWI)
     assert done.payload["notes"] == "CHANGELOG needs an entry"
     assert (await rt.git.out("show", "--name-only", "--format=", done.payload["commit"])).split() == ["sim/model.py"]
+    assert done.payload["byproducts_removed"] == ["-", "Testing/Temporary/LastTest.log"]
+    assert not (worktree[0] / "-").exists() and not (worktree[0] / "Testing" / "Temporary" / "LastTest.log").exists()
+    assert await rt.git.changed_files(worktree[0]) == []
     assert "Paths you own" in script.prompts["worker_execute"] and "class Item(name, stack)" in script.prompts["worker_execute"]
     # resolving a conflict is not bound to the task's paths: the files of the other side are its subject
     script.turns["worker_execute"] = lambda request, step: (
