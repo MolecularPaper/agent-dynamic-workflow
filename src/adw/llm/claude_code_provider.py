@@ -9,6 +9,13 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   (``create_sdk_mcp_server``); every built-in Claude Code tool is disabled (``tools=[]``) and only
   the MCP tools are allowed, so file access stays in ADW's sandboxed tools.
 - ``setting_sources=[]``: no user/project settings or CLAUDE.md are loaded into the agents.
+- ``strict_mcp_config``: only the MCP server given here is loaded. Without it Claude Code adds the MCP servers
+  of the logged-in account (the claude.ai connectors: on the third test run's host 108 tools of Notion, Google
+  Drive and others). The agents could not call them, the permission mode refused, but their definitions rode
+  along on every model call: 111,000 input tokens where 900 were ADW's own. The run had used 717 million input
+  tokens in 558 turns when that was measured. ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` says the same to the CLI by
+  its environment, and a session that still reports a tool ADW did not give it is logged as a warning, once per
+  set of tools (``foreign_tools``). What a turn carries is measured where a host is checked before a run.
 - Permission mode ``default`` (``bypassPermissions`` is refused when running as root); the allowed
   MCP tools need no approval.
 - A turn that fails while a ``rate_limit_event`` reports status ``rejected`` (or with API status 429)
@@ -49,6 +56,7 @@ from adw.llm.base import (
 
 log = logging.getLogger(__name__)
 SERVER = "adw"
+SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connectors stay out of the agents' sessions
 NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
 MAX_NUDGES = 2
 
@@ -57,6 +65,15 @@ def _usage(raw: dict[str, Any] | None) -> TokenUsage:
     raw = raw or {}
     return TokenUsage(int(raw.get("input_tokens") or 0), int(raw.get("output_tokens") or 0),
                       int(raw.get("cache_creation_input_tokens") or 0), int(raw.get("cache_read_input_tokens") or 0))
+
+
+def foreign_tools(message: Any) -> list[str]:
+    """Tools in a session's init message that ADW did not give it (``[]`` for any other message). The built-in
+    tools are off and the only MCP server is ADW's, so every tool of a session is ``mcp__adw__*``."""
+    data = getattr(message, "data", None)
+    if getattr(message, "subtype", None) != "init" or not isinstance(data, dict):
+        return []
+    return sorted(str(t) for t in data.get("tools") or [] if not str(t).startswith(f"mcp__{SERVER}__"))
 
 
 def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
@@ -75,6 +92,14 @@ class ClaudeCodeProvider(AgentLoopProvider):
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path
+        self._warned: set[tuple[str, ...]] = set()
+
+    def _warn_foreign(self, tools: list[str]) -> None:
+        if tools and tuple(tools) not in self._warned:
+            self._warned.add(tuple(tools))
+            log.warning("the Claude Code session carries %d tool(s) that ADW did not give it (%s%s): their definitions "
+                        "cost input tokens on every model call. Check the MCP servers and plugins this host's Claude "
+                        "Code loads.", len(tools), ", ".join(tools[:6]), " ..." if len(tools) > 6 else "")
 
     def _server(self, handlers: list[ToolHandler]) -> Any:
         tools = []
@@ -97,6 +122,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             max_turns=max_turns,
             permission_mode="default",
             setting_sources=[],
+            strict_mcp_config=True,  # no MCP server but ADW's: see the module docstring
+            env=dict(SESSION_ENV),
             effort=effort,
             cli_path=self.cli_path,
             stderr=lambda line: log.debug("claude: %s", line),
@@ -116,6 +143,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
                             limited, limit_reset = True, m.rate_limit_info.resets_at
                         elif isinstance(m, sdk.ResultMessage):
                             result = m
+                        else:
+                            self._warn_foreign(foreign_tools(m))
                     if result is not None:
                         usage = _add(usage, _usage(result.usage))  # usage is per query
                         if result.total_cost_usd is not None:

@@ -807,6 +807,22 @@ def test_the_preflight_reads_versions_links_and_a_broken_environment(tmp_path, m
     assert preflight.stored(tmp_path) == {"passed": True}
 
 
+def test_the_preflight_measures_what_an_agent_turn_carries():
+    """The preflight called `claude -p` and was content with "ok". The agents' sessions meanwhile carried the
+    connectors of the logged-in account: 111,000 input tokens on every model call. The probe is now a turn made
+    the way the runtime makes them, and a host where the smallest turn is that heavy does not pass."""
+    pf = load("preflight")
+    ok, seen, action = pf.turn_result(0, 'a warning line\n{"verdict": "APPROVE", "input_tokens": 1851}\n')
+    assert ok and "1,851 토큰" in seen and action is None
+    ok, seen, action = pf.turn_result(0, '{"verdict": "APPROVE", "input_tokens": 222914}')
+    assert not ok and "222,914 토큰" in seen and "MCP 서버" in action
+    ok, seen, action = pf.turn_result(1, "Traceback ...\nAgentError: not logged in (token sk-ant-12345678)")
+    assert not ok and "실패했습니다" in seen and "sk-ant" not in seen and "claude setup-token" in action
+    assert not pf.turn_result(0, '{"verdict": "REJECT", "input_tokens": 900}')[0] and not pf.turn_result(0, "")[0]
+    # the probe is the code of the runtime, not a copy of its options
+    assert "ClaudeCodeProvider()" in pf.TURN_PROBE and "AgentExecutor" in pf.TURN_PROBE
+
+
 def test_the_seed_carries_the_x11_headers_and_is_refreshed_with_a_commit_on_top(repo, tmp_path, monkeypatch):
     """The Linux archive is cross-built and reads nothing of the host, so the X11 headers GLFW needs are part of
     the seed. An existing seed branch is brought up to date by a commit, never when it holds the organization's work."""

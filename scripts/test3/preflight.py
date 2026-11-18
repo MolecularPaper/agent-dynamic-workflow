@@ -137,8 +137,46 @@ def check_vulkan() -> Check:
     return Check("소프트웨어 Vulkan", True, f"lavapipe ({icd[0].name})")
 
 
+MAX_TURN_TOKENS = 20_000  # input tokens of the smallest agent turn; with the account's connectors it was 220,000
+TURN_PROBE = """
+import asyncio, json
+from adw.agents.executor import AgentExecutor
+from adw.agents.schemas import ReviewDecision
+from adw.llm.catalog import ModelCatalog, ModelInfo
+from adw.llm.claude_code_provider import ClaudeCodeProvider
+
+async def main():
+    catalog = ModelCatalog([ModelInfo(id="claude-haiku-4-5", provider="anthropic", performance_score=70, price_in=1, price_out=5)])
+    out, usage = await AgentExecutor({"anthropic": ClaudeCodeProvider()}, catalog, max_turns=5).run(
+        agent="preflight", model="claude-haiku-4-5", system="You review changes.",
+        prompt="The change is trivially correct. Approve it with a one-word comment.", output=ReviewDecision)
+    print(json.dumps({"verdict": out.verdict.value, "input_tokens": usage.input_tokens}))
+
+asyncio.run(main())
+"""
+
+
+def turn_result(code: int, out: str) -> tuple[bool, str, str | None]:
+    """Judge the probe turn: ``(ok, what was seen, what to do)``. The turn is made the way the runtime makes its
+    agents' turns, and what it carried is measured: a host whose Claude Code adds its own MCP servers, plugins or
+    settings to every session answers just as well, at a hundred times the tokens."""
+    last = out.strip().splitlines()[-1] if out.strip() else ""
+    try:
+        seen = json.loads(last)
+    except ValueError:
+        seen = None
+    if code != 0 or not isinstance(seen, dict) or seen.get("verdict") != "APPROVE":
+        return False, f"에이전트 한 턴이 실패했습니다: {scrub(out.strip()[-300:])}", (
+            f"이 호스트에서 `claude` 로 로그인하거나, `claude setup-token` 으로 만든 값을 {HOME / 'env'} 에 CLAUDE_CODE_OAUTH_TOKEN= 으로 적습니다")
+    tokens = int(seen.get("input_tokens") or 0)
+    if tokens > MAX_TURN_TOKENS:
+        return False, (f"에이전트의 가장 작은 한 턴이 입력 {tokens:,} 토큰을 실어 보냅니다(기준 {MAX_TURN_TOKENS:,}). ADW 가 주지 않은 도구나 "
+                       "설정이 세션에 실리고 있습니다"), "이 호스트의 Claude Code 가 불러오는 MCP 서버(계정의 커넥터 포함), 플러그인, 설정을 확인합니다"
+    return True, f"ADW 의 에이전트와 같은 방식으로 한 턴 성공(입력 {tokens:,} 토큰)", None
+
+
 def check_claude(adw_python: Path, model_call: bool) -> Check:
-    """The CLI the runtime calls Claude with, and (unless skipped) one call with the login this host has."""
+    """The CLI the runtime calls Claude with, and (unless skipped) one agent turn with the login this host has."""
     code, out = run([str(adw_python), "-c", "from adw.config import bundled_claude_cli; print(bundled_claude_cli() or '')"])
     cli = out.strip().splitlines()[-1] if code == 0 and out.strip() else (shutil.which("claude") or "")
     if not cli:
@@ -153,12 +191,8 @@ def check_claude(adw_python: Path, model_call: bool) -> Check:
             if "=" in line and not line.lstrip().startswith("#"):
                 key, value = line.split("=", 1)
                 env[key.strip()] = value.strip()
-    code, out = run([cli, "-p", "Reply with exactly: ok", "--model", "claude-haiku-4-5", "--max-turns", "1"], timeout=180, env=env)
-    answer = [line for line in out.strip().splitlines() if line.strip() and "SEP-" not in line]
-    if code != 0 or not answer or answer[-1].strip().lower().rstrip(".") != "ok":
-        return Check("Claude 호출", False, f"모델 호출이 실패했습니다: {scrub(' '.join(answer)[-200:])}",
-                     f"이 호스트에서 `claude` 로 로그인하거나, `claude setup-token` 으로 만든 값을 {secrets} 에 CLAUDE_CODE_OAUTH_TOKEN= 으로 적습니다")
-    return Check("Claude 호출", True, "이 호스트의 로그인으로 모델 호출 성공")
+    ok, seen, action = turn_result(*run([str(adw_python), "-c", TURN_PROBE], timeout=300, env=env))
+    return Check("Claude 호출", ok, seen, action or "")
 
 
 def check_game(game: Path, base: str) -> Check:
