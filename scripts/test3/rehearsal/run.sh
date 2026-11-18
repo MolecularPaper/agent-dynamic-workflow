@@ -4,11 +4,14 @@
 #   seed (with third_party and the X11 headers) -> a "run branch" holding the rehearsal project, which builds
 #   GLFW from the seeded source the way the contract says -> gate.py with the real acceptance commands
 #   (configure, build, ctest, headless simulation, off-screen picture, four cross builds packed into three
-#   platform archives, archive verification) -> a progress report with pictures the program rendered itself.
-# No ADW runtime and no model call is involved. Needs what host_setup.sh installs, with the test's tool
-# environment first on PATH (cmake, ninja, python3 with ziglang and yaml).
+#   platform archives, archive verification, and the visual check: a model looks at the picture) -> the same
+#   visual check on a picture that must fail -> a progress report with pictures the program rendered itself.
+# No ADW runtime is involved. The model is called twice, for the two visual checks (T3_NO_MODEL=1 leaves them
+# out). Needs what host_setup.sh installs, with the test's tool environment first on PATH (cmake, ninja, python3
+# with ziglang and yaml).
 #   scripts/test3/rehearsal/run.sh <work-dir> [third_party directory to reuse instead of downloading]
-# Exit code 0: the gate passed, the three pictures were rendered and the three platform archives verified.
+# Exit code 0: the gate passed, the three pictures were rendered, the three platform archives verified, and the
+# visual check accepted the tile map of the rehearsal program and turned down the broken frame.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 T3=$(cd "$HERE/.." && pwd)
@@ -41,13 +44,26 @@ echo "== merge gate (the real acceptance commands of milestones.yaml)"
 ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)
 [ -n "$ICD" ] || { echo "no software Vulkan driver (mesa-vulkan-drivers) on this host"; exit 1; }
 VK_ICD_FILENAMES=$ICD "$PY" "$T3/gate.py" --repo "$WORK/game" --ref "adw/$RUN/_base" --plan "$T3/milestones.yaml" \
-  --milestone M1 --tree "$WORK/gate-tree" --json "$WORK/gate.json" || true
+  --milestone M1 --tree "$WORK/gate-tree" --json "$WORK/gate.json" ${T3_NO_MODEL:+--no-look} || true
+
+# The frame the organization's renderer drew on 2026-11-18: triangles across the screen where a tile map belonged.
+# Its tests and this gate passed it ("not blank"). The visual check must turn it down, on this host, with this login.
+BROKEN=skipped
+if [ -z "${T3_NO_MODEL:-}" ]; then
+  echo "== visual check on a picture that must fail"
+  set +e
+  "$(cd "$T3/../.." && pwd)/.venv/bin/python" "$T3/look.py" --plan "$T3/milestones.yaml" --milestone M1 --tree "$HERE" \
+    --picture broken-render.png --json "$WORK/look-broken.json" >"$WORK/look-broken.txt" 2>&1
+  BROKEN=$?
+  set -e
+  head -4 "$WORK/look-broken.txt" | cut -c1-400
+fi
 
 echo "== progress report with pictures"
-VK_ICD_FILENAMES=$ICD "$PY" - "$WORK" "$T3" "$RUN" <<'PYEOF'
+VK_ICD_FILENAMES=$ICD "$PY" - "$WORK" "$T3" "$RUN" "$BROKEN" <<'PYEOF'
 import json, subprocess, sys
 from pathlib import Path
-work, t3, run_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+work, t3, run_id, broken = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.insert(0, str(t3))
 import yaml
 import report
@@ -73,6 +89,15 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "0001-rehearsal.md").write_text(text, encoding="utf-8")
 pictures = [Path(s["png"]).name for s in shots if s.get("png")]
 problems = [] if gate_result["passed"] else ["the gate failed"]
+looked = [r for r in gate_result.get("results", []) if r["name"] == "화면 확인"]
+if broken != "skipped":
+    if not looked:
+        problems.append("the gate did not include the visual check")
+    if broken != "1":
+        problems.append("the visual check did not turn down the broken frame (exit code " + broken
+                        + (": no verdict, the model could not be called" if broken == "75" else "") + f"); see {work / 'look-broken.txt'}")
+print("visual check:", "left out (T3_NO_MODEL)" if broken == "skipped" else
+      f"tile map {'accepted' if looked and looked[0]['exit_code'] == 0 else 'NOT accepted'}, broken frame {'turned down' if broken == '1' else 'NOT turned down'}")
 if gate_result["passed"] and len(pictures) != len(plan["screenshots"]):
     problems.append(f"{len(plan['screenshots']) - len(pictures)} of {len(plan['screenshots'])} pictures were not rendered")
 print("gate passed:", gate_result["passed"], "| pictures:", pictures)

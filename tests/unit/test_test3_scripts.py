@@ -459,6 +459,154 @@ def test_at_the_end_of_the_window_the_run_is_cancelled_the_last_report_written_a
     assert "test window over: no further runs are started" in (dog.dir / "watchdog.log").read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------- the visual check of the gate
+LOOK_PLAN = {"look": {"model": "m", "pictures": [{"file": "build/gate.ppm", "caption": "600틱 뒤"}],
+                      "always": ["그림이 깨져 있지 않다."]},
+             "milestones": [{"id": "M1", "look": ["타일 지도다.", "건물이 보인다."]}, {"id": "M2", "look": ["생산 줄이 보인다."]},
+                            {"id": "M3"}]}
+
+
+def looker(responder):
+    """look.py with a scripted model in place of Claude."""
+    from adw.agents.executor import AgentExecutor
+    from adw.llm.catalog import ModelCatalog, ModelInfo
+    from adw.llm.fake_provider import FakeProvider
+
+    provider = FakeProvider(responder)
+    catalog = ModelCatalog([ModelInfo(id="m", provider="fake", performance_score=50, price_in=1, price_out=2)])
+    return load("look"), AgentExecutor({"fake": provider}, catalog, max_turns=6), provider
+
+
+def findings(*met: str) -> list[dict]:
+    return [{"criterion": i, "met": m, "seen": f"본 것 {i}"} for i, m in enumerate(met, 1)]
+
+
+def test_the_gate_has_a_model_look_at_the_picture_and_compare_it_with_the_screen_criteria(tmp_path):
+    """The organization's renderer drew triangles across the frame where a tile map belonged. Its tests and the
+    gate asked only whether the picture was blank, and M1 would have been merged."""
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "gate.ppm").write_bytes(ppm(8, 4))
+    assert lib.look_criteria(LOOK_PLAN, "M1") == ["그림이 깨져 있지 않다.", "타일 지도다.", "건물이 보인다."]
+    assert lib.look_criteria(LOOK_PLAN, "M3")[-1] == "생산 줄이 보인다." and len(lib.look_criteria(LOOK_PLAN, "M3")) == 4  # what was drawn stays
+    assert lib.look_criteria({"milestones": LOOK_PLAN["milestones"]}, "M1") == []  # a plan that does not look
+
+    def sees_a_tile_map(request, step):
+        if step == 0:
+            assert "- build/gate.ppm: 600틱 뒤" in request.messages[0].content and "3. 건물이 보인다." in request.messages[0].content
+            return [("submit", {"description": "안 보고 답함", "findings": findings("yes", "yes", "yes")})]
+        if step == 1:  # it answered without looking: turned down
+            assert "look at these pictures with `view_image` before you answer: ['build/gate.ppm']" in request.messages[-1].content
+            return [("view_image", {"path": "build/gate.ppm"})]
+        if step == 2:
+            assert request.messages[-1].content.startswith("build/gate.ppm: 8x4 pixels")
+            return [("submit", {"description": "바둑판 타일", "findings": findings("yes", "yes")})]
+        assert "exactly one finding for each criterion 1 to 3; yours are numbered [1, 2]" in request.messages[-1].content
+        return [("submit", {"description": "바둑판 타일 위에 건물", "findings": findings("yes", "yes", "cannot_tell")})]
+
+    look, executor, _ = looker(sees_a_tile_map)
+    result = look.check(LOOK_PLAN, "M1", tmp_path, executor=executor)
+    assert (result["verdict"], result["exit_code"]) == ("pass", 0) and [f["met"] for f in result["findings"]] == ["yes", "yes", "cannot_tell"]
+    text = look.render(result)
+    assert text.startswith("화면 확인: 합격") and "그림으로 판단하지 못한 화면 기준:\n- 기준 3. 건물이 보인다." in text and "충족한 화면 기준: 1, 2" in text
+
+    def sees_triangles(request, step):
+        if step == 0:
+            return [("view_image", {"path": "build/gate.ppm"})]
+        return [("submit", {"description": "화면을 가로지르는 삼각형", "findings": findings("no", "no", "cannot_tell")})]
+
+    look, executor, _ = looker(sees_triangles)
+    result = look.check(LOOK_PLAN, "M1", tmp_path, executor=executor)
+    text = look.render(result)
+    assert (result["verdict"], result["exit_code"]) == ("fail", 1)
+    assert "화면 확인: 불합격" in text and "모델이 그림에서 본 것: 화면을 가로지르는 삼각형" in text
+    assert "어긋난 화면 기준:\n- 기준 1. 그림이 깨져 있지 않다.\n  그림에서 본 것: 본 것 1\n- 기준 2. 타일 지도다." in text
+
+    # no picture: the build did not make one; the model is not asked
+    look, executor, provider = looker(sees_triangles)
+    missing = look.check(LOOK_PLAN, "M1", tmp_path / "elsewhere", executor=executor)
+    assert missing["verdict"] == "fail" and "`build/gate.ppm` 이 없습니다" in missing["problem"] and provider.calls == []
+    (tmp_path / "build" / "gate.ppm").write_bytes(b"not a picture")
+    unreadable = look.check(LOOK_PLAN, "M1", tmp_path, executor=executor)
+    assert unreadable["verdict"] == "fail" and "읽을 수 없습니다" in unreadable["problem"] and provider.calls == []
+    (tmp_path / "build" / "gate.ppm").write_bytes(ppm(8, 4))
+
+    # the model cannot be asked: no verdict, which is not a failure of the branch
+    def no_model(request, step):
+        raise RuntimeError("usage limit reached; token sk-ant-12345678")
+
+    look, executor, _ = looker(no_model)
+    undecided = look.check(LOOK_PLAN, "M1", tmp_path, executor=executor)
+    assert (undecided["verdict"], undecided["exit_code"]) == ("undecided", lib.UNDECIDED == 75 and 75)
+    assert "화면 확인: 판정 보류" in look.render(undecided) and "sk-ant" not in look.render(undecided)
+    nothing = look.check({"milestones": [{"id": "M1"}]}, "M1", tmp_path, executor=executor)
+    assert nothing["verdict"] == "pass" and "확인하지 않았습니다" in nothing["problem"]
+
+
+def test_a_gate_step_without_a_verdict_neither_merges_the_branch_nor_orders_a_fix(wd, repo, tmp_path):
+    gate = load("gate")
+    plan_file = tmp_path / "plan.yaml"
+    plan_file.write_text(yaml.safe_dump({**LOOK_PLAN, "acceptance": [{"name": "build", "run": "true"}]}, allow_unicode=True), encoding="utf-8")
+    loaded = gate.load_plan(plan_file)
+    commands = gate.acceptance_commands(loaded, "M1")
+    assert [c["name"] for c in commands] == ["build", "화면 확인"] and commands[1]["local"] is None
+    assert commands[1]["run"].endswith(f"look.py --plan {plan_file} --json build/look.json --milestone M1") and "/.venv/bin/python " in commands[1]["run"]
+    assert [c["name"] for c in gate.acceptance_commands(loaded, "M1", look=False)] == ["build"]
+    with pytest.raises(ValueError, match="load_plan"):
+        gate.acceptance_commands(LOOK_PLAN, "M1")  # the criteria would be read from another file than the commands
+    # in the watchdog: the visual step cannot reach the model at first
+    decided = tmp_path / "decided"
+    steps = [{"name": "present", "run": "test -f ok.txt"},
+             {"name": "화면 확인", "run": f"sh -c 'test -f {decided} || exit 75'", "abstains": True}]
+    dog = wd(acceptance=steps)
+    remote = str(repo.parent / "remote.git")
+    dog.tick()
+    run_branch(repo, "r1")
+    dog.dash.rows["r1"]["state"] = "finished"
+    dog = wd_with(dog, wd)
+    dog.plan["acceptance"] = steps
+    assert dog.tick() == 0
+    record = state_of(dog)["milestones"]["M1"]
+    assert not record["merged"] and record["run"] == "r1" and "fix_runs" not in record and record["gate"]["undecided"] == ["화면 확인"]
+    assert record["gate"]["failed"] == [] and any("판정을 내지 못했습니다" in a for a in dog.alerts)
+    assert gate.undecided(dog.gate_result) == ["화면 확인"] and gate.failures(dog.gate_result) == [] and not dog.gate_result["passed"]
+    report_text = sorted((dog.dir / "reports").glob("*.md"))[-1].read_text(encoding="utf-8")
+    assert "| 화면 확인: `sh -c" in report_text and "| 75 |" in report_text
+    decided.write_text("")
+    dog = wd_with(dog, wd)
+    dog.plan["acceptance"] = steps
+    assert dog.tick() == 0 and state_of(dog)["milestones"]["M1"]["merged"] and sh("git", "show", "main:ok.txt", cwd=remote) == "r1"
+    # a step without a verdict next to one that failed: the failure decides
+    mixed = {"results": [{"name": "build", "exit_code": 2}, {"name": "화면 확인", "exit_code": 75, "abstained": True}], "undecided": ["화면 확인"]}
+    assert gate.undecided(mixed) == [] and [r["name"] for r in gate.failures(mixed)] == ["build"]
+    # only a step that may abstain can: a build that happens to exit with 75 has failed
+    plain = gate.run_gate(repo, "adw/r1/_base", [{"name": "build", "run": "sh -c 'exit 75'", "timeout": 60}], tmp_path / "tree75")
+    assert plain["undecided"] == [] and [r["name"] for r in gate.failures(plain)] == ["build"] and gate.undecided(plain) == []
+
+
+def test_a_run_is_told_what_must_be_on_the_screen_and_what_the_model_saw_when_it_was_not(tmp_path):
+    watchdog, gate = load("watchdog"), load("gate")
+    plan_file = tmp_path / "plan.yaml"
+    plan_file.write_text(yaml.safe_dump({**LOOK_PLAN, "common": "공통 조건", "acceptance": [
+        {"name": "picture", "run": "./game --screenshot build/gate.ppm"}]}, allow_unicode=True), encoding="utf-8")
+    loaded = gate.load_plan(plan_file)
+    milestone = {"id": "M1", "title": "뼈대", "goal": "첫 목표"}
+    text = watchdog.instruction_for(loaded, milestone)
+    assert "- `./game --screenshot build/gate.ppm`\n" in text and "look.py" not in text and "None" not in text
+    assert "화면 기준(그림을 보고 판정)" in text and "`build/gate.ppm`(600틱 뒤)" in text and "`view_image`" in text
+    assert text.rstrip().endswith("1. 그림이 깨져 있지 않다.\n2. 타일 지도다.\n3. 건물이 보인다.")
+    seen = "화면 확인: 불합격\n모델이 그림에서 본 것: 화면을 가로지르는 삼각형\n어긋난 화면 기준:\n- 기준 2. 타일 지도다.\n  그림에서 본 것: 격자가 없다"
+    result = {"results": [{"name": "picture", "run": "./game --screenshot build/gate.ppm", "exit_code": 0, "output": ""},
+                          {"name": "화면 확인", "run": "python look.py", "exit_code": 1, "output": "x" * 4000 + seen}]}
+    fix = watchdog.fix_instruction(loaded, milestone, result, [])
+    assert "병합 게이트의 화면 확인에서 불합격했다" in fix and seen in fix and "$ python look.py" not in fix
+    assert "병합 게이트에서 실패한 명령" not in fix and fix.count("x") < 3100 and "2. 타일 지도다." in fix.split("수락 기준")[1]
+    both = watchdog.fix_instruction(loaded, milestone, {"results": [{"name": "picture", "run": "./game", "exit_code": 3, "output": "segfault"},
+                                                                     *result["results"][1:]]}, [])
+    assert "$ ./game\n종료 코드 3\nsegfault" in both and "화면 확인에서 불합격했다" in both
+    without = watchdog.instruction_for({"common": "", "acceptance": [{"run": "true"}], "milestones": []}, milestone)
+    assert "화면 기준" not in without and without.rstrip().endswith("- `true`")
+
+
 # ---------------------------------------------------------------------------- the operator's pause
 def test_an_operator_pause_stops_the_runtime_and_nothing_is_started_gated_or_merged_until_the_resume(wd, repo, capsys):
     """Every hour the operator looks for problems; one that is found is fixed with the test paused, without
@@ -644,15 +792,23 @@ def test_the_hourly_look_reads_the_alerts_of_the_newest_report(tmp_path):
 
 def test_the_plan_and_the_seed_of_the_third_run_are_consistent():
     gate = load("gate")
-    real = yaml.safe_load((SCRIPTS / "milestones.yaml").read_text(encoding="utf-8"))
+    real = gate.load_plan(SCRIPTS / "milestones.yaml")
     assert [m["id"] for m in real["milestones"]] == ["M1", "M2", "M3", "M4", "M5", "M6"]
     commands = gate.acceptance_commands(real, "M1")
     assert any("tools/package.py --all" in c["run"] for c in commands) and any("verify_build.py" in c["run"] for c in commands)
     config = yaml.safe_load((SCRIPTS / "seed" / ".adw" / "config.yaml").read_text(encoding="utf-8"))
     allowed = config["tools"]["allowed_commands"]
-    for command in commands:  # every step the instruction lists can be run by a Worker
+    for command in commands[:-1]:  # every command the instruction lists can be run by a Worker
         local = command["local"].split()
         assert any(local[:len(entry.split())] == entry.split() for entry in allowed), command["local"]
+    # the last step looks at a picture that an earlier command made, against what the goal of the milestone promises
+    assert commands[-1]["name"] == "화면 확인" and commands[-1]["local"] is None
+    for picture in real["look"]["pictures"]:
+        assert any(f"--screenshot {picture['file']}" in c["run"] for c in commands[:-1]), picture
+    assert len(lib.look_criteria(real, "M1")) == 5 and "타일" in lib.look_criteria(real, "M1")[1]
+    assert len(lib.look_criteria(real, "M3")) == 9 and lib.look_criteria(real, "M6") == lib.look_criteria(real, "M3")
+    rules = (SCRIPTS / "seed" / ".adw" / "rules" / "build.md").read_text(encoding="utf-8")
+    assert "`view_image`" in rules and "빈 화면이 아니다" in rules
     assert config["git"]["create_pr"] is False and config["workflow"]["ownership"] == "enforce" and config["checks"]["gate"] is True
     assert config["messenger"]["file"]["mirror"]["branch"] != "adw/ledger"  # the second run's ledger is not restored
     text = (SCRIPTS / "seed" / ".adw" / "rules" / "build.md").read_text(encoding="utf-8") + (SCRIPTS / "seed" / "AGENTS.md").read_text(encoding="utf-8")

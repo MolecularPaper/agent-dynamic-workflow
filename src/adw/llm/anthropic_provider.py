@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import anthropic
@@ -24,6 +25,7 @@ from adw.llm.base import (
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    pictures_of,
     retry_after_from_headers,
 )
 
@@ -41,8 +43,12 @@ def _to_wire(messages: list[ChatMessage]) -> list[dict[str, Any]]:
 
     for msg in messages:
         if msg.role == "tool":
+            shown = [{"type": "image", "source": {"type": "base64", "media_type": p.media_type,
+                                                  "data": base64.b64encode(p.data).decode("ascii")}}
+                     for p in pictures_of(msg.content)]
+            content: Any = [{"type": "text", "text": str(msg.content)}, *shown] if shown else msg.content
             pending_results.append(
-                {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content, "is_error": msg.is_error}
+                {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": content, "is_error": msg.is_error}
             )
             continue
         flush()
@@ -65,6 +71,8 @@ def _strip_fallback_prefix(blocks: list[Any]) -> list[Any]:
 
 
 class AnthropicProvider(LLMProvider):
+    shows_pictures = True
+
     def __init__(self, api_key: str | None = None, fallback_models: frozenset[str] = frozenset(),
                  client: anthropic.AsyncAnthropic | None = None):
         self.name = "anthropic"

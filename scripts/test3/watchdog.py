@@ -33,13 +33,11 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
 import preflight  # noqa: E402
 import report  # noqa: E402
-from lib import PAUSE, iso, now, pause_in_force, run, scrub  # noqa: E402
+from lib import PAUSE, iso, look_criteria, now, pause_in_force, run, scrub  # noqa: E402
 
 DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
 HOME = Path(os.environ.get("T3_HOME", Path.home() / "adw-test3"))
@@ -47,6 +45,7 @@ SUBSCRIPTION_PROVIDERS = {"anthropic"}  # billed by a plan, not per call: outsid
 STARTUP_WINDOW = 240  # seconds a started runtime gets to restore its ledger and open the dashboard port
 MAX_PUBLISH_BYTES = 95 * 1024 * 1024  # GitHub refuses files of 100 MB; a larger archive is reported, not pushed
 RESUMED = "resumed.json"   # pauses that are over and not yet in the state file: the next tick records them
+LOOK = "화면 확인"          # the name of the gate's visual step (gate.look_command)
 
 
 class Dashboard:
@@ -135,16 +134,33 @@ def window_end(state: dict, days: float) -> datetime | None:
         return None
 
 
+def listed_commands(plan: dict, milestone_id: str) -> str:
+    return "\n".join(f"- `{c['local']}`" for c in gate.acceptance_commands(plan, milestone_id) if c["local"])
+
+
+def look_section(plan: dict, milestone_id: str) -> str:
+    """What the run is told about the visual check ("" when the plan has no screen criteria): the pictures, the
+    criteria, and that its own Workers can look."""
+    criteria = look_criteria(plan, milestone_id)
+    if not criteria:
+        return ""
+    pictures = ", ".join(f"`{p['file']}`" + (f"({p['caption']})" if p.get("caption") else "")
+                         for p in (plan.get("look") or {}).get("pictures") or [])
+    return ("\n화면 기준(그림을 보고 판정): 위 명령이 모두 통과하면, 그 명령이 만든 그림 " + pictures + " 을 모델이 직접 보고 아래 기준과 "
+            "대조한다. 분명히 어긋난 기준이 하나라도 있으면 병합하지 않고, 모델이 그림에서 본 것과 어긋난 기준을 지시로 하는 보완 run 을 "
+            "시작한다. \"빈 화면이 아니다\"는 화면이 올바르다는 증거가 아니다. Worker 는 `view_image` 도구로 그림을 직접 볼 수 있다. 화면을 "
+            "그리는 코드를 만들거나 고친 작업, 그것을 검증하는 작업은 그림을 직접 보고, 본 것을 제출 요약에 적는다.\n"
+            + "\n".join(f"{i}. {c}" for i, c in enumerate(criteria, 1)) + "\n")
+
+
 def instruction_for(plan: dict, milestone: dict) -> str:
-    """The directive of a milestone run: its goal, the rules every milestone shares, and the commands that will
-    decide whether its branch is merged (the same ones the gate runs)."""
-    commands = gate.acceptance_commands(plan, milestone["id"])
-    listed = "\n".join(f"- `{c['local']}`" for c in commands)
+    """The directive of a milestone run: its goal, the rules every milestone shares, and what will decide whether
+    its branch is merged: the commands the gate runs and what must be on the screen."""
     return (f"[{milestone['id']}] {milestone.get('title', '')}\n\n{milestone['goal'].strip()}\n\n"
             f"{(plan.get('common') or '').strip()}\n\n"
             "수락 기준(기계 검사): 이 run 의 결과 브랜치를 깨끗한 체크아웃에서 받아 아래 명령을 순서대로 실행한다. 모든 명령의 종료 코드가 "
             "0 이어야 기준 브랜치에 병합된다. 하나라도 실패하면 병합하지 않고 실패한 명령과 출력을 지시로 하는 보완 run 을 시작한다.\n"
-            f"{listed}\n")
+            f"{listed_commands(plan, milestone['id'])}\n{look_section(plan, milestone['id'])}")
 
 
 def fix_instruction(plan: dict, milestone: dict, result: dict, unresolved: list[str]) -> str:
@@ -155,14 +171,18 @@ def fix_instruction(plan: dict, milestone: dict, result: dict, unresolved: list[
     failed = gate.failures(result)
     if result.get("problem"):
         parts.append(f"병합 게이트를 시작하지 못했다: {result['problem']}")
-    if failed:
+    commands = [r for r in failed if r["name"] != LOOK]
+    if commands:
         parts.append("병합 게이트에서 실패한 명령(깨끗한 체크아웃에서 실행, 종료 코드와 출력 끝부분):")
-        parts += [f"$ {r['run']}\n종료 코드 {r['exit_code']}\n{r['output'][-1500:].strip()}" for r in failed]
+        parts += [f"$ {r['run']}\n종료 코드 {r['exit_code']}\n{r['output'][-1500:].strip()}" for r in commands]
+    parts += ["병합 게이트의 화면 확인에서 불합격했다. 수락 명령이 만든 그림을 모델이 직접 보고 화면 기준과 대조한 결과다. 그림이 기준대로 "
+              "보이도록 고친다. 고친 뒤에는 Worker 가 `view_image` 로 그림을 직접 보고 확인한다.\n" + r["output"][-3000:].strip()
+              for r in failed if r["name"] == LOOK]
     if unresolved:
         parts.append("Director 가 검토 한도에서 미해결 사항을 남기고 닫은 작업 지시서가 있다. 각 지시서의 미해결 사항을 해소한다:\n"
                      + "\n".join(f"- {u}" for u in unresolved))
-    listed = "\n".join(f"- `{c['local']}`" for c in gate.acceptance_commands(plan, milestone["id"]))
-    parts.append(f"{(plan.get('common') or '').strip()}\n\n수락 기준(기계 검사, 모두 종료 코드 0):\n{listed}")
+    parts.append(f"{(plan.get('common') or '').strip()}\n\n수락 기준(기계 검사, 모두 종료 코드 0):\n"
+                 f"{listed_commands(plan, milestone['id'])}\n{look_section(plan, milestone['id'])}".rstrip())
     return "\n\n".join(parts) + "\n"
 
 
@@ -437,6 +457,14 @@ class Watchdog:
             record.pop("gate", None)  # the branch is gated again after the pause, by the rules in force then
             self.gate_result = None
             return
+        waiting = gate.undecided(result)
+        if waiting:
+            # no verdict is not a failure: nothing is ordered to be fixed, the branch is gated again at the next tick
+            record["gate"]["undecided"] = waiting
+            self.alerts.append(f"{milestone['id']}: 병합 게이트의 {', '.join(waiting)} 단계가 판정을 내지 못했습니다(모델을 호출하지 못함). "
+                               "병합하지 않았고 보완 run 도 시작하지 않았습니다. 다음 tick 에 다시 검사합니다.")
+            self.log(f"{milestone['id']}: gate without a verdict ({waiting}); gated again at the next tick")
+            return
         if result["passed"] and not unresolved:
             merged = self.merge(ref, f"{milestone['id']}: {milestone.get('title', '')} (ADW run {run_id})")
             if merged:
@@ -659,7 +687,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.resume and args.pause is not None:
         ap.error("--pause and --resume exclude each other")
-    plan = yaml.safe_load(args.plan.read_text(encoding="utf-8"))
+    plan = gate.load_plan(args.plan)
     (HOME / "watchdog").mkdir(parents=True, exist_ok=True)
     busy = operator_pause(HOME, args.serve, pause=args.pause, keep_running=args.keep_running, resume=args.resume) \
         or "a previous tick is still running; skipping this one"

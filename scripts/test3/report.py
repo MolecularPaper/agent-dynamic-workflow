@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import iso, ppm_to_png, run, scrub  # noqa: E402
 
+FENCE = "`" * 3
 ADW_REPO = str(Path(__file__).resolve().parents[2])  # shown as <adw> in reports: a host path tells the reader nothing
 STATE_KO = {
     "in_progress": "진행 중", "waiting_answer": "답변 대기", "paused_budget": "예산 승인 대기",
@@ -192,6 +193,10 @@ def render(*, number: int, plan: dict, state: dict, run_row: dict | None, change
         lines += [f"| {r['name']}: `{r['run'].replace(ADW_REPO, '<adw>')}` | {r['exit_code']} | {r['seconds']} |"
                   for r in gate.get("results", [])]
         lines.append("")
+        for r in gate.get("results", []):
+            if r["exit_code"] != 0:  # what a failed step said: for the visual check, what the model saw in the picture
+                tail = "\n".join(str(r.get("output", "")).strip().splitlines()[-30:])
+                lines += [f"`{r['name']}` 의 출력(끝부분):", "", FENCE, scrub(tail).replace(FENCE, "(code)"), FENCE, ""]
     return "\n".join(lines).rstrip() + "\n"
 
 

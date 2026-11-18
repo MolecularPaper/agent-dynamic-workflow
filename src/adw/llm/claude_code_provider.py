@@ -37,6 +37,7 @@ API reference: https://code.claude.com/docs/en/agent-sdk/python
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -52,6 +53,7 @@ from adw.llm.base import (
     TransientLLMError,
     TurnLimitError,
     UsageLimitError,
+    pictures_of,
 )
 
 log = logging.getLogger(__name__)
@@ -106,7 +108,9 @@ class ClaudeCodeProvider(AgentLoopProvider):
         for h in handlers:
             async def fn(args: dict[str, Any], h: ToolHandler = h) -> dict[str, Any]:
                 text, is_error = await h.call(args)
-                return {"content": [{"type": "text", "text": text}], "is_error": is_error}
+                shown = [{"type": "image", "data": base64.b64encode(p.data).decode("ascii"), "mimeType": p.media_type}
+                         for p in pictures_of(text)]
+                return {"content": [{"type": "text", "text": str(text)}, *shown], "is_error": is_error}
             tools.append(self.sdk.tool(h.spec.name, h.spec.description, h.spec.input_schema)(fn))
         return self.sdk.create_sdk_mcp_server(SERVER, tools=tools)
 

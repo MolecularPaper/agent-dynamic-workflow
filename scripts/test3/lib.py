@@ -17,6 +17,7 @@ USERINFO = re.compile(r"(?<=://)[^/\s@]+@")  # user:token@ in a url
 SECRET_VALUE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})")
 BEARER = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I)
 PAUSE = "paused.json"  # in $T3_HOME/watchdog: the operator's pause in force (watchdog.py --pause / --resume)
+UNDECIDED = 75  # exit code of a check that reached no verdict (EX_TEMPFAIL): the gate neither passes nor fails on it
 
 
 def now() -> datetime:
@@ -39,6 +40,17 @@ def pause_in_force(home: Path) -> dict | None:
     except (OSError, ValueError):
         data = None
     return data if isinstance(data, dict) else {"at": None, "reason": "(읽을 수 없는 일시정지 표시)", "runtime": "stopped"}
+
+
+def look_criteria(plan: dict, milestone_id: str | None) -> list[str]:
+    """What must be on the screen at a milestone: the plan's standing criteria (``look.always``) and those of
+    every milestone up to and including this one. What an earlier milestone put on the screen stays there."""
+    criteria = [str(c).strip() for c in (plan.get("look") or {}).get("always") or []]
+    for milestone in plan.get("milestones") or []:
+        criteria += [str(c).strip() for c in milestone.get("look") or []]
+        if milestone.get("id") == milestone_id:
+            break
+    return [c for c in criteria if c] if plan.get("look") else []
 
 
 def scrub(text: str) -> str:

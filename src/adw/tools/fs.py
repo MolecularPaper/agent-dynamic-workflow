@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from adw.domain.org import RUNTIME_OWNED_PATHS
+from adw.tools import pictures
 from adw.tools.base import Tool, ToolDenied, schema
 
 
@@ -93,6 +94,12 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
 
         return "\n".join(await asyncio.to_thread(search)) or "(no matches)"
 
+    async def view_image(path: str) -> str:
+        f = box.resolve(path)
+        if not f.is_file():
+            return f"error: {path} does not exist"
+        return await asyncio.to_thread(pictures.view, f, path)
+
     async def write_file(path: str, content: str) -> str:
         f = box.resolve(path, write=True)
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +153,11 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
              schema({"pattern": {"type": "string"}}, []), list_files),
         Tool("grep", "Search repository files with a regular expression.",
              schema({"pattern": {"type": "string"}, "glob": {"type": "string"}}, ["pattern"]), grep),
+        Tool("view_image", "Look at an image file of the repository (PPM, PNG, JPEG, GIF, WebP), such as a picture "
+                           "your program rendered. You get the picture itself and a description: its size, its colours "
+                           "and where they are. Use it whenever the work is about what appears on a screen: a picture "
+                           "that is not blank is not thereby the right picture.",
+             schema({"path": {"type": "string"}}), view_image),
     ]
     if writable:
         tools += [

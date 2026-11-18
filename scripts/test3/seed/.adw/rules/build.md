@@ -82,7 +82,17 @@ Windows 묶음(Wine)은 같은 `state-hash` 를 냈고 소프트웨어 Vulkan �
 - macOS 묶음은 Linux 에서 실행할 수 없으므로 구성만 본다: `Info.plist`, `Contents/MacOS/autofactory`,
   `Contents/Frameworks/libMoltenVK.dylib`, `Contents/Frameworks/libglfw.3.dylib`.
 
-## 5. 외부 라이브러리
+## 5. 화면 확인
+
+- 병합 게이트의 마지막 단계는 `--screenshot` 이 만든 그림을 모델이 직접 보고 run 지시의 "화면 기준"과 대조한다. 분명히
+  어긋난 기준이 있으면 병합하지 않는다.
+- 그림이 "빈 화면이 아니다"(두 색 이상)는 것은 올바르게 그렸다는 증거가 아니다. 정점 순서가 틀려 화면을 가로지르는
+  삼각형만 그려도 그 검사는 통과한다.
+- Worker 는 `view_image` 도구로 그림 파일(PPM, PNG)을 직접 볼 수 있다. 화면에 보이는 것을 만들거나 고친 작업, 그것을
+  검증하는 작업은 `--screenshot` 으로 그림을 만들어 직접 보고, 본 것을 제출 요약에 적는다.
+- 오프스크린 렌더링 테스트는 그려야 할 것이 그 자리에 그려졌는지를 확인한다(예: 타일 칸 가운데의 픽셀 색).
+
+## 6. 외부 라이브러리
 
 `third_party/VERSIONS.json` 에 출처, 버전, 받은 파일의 SHA-256 이 있다. 새 라이브러리가 필요하면 추가하지 말고
 작업 결과의 `notes` 에 이유와 함께 적는다(운영자가 판단한다).

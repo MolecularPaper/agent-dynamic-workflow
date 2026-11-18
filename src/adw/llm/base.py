@@ -21,6 +21,38 @@ class ToolSpec:
     input_schema: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class Picture:
+    """An image a tool hands to the model: the encoded file and its media type (``image/png``, ...)."""
+
+    media_type: str
+    data: bytes
+
+
+class ToolOutput(str):
+    """The text of a tool result with the pictures that belong to it.
+
+    It is a ``str``: the guard, the trace and every provider that knows only text keep working on it. A provider
+    that can show its model a picture reads ``pictures_of(text)`` and sends them along; for the others the
+    executor says in the text that the picture did not reach the model."""
+
+    pictures: tuple[Picture, ...]
+
+    def __new__(cls, text: str, pictures: list[Picture] | tuple[Picture, ...] = ()) -> ToolOutput:
+        made = super().__new__(cls, text)
+        made.pictures = tuple(pictures)
+        return made
+
+
+def pictures_of(text: str) -> tuple[Picture, ...]:
+    return getattr(text, "pictures", ())
+
+
+def keep_pictures(source: str, text: str) -> str:
+    """``text`` with the pictures of ``source``: a result that was cut or annotated is a new string."""
+    return ToolOutput(text, pictures_of(source)) if pictures_of(source) else text
+
+
 # Key a provider puts in ``ToolCall.arguments`` (with the raw text as value) when the model's arguments were
 # not valid JSON; the executor turns it into a tool error the model can correct (I-10).
 INVALID_JSON = "__invalid_json__"
@@ -146,6 +178,7 @@ def retry_after_from_headers(headers: Any) -> float | None:
 
 class LLMProvider(ABC):
     name: str
+    shows_pictures = False  # True where ``complete`` passes the pictures of a tool result on to the model
 
     @abstractmethod
     async def complete(self, request: CompletionRequest) -> Completion: ...
@@ -166,7 +199,8 @@ class UsageLimitError(LLMError):
 
 @dataclass
 class ToolHandler:
-    """A tool offered to a loop-running provider; ``call`` returns (text, is_error)."""
+    """A tool offered to a loop-running provider; ``call`` returns (text, is_error). The text may carry
+    pictures (``pictures_of``), which the provider passes on to the model."""
 
     spec: ToolSpec
     call: Callable[[dict[str, Any]], Awaitable[tuple[str, bool]]]

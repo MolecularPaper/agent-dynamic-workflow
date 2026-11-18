@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from adw.llm.base import ToolSpec
+from adw.llm.base import ToolSpec, keep_pictures
 
 MAX_TOOL_OUTPUT = 20_000
 
@@ -76,4 +76,5 @@ class ToolBox:
             raise ValueError(f"tool {name!r} arguments must be a JSON object, not {type(args).__name__}")
         if tool.writes and self.audit is not None:
             self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))), self.run)
-        return truncate(await tool.func(**args))
+        result = await tool.func(**args)
+        return keep_pictures(result, truncate(result))

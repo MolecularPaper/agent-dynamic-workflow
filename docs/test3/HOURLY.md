@@ -27,6 +27,11 @@ T3_HOME=~/adw-test3 ~/adw-test3/venv/bin/python scripts/test3/health.py
 - 지난 점검 뒤에 새 진행 보고가 생겼으면 `~/adw-test3/watchdog/reports/img/` 의 게임 화면(`NNNN-start.png` 등)을
   직접 열어 본다. 화면이 마일스톤의 설명과 다르면 문제다.
 - 보고의 5절(병합 게이트 결과)과 "확인이 필요한 사항"을 읽는다.
+- 병합 게이트의 마지막 단계("화면 확인", `scripts/test3/look.py`)는 모델이 그림을 보고 `milestones.yaml` 의 화면 기준과
+  대조한다. 불합격이면 보완 run 이 모델이 본 것을 지시로 받는다. 운영자가 할 일은 없다. 판정이 틀렸다고 보이면
+  (올바른 화면을 불합격시키거나 깨진 화면을 통과시키면) 그것이 문제다. `gate-tree/build/look.json` 에 판정 근거가 있다.
+- 종료 코드 75("판정 보류")는 모델을 호출하지 못한 것이다. watchdog 이 다음 tick 에 다시 검사한다. 여러 tick 동안
+  계속되면 로그인과 사용량 한도를 확인한다.
 
 ## 3. 원인 파악
 

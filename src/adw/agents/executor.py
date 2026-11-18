@@ -34,6 +34,8 @@ from adw.llm.base import (
     TransientLLMError,
     TurnLimitError,
     UsageLimitError,
+    keep_pictures,
+    pictures_of,
 )
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.tools.base import ToolBox, ToolDenied
@@ -96,6 +98,8 @@ class TurnLimitReached(AgentError):
 
 MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "revert_file"})
 LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
+PICTURE_NOT_SHOWN = ("\n\n[adw] The provider of this model cannot be shown pictures: only the description above reached "
+                     "you. Judge from it, and say in your result that you did not see the picture itself.")
 
 
 class ToolLoopGuard:
@@ -241,6 +245,8 @@ class AgentExecutor:
                         text, is_error = (f"error: {problem}", True) if candidate is None else ("accepted", False)
                     else:
                         text, is_error = await guarded_call(guard, toolbox, call.name, call.arguments)
+                        if pictures_of(text) and not provider.shows_pictures:
+                            text = str(text) + PICTURE_NOT_SHOWN
                     tr.tool(step, call.id, call.name, call.arguments, text, is_error,
                             int((time.monotonic() - started) * 1000))
                     results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
@@ -444,7 +450,7 @@ async def guarded_call(guard: ToolLoopGuard, toolbox: ToolBox | None, name: str,
     if blocked is not None:
         return blocked, True
     text, is_error = await call_tool(toolbox, name, args)
-    return text + guard.note(name, is_error), is_error
+    return keep_pictures(text, text + guard.note(name, is_error)), is_error
 
 
 def dumps(data: Any) -> str:

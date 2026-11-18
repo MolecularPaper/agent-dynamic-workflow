@@ -253,16 +253,19 @@ def note_wine() -> Check:
                  f"{APT} wine64", required=False)
 
 
-def check_rehearsal(work: Path, third_party: Path | None) -> Check:
-    """The build contract, carried out: what the organization will be asked to do must be possible here."""
+def check_rehearsal(work: Path, third_party: Path | None, model_call: bool = True) -> Check:
+    """The build contract, carried out: what the organization will be asked to do must be possible here, and
+    what the gate will check must be checkable here (its visual check calls the model)."""
     argv = ["bash", str(HERE / "rehearsal" / "run.sh"), str(work)] + ([str(third_party)] if third_party else [])
-    code, out = run(argv, timeout=3 * 3600, env={"PATH": f"{HOME / 'venv' / 'bin'}:{os.environ.get('PATH', '')}"})
+    env = {"PATH": f"{HOME / 'venv' / 'bin'}:{os.environ.get('PATH', '')}", **({} if model_call else {"T3_NO_MODEL": "1"})}
+    code, out = run(argv, timeout=3 * 3600, env=env)
     tail = [line for line in out.strip().splitlines() if line.strip()][-12:]
     (work / "rehearsal.log").write_text(out, encoding="utf-8")
     if code != 0:
         return Check("빌드 계약 리허설", False, "리허설이 실패했습니다: " + scrub(" / ".join(tail[-4:]))[:400],
                      f"{work / 'rehearsal.log'} 와 {work / 'gate.json'} 의 실패한 명령을 확인합니다")
-    return Check("빌드 계약 리허설", True, scrub(" / ".join(line.strip() for line in tail if "passed" in line or "pictures" in line))[:400])
+    return Check("빌드 계약 리허설", True, scrub(" / ".join(line.strip() for line in tail if "passed" in line or "pictures" in line
+                                                    or line.startswith("visual check")))[:500])
 
 
 # ---------------------------------------------------------------------------- the result
@@ -305,7 +308,7 @@ def main() -> int:
     if args.rehearsal:
         if all(c.ok for c in checks if c.required):
             reuse = args.game_dir / "third_party"
-            checks.append(check_rehearsal(HOME / "rehearsal", reuse if reuse.is_dir() else None))
+            checks.append(check_rehearsal(HOME / "rehearsal", reuse if reuse.is_dir() else None, not args.no_model_call))
         else:
             checks.append(Check("빌드 계약 리허설", False, "앞의 점검이 실패해 실행하지 않았습니다", "위 항목을 먼저 조치합니다"))
     failed = [c for c in checks if c.required and not c.ok]
