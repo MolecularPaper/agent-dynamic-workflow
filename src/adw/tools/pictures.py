@@ -32,6 +32,9 @@ MAX_REDUCTION = 8
 COLUMNS, ROWS = 32, 18
 LETTERS = "abcdefghijkl"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# A Worker that was shown the broken frame reported "rendering verified: 6564 distinct colours".
+JUDGE = ("Say what it shows (which shapes, where) and compare that with what was to be drawn: the number of colours "
+         "says nothing about whether it is the right picture.")
 
 
 class PictureError(ValueError):
@@ -264,4 +267,4 @@ def view(file: Path, name: str) -> str:
         return (f"{text}\nThe picture itself is not attached: reduced to {w}x{h} it still takes {len(encoded):,} bytes "
                 f"(limit {MAX_BYTES:,}). Judge from the description, or render a smaller picture.")
     how = f", reduced to {w}x{h} (every {factor}th pixel)" if factor > 1 else ""
-    return ToolOutput(f"{text}\nThe picture is attached{how}.", [Picture("image/png", encoded)])
+    return ToolOutput(f"{text}\nThe picture is attached{how}. {JUDGE}", [Picture("image/png", encoded)])

@@ -211,6 +211,9 @@ class DashboardServer:
         except ConfigInvalid as exc:
             return web.json_response({"error": str(exc), "errors": exc.errors}, status=400)
         except (GitError, ValueError, KeyError, SetupError) as exc:
+            # Mostly a request that asked for what does not exist. It is also what a read of the run data raises
+            # when it fails: the test host's check got such an answer once and nothing said what had failed.
+            log.warning("dashboard request %s %s answered 400 (%s): %s", request.method, request.path, type(exc).__name__, exc)
             return web.json_response({"error": str(exc)}, status=400)
         except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
             log.exception("dashboard request %s failed", request.path)

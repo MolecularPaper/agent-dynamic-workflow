@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -54,13 +55,32 @@ def minutes_since(moment: str | None, at: datetime) -> float | None:
     return None if parsed is None else (at - parsed).total_seconds() / 60
 
 
-def fetch(path: str, timeout: float = 30) -> dict | None:
+def fetch(path: str, timeout: float = 30) -> tuple[dict | None, str | None]:
+    """``(answer, None)`` or ``(None, why not)``: the status and the text of an error answer, or what kept the
+    request from being answered."""
     try:
         with urllib.request.urlopen(DASHBOARD + path, timeout=timeout) as response:
             body = json.loads(response.read().decode())
-        return body if isinstance(body, dict) else None
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
+        return (body, None) if isinstance(body, dict) else (None, "the answer is not a JSON object")
+    except urllib.error.HTTPError as exc:
+        return None, f"HTTP {exc.code}: {exc.read()[:300].decode('utf-8', 'replace').strip()}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def fetch_overview(attempts: int = 3, pause: float = 10) -> tuple[dict | None, list[str]]:
+    """The overview, asked for up to ``attempts`` times, and why each failed attempt failed. On 2026-11-19 one
+    request was turned down within a second while the runtime was working (forty requests two minutes later were
+    all answered): a single failure is noted, not taken for a runtime that is down."""
+    failures: list[str] = []
+    for attempt in range(attempts):
+        body, reason = fetch("/api/overview")
+        if body is not None:
+            return body, failures
+        failures.append(scrub(reason or "?")[:300])
+        if attempt + 1 < attempts:
+            time.sleep(pause)
+    return None, failures
 
 
 def unit(name: str, *properties: str) -> dict[str, str]:
@@ -96,11 +116,11 @@ def collect(home: Path = HOME) -> dict:
     except (OSError, ValueError):
         pass
     active = next(((m, r) for m, r in (state.get("milestones") or {}).items() if not r.get("merged")), (None, {}))
-    overview = fetch("/api/overview")
+    overview, failures = fetch_overview()
     rows = {r["run"]: r for r in (overview or {}).get("runs", []) if isinstance(r, dict) and r.get("run")}
     run_id = active[1].get("run")
     row = rows.get(run_id or "")
-    detail = fetch(f"/api/runs/{run_id}") if row else None
+    detail = fetch(f"/api/runs/{run_id}")[0] if row else None
     messages = (detail or {}).get("messages") or []
     serve = unit("adw-serve.service", "ActiveState")
     timer = unit("adw-watchdog.timer", "ActiveState")
@@ -127,7 +147,8 @@ def collect(home: Path = HOME) -> dict:
         "milestones": {m: ("merged" if r.get("merged") else "running" if r.get("run") else "waiting")
                        for m, r in (state.get("milestones") or {}).items()},
         "milestone": active[0], "run": run_id,
-        "dashboard": overview is not None, "serve": serve.get("ActiveState"), "timer": timer.get("ActiveState"),
+        "dashboard": overview is not None, "dashboard_failures": failures,
+        "serve": serve.get("ActiveState"), "timer": timer.get("ActiveState"),
         "tick_result": tick.get("Result"), "tick_active": tick.get("ActiveState"),
         "watchdog_log_minutes": minutes_since(log_lines[-1].split(" ", 1)[0], at) if log_lines else None,
         "not_pushed": sum(1 for line in recent if "NOT pushed" in line),
@@ -164,7 +185,9 @@ def judge(seen: dict, previous: dict | None) -> list[tuple[str, str]]:
     if not seen.get("adw_cli"):
         problems.append(("env", "ADW 의 실행 환경(.venv)이 동작하지 않습니다"))
     if not stopped and (seen.get("serve") != "active" or not seen.get("dashboard")):
-        problems.append(("runtime-down", f"런타임이 떠 있지 않습니다(유닛 {seen.get('serve')}, 대시보드 응답 {seen.get('dashboard')})"))
+        why = "; ".join(seen.get("dashboard_failures") or [])
+        problems.append(("runtime-down", f"런타임이 떠 있지 않습니다(유닛 {seen.get('serve')}, 대시보드 응답 {seen.get('dashboard')}"
+                                         + (f", 요청 실패: {why}" if why else "") + ")"))
     if seen.get("timer") != "active":
         problems.append(("watchdog-down", f"watchdog 타이머가 꺼져 있습니다({seen.get('timer')})"))
     elif seen.get("tick_result") not in (None, "", "success"):
@@ -237,6 +260,8 @@ def render(seen: dict, previous: dict | None, problems: list[tuple[str, str]]) -
     else:
         lines.append(f"run: 없음(기록된 run {seen.get('run')})")
     lines.append(f"호스트: 디스크 여유 {seen.get('disk_free_gb')} GB, 메모리 여유 {seen.get('mem_available_mb')} MB, 스왑 여유 {seen.get('swap_free_mb')} MB")
+    if seen.get("dashboard") and seen.get("dashboard_failures"):
+        lines.append(f"참고: 대시보드가 {len(seen['dashboard_failures'])}번 실패한 뒤 응답했습니다: {'; '.join(seen['dashboard_failures'])}")
     if seen.get("finished"):
         lines.append("테스트가 끝났습니다(watchdog 이 종료 처리함).")
     for code, text in problems:

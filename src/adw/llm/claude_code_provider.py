@@ -27,6 +27,11 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   the turn stays pending and is retried after a cooldown. A rejected login (401/403) is treated the same way:
   Claude runs the Management agents, so there is nothing to move to, and the run waits for the operator to
   log in again instead of losing the message.
+- ``CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK`` is set for this process: before every session the SDK starts the CLI
+  once more (``claude -v``, two seconds allowed) only to warn about an old CLI. ADW runs the CLI bundled with
+  the SDK version it requires. On the third test run's host (two shared vCPUs) the extra start mostly ran out of
+  its two seconds and was abandoned: 280 times in three days asyncio logged "child process ... exit status
+  already read" for it.
 - ``total_cost_usd`` is Claude Code's list-price estimate; under a subscription it is notional but
   still feeds ADW's budget guard. When no cost is reported, ``usd`` stays ``None`` so the executor
   prices the tokens with the model catalog instead of booking the turn as free.
@@ -39,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -59,6 +65,7 @@ from adw.llm.base import (
 log = logging.getLogger(__name__)
 SERVER = "adw"
 SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connectors stay out of the agents' sessions
+SKIP_VERSION_CHECK = "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"
 NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
 MAX_NUDGES = 2
 
@@ -94,6 +101,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path
+        os.environ.setdefault(SKIP_VERSION_CHECK, "1")  # read by the SDK in this process: see the module docstring
         self._warned: set[tuple[str, ...]] = set()
 
     def _warn_foreign(self, tools: list[str]) -> None:

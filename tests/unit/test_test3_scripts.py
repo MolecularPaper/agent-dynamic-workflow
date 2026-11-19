@@ -719,7 +719,8 @@ def seen_ok(health, **changes) -> dict:
     at = health.now()
     seen = {"at": health.iso(at), "pause": None, "finished": False, "started_at": health.iso(at - timedelta(days=1)),
             "attempts": 1, "reports": 50, "milestones": {"M1": "running"}, "milestone": "M1", "run": "r1",
-            "dashboard": True, "serve": "active", "timer": "active", "tick_result": "success", "tick_active": "inactive",
+            "dashboard": True, "dashboard_failures": [], "serve": "active", "timer": "active", "tick_result": "success",
+            "tick_active": "inactive",
             "watchdog_log_minutes": 10, "not_pushed": 0,
             "row": {"state": "in_progress", "messages": 900, "work_items": {"approved": 87, "total": 91}, "cost_usd": 183.9,
                     "errors": 8, "dead_letters": 0, "pending_messages": 1, "paused_until": None},
@@ -777,6 +778,28 @@ def test_the_hourly_look_names_what_stopped_the_first_two_starts_and_stays_quiet
     assert codes(held) == ["paused", "runtime-down"]  # the organization was to work on: its runtime is down
     assert codes(seen_ok(health, finished=True, serve="inactive", dashboard=False, row=None)) == []
     assert "VERDICT: FINISHED" in health.render(seen_ok(health, finished=True), None, [])
+
+
+def test_one_request_the_dashboard_turns_down_is_not_a_runtime_that_is_down(monkeypatch):
+    """2026-11-19 10:39: the check asked once, was turned down within a second and reported `runtime-down`. The
+    runtime was working: forty requests two minutes later were all answered."""
+    health = load("health")
+    answers = [(None, "HTTP 400: {\"error\": \"'W1/develop'\"}"), ({"runs": [], "health": {}}, None)]
+    waits: list[float] = []
+    monkeypatch.setattr(health, "fetch", lambda path, timeout=30: answers.pop(0))
+    monkeypatch.setattr(health.time, "sleep", waits.append)
+    overview, failures = health.fetch_overview()
+    assert overview == {"runs": [], "health": {}} and failures == ["HTTP 400: {\"error\": \"'W1/develop'\"}"] and waits == [10]
+    seen = seen_ok(health, dashboard_failures=failures)
+    assert health.judge(seen, None) == []  # noted, not a problem
+    assert "참고: 대시보드가 1번 실패한 뒤 응답했습니다: HTTP 400" in health.render(seen, None, []) and "VERDICT: OK" in health.render(seen, None, [])
+    # down is when it does not answer three times in a row; the verdict says what the requests met
+    monkeypatch.setattr(health, "fetch", lambda path, timeout=30: (None, "URLError: <urlopen error [Errno 111] Connection refused>"))
+    overview, failures = health.fetch_overview()
+    assert overview is None and len(failures) == 3 and waits == [10, 10, 10]
+    down = seen_ok(health, dashboard=False, dashboard_failures=failures, row=None)
+    found = health.judge(down, None)
+    assert [code for code, _ in found] == ["runtime-down"] and "요청 실패: URLError" in found[0][1] and "Connection refused" in found[0][1]
 
 
 def test_the_hourly_look_reads_the_alerts_of_the_newest_report(tmp_path):

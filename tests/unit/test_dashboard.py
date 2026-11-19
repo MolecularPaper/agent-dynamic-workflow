@@ -172,6 +172,24 @@ async def test_org_and_models_endpoints(repo):
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
 
 
+async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line_in_the_log(repo, monkeypatch, caplog):
+    """The test host's hourly check asked for the overview and was turned down within a second, once; forty
+    requests two minutes later were answered. Nothing said what had failed: an error of the server's own reads
+    was answered like a request for something that does not exist, without a line in the log."""
+    async with _Server(repo) as s:
+        assert (await s.client.get("/api/overview")).status_code == 200
+
+        async def broken():
+            raise KeyError("W1/develop")  # a read of the run data that fails
+
+        monkeypatch.setattr(s.server, "run_ids", broken)
+        with caplog.at_level("WARNING", logger="adw.dashboard.server"):
+            res = await s.client.get("/api/overview")
+        assert res.status_code == 400 and res.json() == {"error": "'W1/develop'"}
+        said = [r.getMessage() for r in caplog.records if "answered 400" in r.getMessage()]
+        assert said == ["dashboard request GET /api/overview answered 400 (KeyError): 'W1/develop'"]
+
+
 async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
     async with _Server(repo) as s:
         res = await s.client.get("/api/overview", headers={"Host": "evil.example:1"})

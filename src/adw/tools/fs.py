@@ -95,7 +95,12 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
         return "\n".join(await asyncio.to_thread(search)) or "(no matches)"
 
     async def view_image(path: str) -> str:
-        f = box.resolve(path)
+        try:
+            f = box.resolve(path)
+        except ToolDenied as exc:
+            # Workers rendered to /tmp, were told "paths must be relative", and submitted without having looked.
+            return (f"error: {exc}. This tool reads files inside the repository only: have the program write the "
+                    "picture there (for example `build/shot.ppm`) and pass that relative path.")
         if not f.is_file():
             return f"error: {path} does not exist"
         return await asyncio.to_thread(pictures.view, f, path)

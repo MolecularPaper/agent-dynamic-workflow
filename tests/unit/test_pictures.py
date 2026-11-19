@@ -86,7 +86,9 @@ def test_a_rendered_picture_is_described_and_attached(tmp_path: Path):
     assert lines[0] == "build/shot.ppm: 320x180 pixels, 4 different colours among 57600 sampled pixels."
     assert lines[1].startswith("Colours by area: a #") and "c #8c6b4c 6%, d #4c4c54 6%." in lines[1]
     grid = lines[3:21]
-    assert len(grid) == 18 and all(len(row) == 32 for row in grid) and lines[-1] == "The picture is attached."
+    assert len(grid) == 18 and all(len(row) == 32 for row in grid)
+    # a Worker shown the broken frame reported "rendering verified: 6564 distinct colours"
+    assert lines[-1] == f"The picture is attached. {pictures.JUDGE}" and "the number of colours says nothing" in pictures.JUDGE
     letter = {entry.split()[1]: entry.split()[0] for entry in lines[1].removeprefix("Colours by area: ").rstrip(".").split(", ")}
     ore, belt, floor = letter["#8c6b4c"], letter["#4c4c54"], {letter["#283528"], letter["#303d33"]}
     assert all(row[:6] == ore * 6 for row in grid[:6]) and ore not in "".join(grid[7:])  # the patch is where it was drawn
@@ -131,7 +133,8 @@ def test_a_picture_too_large_for_a_tool_result_is_reduced_and_what_is_no_picture
     (tmp_path / "noise.ppm").write_bytes(ppm(width, height, noise))
     out = pictures.view(tmp_path / "noise.ppm", "noise.ppm")
     shown = out.pictures[0].data
-    assert len(shown) <= pictures.MAX_BYTES and out.splitlines()[-1] == "The picture is attached, reduced to 400x225 (every 2th pixel)."
+    assert len(shown) <= pictures.MAX_BYTES
+    assert out.splitlines()[-1].startswith("The picture is attached, reduced to 400x225 (every 2th pixel). Say what it shows")
     assert pictures.read_png(shown) == pictures.reduce(width, height, noise, 2)
     assert pictures.reduce(5, 3, bytes(range(45)), 2) == (3, 2, bytes([0, 1, 2, 6, 7, 8, 12, 13, 14, 30, 31, 32, 36, 37, 38, 42, 43, 44]))
     wide = bytes(3 * 4000 * 2)
@@ -167,8 +170,15 @@ async def test_the_tool_stays_inside_the_worktree_and_its_pictures_survive_the_w
     out = await box.call("view_image", {"path": "build/shot.ppm"})
     assert pictures_of(out) and out.startswith("build/shot.ppm: 32x18 pixels")
     assert (await box.call("view_image", {"path": "build/none.ppm"})) == "error: build/none.ppm does not exist"
+    # outside the worktree nothing is read. Workers rendered to /tmp, were told only that paths must be relative,
+    # and submitted "rendering verified" without having looked: the answer now says where the picture has to be
+    for outside, why in (("../secret.ppm", "path escapes the worktree"), ("/tmp/w1.ppm", "paths must be relative to the repository root"),
+                         (".git/HEAD", ".git is not accessible")):
+        refused = await box.call("view_image", {"path": outside})
+        assert refused.startswith(f"error: {why}") and not pictures_of(refused), outside
+        assert "have the program write the picture there (for example `build/shot.ppm`)" in refused
     with pytest.raises(ToolDenied):
-        await box.call("view_image", {"path": "../secret.ppm"})
+        await box.call("read_file", {"path": "../secret.ppm"})
     # a result that is cut or gets a note of the guard appended keeps its pictures
     picture = Picture("image/png", b"png")
 

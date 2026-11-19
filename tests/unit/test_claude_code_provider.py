@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -153,6 +154,22 @@ async def test_claude_code_provider_options_nudge_and_usage():
     assert list(o.mcp_servers) == ["adw"]
     assert rec.prompts[0] == "do it" and "submit" in rec.prompts[1]
     assert usage.input_tokens == 30 and usage.usd == pytest.approx(0.002)
+
+
+def test_the_sdk_does_not_start_the_cli_a_second_time_only_to_read_its_version(monkeypatch):
+    """Before every session the SDK ran `claude -v` with two seconds to answer. On the test host that start was
+    mostly abandoned half way: 280 "exit status already read" warnings in three days, one more CLI start a turn."""
+    sdk_types()
+    monkeypatch.delenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", raising=False)
+    sdk, _ = fake_sdk(None)
+    ClaudeCodeProvider(sdk=sdk)
+    assert os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] == "1"
+    monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "")  # an operator who wants the check keeps it
+    ClaudeCodeProvider(sdk=sdk)
+    assert os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] == ""
+    # the name is the one the SDK reads
+    import claude_agent_sdk._internal.transport.subprocess_cli as transport
+    assert "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK" in Path(transport.__file__).read_text(encoding="utf-8")
 
 
 async def test_a_session_that_carries_tools_adw_did_not_give_it_is_reported(caplog):
