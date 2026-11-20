@@ -634,6 +634,8 @@ class Runtime:
                 count = await self.resume_pending(run)
                 if count:
                     log.info("auto-resume: %d pending message(s) of run %s", count, run)
+                if not view.cancelled:  # in the background: hundreds of build trees take minutes to delete
+                    self._tasks[f"sweep:{run}"] = asyncio.create_task(self.sweep_merged_worktrees(run, view))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one run must not block the others
@@ -921,6 +923,38 @@ class Runtime:
         if not self.cfg.git.create_pr or self.pr_creator is None:
             return None
         return await self.pr_creator.create(remote, ctx.work_branch, ctx.pr_base or ctx.base_branch, title, body)
+
+    async def release_worktree(self, branch: str) -> None:
+        """Remove the worktree of a Worker branch whose result is merged; the branch stays, and a worktree is
+        made again when one is needed (``ensure_worktree``).
+
+        Worktrees were removed when a run ended. A run of the third test was in its fourth day then, with a
+        worktree for each of its 205 tasks, every one holding a C++ build of its own: 10 GB, on a disk with
+        11 GB left and 5 GB a day going. A worktree is a cache of its branch, so a failure here is logged and
+        never reaches the caller."""
+        try:
+            await self.git.remove_worktree(branch)
+        except (GitError, OSError) as exc:
+            log.warning("the worktree of %s was not removed: %s", branch, exc)
+
+    async def sweep_merged_worktrees(self, run: str, view: RunView) -> int:
+        """Remove the worktrees that branches merged by a Leader still have: those a process of an earlier
+        version left, or one that stopped between a merge and its clean-up. Returns how many were removed."""
+        removed = 0
+        try:
+            held = await self.git.worktrees()
+            merged = {str(e.payload.get("source")) for e in view.of_type(MsgType.MERGE_NOTICE)
+                      if str(e.sender).startswith("ldr:") and e.payload.get("source")}
+            for branch in sorted(merged & set(held)):
+                await self.release_worktree(branch)
+                removed += 1
+            if removed:
+                log.info("run %s: removed the worktrees of %d merged worker branch(es)", run, removed)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - housekeeping must not take the runtime down
+            log.exception("sweeping the merged worktrees of run %s failed", run)
+        return removed
 
     async def cleanup_run(self, ctx: RunContext) -> None:
         """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its

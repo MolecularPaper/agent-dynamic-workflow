@@ -639,6 +639,49 @@ async def test_a_task_without_paths_is_not_restricted_by_paths_a_reviewer_adds(r
     assert "Paths the worker may change" not in script.prompts["leader_review"]
 
 
+async def test_the_worktree_of_a_task_goes_when_its_result_is_merged_and_old_ones_are_swept_at_a_start(repo):
+    """A run of the third test was in its fourth day with a worktree for each of its 205 tasks, every one holding
+    a C++ build of its own: 10 GB on a disk with 11 GB left. Worktrees were removed when a run ended."""
+    def execute(request, step):
+        if step == 0:
+            return [("write_file", {"path": "a.py", "content": "x = 1\n"})]
+        return [("submit", {"summary": "a.py written", "files_changed": ["a.py"]})]
+
+    script = Script(worker_execute=execute, leader_review={"verdict": "APPROVE", "comments": "ok"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    branch = naming.worker_branch(run, KWI, "alice")
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=KWI)
+    await rt.handlers["wkr"].execute(task)
+    tree = rt.git.worktree_path(branch)
+    (tree / "build").mkdir()
+    (tree / "build" / "big.o").write_bytes(bytes(1000))  # what a build leaves, untracked
+    assert tree.is_dir() and await rt.git.worktree_of(branch) == tree
+    done = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    await rt.handlers["ldr"].on_worker_submission(done)
+    view = await view_of(messenger, run)
+    assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is not None and view.is_approved(KWI)
+    assert not tree.exists() and await rt.git.worktree_of(branch) is None  # the tree is gone ...
+    assert await rt.git.rev(branch) == done.payload["commit"]  # ... the branch and its work are not
+    assert "a.py" in await rt.git.out("ls-tree", "-r", "--name-only", naming.team_branch(run, TWI))
+    assert (await rt.git.ensure_worktree(branch) / "a.py").read_text() == "x = 1\n"  # and a tree is made again when needed
+
+    # what an earlier process left: the worktrees of merged branches go, the one of work in progress stays
+    other = naming.worker_branch(run, f"{TWI}/K2", "alice")
+    await rt.git.create_branch(other, naming.team_branch(run, TWI))
+    open_tree = await rt.git.ensure_worktree(other)
+    assert tree.is_dir() and open_tree.is_dir()
+    assert await rt.sweep_merged_worktrees(run, await view_of(messenger, run)) == 1
+    assert not tree.exists() and open_tree.is_dir() and await rt.git.worktree_of(other) == open_tree
+    assert await rt.sweep_merged_worktrees(run, await view_of(messenger, run)) == 0
+    # a worktree that cannot be removed is no reason to fail a review: it is a cache of its branch
+    async def broken(branch):
+        raise OSError("device busy")
+
+    rt.git.remove_worktree = broken
+    await rt.release_worktree(other)
+    assert open_tree.is_dir()
+
+
 async def test_changed_files_and_revert_file_cover_new_changed_deleted_and_renamed_files(repo):
     rt, _, _, _ = build_runtime(repo, lambda *_: None)
     (repo / "keep.py").write_text("x = 1\n")

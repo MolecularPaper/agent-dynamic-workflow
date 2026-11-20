@@ -293,6 +293,7 @@ class LeaderAgent(AgentHandler):
         if result.merged:
             await self.rt.send(env.run, MsgType.MERGE_NOTICE, env.to, "log", work_item=kwi, branch=team_branch,
                                payload={"source": worker_branch, "target": team_branch, "commit": result.commit})
+            await self.rt.release_worktree(worker_branch)  # the work is in the team branch: its build tree can go
             return "merged"
         worktree = await self.rt.git.ensure_worktree(worker_branch)
         conflicts = await self.rt.git.merge_into_worktree(worktree, team_branch, f"adw {env.sender}")
