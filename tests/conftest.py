@@ -14,6 +14,11 @@ from adw.llm.router import ModelRouter
 from adw.messaging.memory_transport import InMemoryMessenger
 from adw.orchestration.runtime import Runtime
 
+# How long an integration test waits for a whole scripted run. A bound, not an expectation: such a run takes a
+# few seconds on a developer machine and 20 to 50 on the third test run's host (two shared vCPUs, the
+# organization building next to the tests), where 60 seconds failed two full runs of the suite.
+RUN_TIMEOUT = 240
+
 
 def sh(*args: str, cwd: Path) -> str:
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()

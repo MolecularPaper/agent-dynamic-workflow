@@ -9,7 +9,7 @@ from adw.domain.envelope import MsgType, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.messaging.memory_transport import InMemoryMessenger
-from tests.conftest import ColdCacheMessenger, build_runtime, sh
+from tests.conftest import RUN_TIMEOUT, ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
 
 
@@ -20,7 +20,7 @@ def _reviews(view: RunView, work_item: str, verdict: Verdict) -> int:
 async def run_to_completion(rt, messenger, run_id: str | None = None, instruction: str = "Build a calculator"):
     await rt.start()
     run = run_id or await rt.start_run("main", instruction)
-    await rt.wait_finished(run, timeout=60)
+    await rt.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt.idle()
     return run
 
@@ -111,7 +111,7 @@ async def test_resume_from_messenger_history(repo):
     await rt2.start()
     resumed = await rt2.resume(run)
     assert resumed >= 1
-    await rt2.wait_finished(run, timeout=60)
+    await rt2.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt2.idle()
     await rt2.stop()
     assert rt2.errors == []
@@ -132,7 +132,7 @@ async def test_budget_pause_and_resume(repo):
     question = next(q for q in view.of_type(MsgType.QUESTION) if q.payload.get("kind") == "budget")
     assert not view.finished
     await rt.answer(run, "continue", budget_usd=1000)
-    await rt.wait_finished(run, timeout=60)
+    await rt.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt.idle()
     await rt.stop()
     assert rt.errors == []

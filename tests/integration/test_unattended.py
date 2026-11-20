@@ -13,7 +13,7 @@ from adw.llm.base import TransientLLMError, UsageLimitError
 from adw.llm.fake_provider import FakeProvider
 from adw.messaging.file_transport import FileMessenger
 from adw.orchestration.mirror import LedgerMirror
-from tests.conftest import build_runtime, sh
+from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
 from tests.unit.test_runtime_pauses import two_provider_catalog
 
@@ -41,7 +41,7 @@ async def test_a_restarted_process_resumes_from_the_file_ledger_without_a_manual
 
     rt2, messenger2, _, pr2 = build_runtime(repo, scenario, messenger=FileMessenger(ledger))
     await rt2.start()  # auto-resume: nobody calls resume
-    await rt2.wait_finished(run, timeout=60)
+    await rt2.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt2.idle()
     await rt2.stop()
     await messenger2.close()
@@ -76,7 +76,7 @@ async def test_the_mirror_restores_a_run_on_a_fresh_clone(repo, tmp_path):
     rt2.mirror = LedgerMirror(git2, ledger2, remote="origin", branch="adw/ledger", interval=1000, push_branches=True,
                               errors=rt2.errors)
     await rt2.start()  # restore, then auto-resume
-    await rt2.wait_finished(run, timeout=60)
+    await rt2.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt2.idle()
     await rt2.stop()
     await messenger2.close()
@@ -117,7 +117,7 @@ async def test_a_limited_provider_does_not_stop_the_others(repo):
     rt.limit_resume_margin = 0.0
     await rt.start()
     run = await rt.start_run("main", "Build a calculator")
-    await rt.wait_finished(run, timeout=60)  # nobody resumes: the fake pause ends by itself
+    await rt.wait_finished(run, timeout=RUN_TIMEOUT)  # nobody resumes: the fake pause ends by itself
     await rt.idle()
     await rt.stop()
     view = RunView(await messenger.history(run))
@@ -141,7 +141,7 @@ async def test_a_provider_that_keeps_failing_recovers_without_a_manual_resume(re
     rt, messenger, _, pr = build_runtime(repo, responder, retry_backoff=[0.001])  # retry_delays=(0,): 2 attempts per turn
     await rt.start()
     run = await rt.start_run("main", "Build a calculator")
-    await rt.wait_finished(run, timeout=60)
+    await rt.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt.idle()
     await rt.stop()
     view = RunView(await messenger.history(run))

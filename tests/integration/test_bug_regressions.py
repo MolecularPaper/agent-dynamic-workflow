@@ -15,7 +15,7 @@ from adw.domain.envelope import Envelope, MsgType, Verdict, is_run_id
 from adw.domain.work import RunView
 from adw.gitops.service import GitError, GitService
 from adw.llm.base import TransientLLMError
-from tests.conftest import build_runtime, sh
+from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
 
 
@@ -96,7 +96,7 @@ async def test_a_turn_that_failed_on_transient_provider_errors_can_be_resumed(re
     assert [m.envelope.type for m in view.unacked_actionable()] == [MsgType.WORK_ORDER]  # left for resume
     calls["n"] = 5  # the provider recovered
     assert await rt.resume(run) >= 1
-    await rt.wait_finished(run, timeout=60)
+    await rt.wait_finished(run, timeout=RUN_TIMEOUT)
     await rt.idle()
     await rt.stop()
     assert RunView(await messenger.history(run)).finished and len(pr.calls) == 1
