@@ -5,7 +5,8 @@ base_branch: t3/main            # seed_repo.py 가 만든 기록 없는 브랜�
 progress_branch: t3/progress    # 진행 보고(화면 캡처 포함)
 builds_branch: t3/builds        # 병합된 마일스톤의 세 플랫폼 실행 파일 묶음
 days: 14                        # 첫 run 을 투입한 시각부터의 테스트 기간
-budget_increase_usd: 30         # 예산 질문 1회당 자동 증액
+budget_increase_usd: 90         # 예산 질문 1회당 자동 증액. 30 이던 때는 대여섯 시간마다 질문이 나왔고, 승인은 30분 주기의
+                                # tick 에서 하므로 그때마다 최대 30분씩 조직이 쉬었다(2026-11-19~20 의 점검 11번 중 3번이 대기 중)
 api_spend_cap_usd: 500          # 호출당 과금되는 프로바이더(구독 제외)의 지출 상한
 max_fix_runs: 2                 # 게이트를 통과하지 못한 마일스톤의 보완 run 횟수
 gate_requires_resolved: true    # Director 가 검토 한도에서 미해결로 닫은 지시서가 있으면 병합하지 않는다
