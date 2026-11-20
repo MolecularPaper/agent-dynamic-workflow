@@ -101,7 +101,9 @@ async def test_a_limited_provider_does_not_stop_the_others(repo):
         if request.metadata["turn"] == "manager_review_plan" and request.metadata["agent"] == "mgr:develop" \
                 and not state["limited"]:
             state["limited"] = True
-            raise UsageLimitError("Claude usage limit reached", time.time() + 0.6)
+            # Long enough for a turn of the other provider to fall inside the pause on a loaded machine too: with
+            # 0.6 s the third test run's host, building next to the tests, sometimes saw none.
+            raise UsageLimitError("Claude usage limit reached", time.time() + 5.0)
         return scenario(request, step)
 
     class SlowTeam(FakeProvider):  # the gpt provider: Planners, Leaders, Workers
