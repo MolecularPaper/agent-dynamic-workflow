@@ -828,7 +828,9 @@ def test_the_plan_and_the_seed_of_the_third_run_are_consistent():
     assert commands[-1]["name"] == "화면 확인" and commands[-1]["local"] is None
     for picture in real["look"]["pictures"]:
         assert any(f"--screenshot {picture['file']}" in c["run"] for c in commands[:-1]), picture
-    assert len(lib.look_criteria(real, "M1")) == 5 and "타일" in lib.look_criteria(real, "M1")[1]
+    assert len(lib.look_criteria(real, "M1")) == 5 and "격자 지도" in lib.look_criteria(real, "M1")[1]
+    # no more than the goal says: a floor of one colour and ore that lies scattered are a correct picture
+    assert "한 가지 색이어도 된다" in lib.look_criteria(real, "M1")[1] and "무리" not in lib.look_criteria(real, "M1")[2]
     assert len(lib.look_criteria(real, "M3")) == 9 and lib.look_criteria(real, "M6") == lib.look_criteria(real, "M3")
     rules = (SCRIPTS / "seed" / ".adw" / "rules" / "build.md").read_text(encoding="utf-8")
     assert "`view_image`" in rules and "빈 화면이 아니다" in rules

@@ -5,13 +5,15 @@
 #   GLFW from the seeded source the way the contract says -> gate.py with the real acceptance commands
 #   (configure, build, ctest, headless simulation, off-screen picture, four cross builds packed into three
 #   platform archives, archive verification, and the visual check: a model looks at the picture) -> the same
-#   visual check on a picture that must fail -> a progress report with pictures the program rendered itself.
-# No ADW runtime is involved. The model is called twice, for the two visual checks (T3_NO_MODEL=1 leaves them
+#   visual check on a picture that must fail and on one that must pass -> a progress report with pictures the
+#   program rendered itself.
+# No ADW runtime is involved. The model is called three times, for the visual checks (T3_NO_MODEL=1 leaves them
 # out). Needs what host_setup.sh installs, with the test's tool environment first on PATH (cmake, ninja, python3
 # with ziglang and yaml).
 #   scripts/test3/rehearsal/run.sh <work-dir> [third_party directory to reuse instead of downloading]
 # Exit code 0: the gate passed, the three pictures were rendered, the three platform archives verified, and the
-# visual check accepted the tile map of the rehearsal program and turned down the broken frame.
+# visual check accepted the tile map of the rehearsal program and the organization's repaired frame and turned
+# down its broken one.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 T3=$(cd "$HERE/.." && pwd)
@@ -49,6 +51,7 @@ VK_ICD_FILENAMES=$ICD "$PY" "$T3/gate.py" --repo "$WORK/game" --ref "adw/$RUN/_b
 # The frame the organization's renderer drew on 2026-11-18: triangles across the screen where a tile map belonged.
 # Its tests and this gate passed it ("not blank"). The visual check must turn it down, on this host, with this login.
 BROKEN=skipped
+FIXED=skipped
 if [ -z "${T3_NO_MODEL:-}" ]; then
   echo "== visual check on a picture that must fail"
   set +e
@@ -57,13 +60,23 @@ if [ -z "${T3_NO_MODEL:-}" ]; then
   BROKEN=$?
   set -e
   head -4 "$WORK/look-broken.txt" | cut -c1-400
+  # The frame of the same renderer after the organization repaired it (2026-11-20): one floor colour, ore squares
+  # scattered over the grid, two miner-belt-storage chains. The first wording of the criteria turned this correct
+  # picture down ("tiles that fill the screen", "ore in a cluster"): the goal asks for neither.
+  echo "== visual check on a picture that must pass"
+  set +e
+  "$(cd "$T3/../.." && pwd)/.venv/bin/python" "$T3/look.py" --plan "$T3/milestones.yaml" --milestone M1 --tree "$HERE" \
+    --picture fixed-render.png --json "$WORK/look-fixed.json" >"$WORK/look-fixed.txt" 2>&1
+  FIXED=$?
+  set -e
+  head -4 "$WORK/look-fixed.txt" | cut -c1-400
 fi
 
 echo "== progress report with pictures"
-VK_ICD_FILENAMES=$ICD "$PY" - "$WORK" "$T3" "$RUN" "$BROKEN" <<'PYEOF'
+VK_ICD_FILENAMES=$ICD "$PY" - "$WORK" "$T3" "$RUN" "$BROKEN" "$FIXED" <<'PYEOF'
 import json, subprocess, sys
 from pathlib import Path
-work, t3, run_id, broken = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+work, t3, run_id, broken, fixed = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 sys.path.insert(0, str(t3))
 import yaml
 import report
@@ -96,8 +109,12 @@ if broken != "skipped":
     if broken != "1":
         problems.append("the visual check did not turn down the broken frame (exit code " + broken
                         + (": no verdict, the model could not be called" if broken == "75" else "") + f"); see {work / 'look-broken.txt'}")
+    if fixed != "0":
+        problems.append("the visual check did not accept the repaired frame (exit code " + fixed
+                        + (": no verdict, the model could not be called" if fixed == "75" else "") + f"); see {work / 'look-fixed.txt'}")
 print("visual check:", "left out (T3_NO_MODEL)" if broken == "skipped" else
-      f"tile map {'accepted' if looked and looked[0]['exit_code'] == 0 else 'NOT accepted'}, broken frame {'turned down' if broken == '1' else 'NOT turned down'}")
+      f"tile map {'accepted' if looked and looked[0]['exit_code'] == 0 else 'NOT accepted'}, broken frame "
+      f"{'turned down' if broken == '1' else 'NOT turned down'}, repaired frame {'accepted' if fixed == '0' else 'NOT accepted'}")
 if gate_result["passed"] and len(pictures) != len(plan["screenshots"]):
     problems.append(f"{len(plan['screenshots']) - len(pictures)} of {len(plan['screenshots'])} pictures were not rendered")
 print("gate passed:", gate_result["passed"], "| pictures:", pictures)
