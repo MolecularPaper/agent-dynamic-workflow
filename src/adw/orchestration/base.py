@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from adw.agents.executor import Check
 from adw.agents.prompting import render
 from adw.agents.schemas import ArbitrationDecision
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
+from adw.domain.org import RUNTIME_OWNED_PATHS
 from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
 
 if TYPE_CHECKING:
@@ -26,6 +27,44 @@ def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "me
     return {"verdict": Verdict.FEEDBACK.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
 
 
+def usable_paths(paths: Any) -> list[str]:
+    """Paths a reviewer or an arbiter added to a task (``add_paths``), as the scope check can use them: relative,
+    inside the repository, not the runtime's own files. What is none of that is left out."""
+    out: list[str] = []
+    for raw in paths if isinstance(paths, list) else []:
+        path = str(raw).strip().strip("`").rstrip("/")
+        while path.startswith("./"):
+            path = path[2:]
+        parts = path.split("/")
+        if not path or path.startswith("/") or ".." in parts or parts[0] == ".git" or path in RUNTIME_OWNED_PATHS:
+            continue
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def task_paths(view: RunView, work_item: str) -> list[str]:
+    """The paths a Worker may change for a task now: those of the task as it was last issued, and every path a
+    reviewer or an arbiter has added since (``add_paths`` of a REVIEW). ``[]`` for a task without paths: nothing
+    is enforced for it, and adding paths must not start to.
+
+    In the third test run a task named one file as its paths and, in its contracts, an assertion to add to
+    another. The Worker fixed the first and reported that it could not touch the second. Its Leader rejected
+    that, the Manager ruled twice with "binding instructions" to edit the second file ("there is no technical
+    restriction"), and each time the runtime refused the change the ruling demanded: a ruling could say what to
+    do and could not make it possible."""
+    task = view.last(MsgType.TASK, work_item=work_item)
+    if task is None or task.payload.get("kind", "work") != "work":
+        return []
+    paths = [str(p) for p in task.payload.get("paths") or []]
+    if not paths:
+        return []
+    for e in view.for_item(work_item):
+        if e.type == MsgType.REVIEW:
+            paths += [p for p in usable_paths(e.payload.get("add_paths")) if p not in paths]
+    return paths
+
+
 @dataclass
 class Ruling:
     """A reviewer's verdict after the round limits were applied (``AgentHandler.enforce_limits``)."""
@@ -35,6 +74,7 @@ class Ruling:
     usage: Usage | None = None  # the spend the REVIEW message still has to carry (None: already recorded)
     forced: bool = False  # taken at the review limit although the reviewer did not approve it
     decided_by: str | None = None  # who decided at the limit (the reviewer itself, or its superior)
+    add_paths: list[str] = field(default_factory=list)  # paths the superior added to the task with its ruling
 
     @property
     def extra(self) -> dict[str, Any]:
@@ -180,6 +220,8 @@ class AgentHandler:
             ("The reviewer's last verdict", {"verdict": verdict.value, "comments": comments,
                                              "required_changes": required_changes}),
             ("The rounds so far", history_of(view, work_item, (MsgType.SUBMISSION, MsgType.REVIEW))),
+            ("Paths the submitter may change (the runtime refuses a submission that changes anything else; when "
+             "your instructions need another file, list it in `add_paths`)", task_paths(view, work_item) or None),
             ("How to inspect the work", inspect),
             ("Your decision", f"One of {allowed}.\n"
                               "- accept: the submission is good enough for what was asked, or what is left is "
@@ -210,12 +252,14 @@ class AgentHandler:
             return Ruling(Verdict.APPROVE,
                           f"Accepted by {superior} at the review limit ({rounds}). Open issues: "
                           f"{decision.instructions or comments}", forced=True, decided_by=superior)
+        added = usable_paths(decision.add_paths)
         if decision.decision == "revise":
             return Ruling(Verdict.FEEDBACK,
                           f"Binding instructions from {superior} (the review reached its round limit; do exactly "
-                          f"this, it settles the earlier comments):\n{decision.instructions}", decided_by=superior)
+                          f"this, it settles the earlier comments):\n{decision.instructions}", decided_by=superior,
+                          add_paths=added)
         return Ruling(Verdict.REJECT, f"{superior} decided to restart this work: {decision.instructions}",
-                      decided_by=superior)
+                      decided_by=superior, add_paths=added)
 
 
 def history_of(view: RunView, work_item: str, types: tuple[MsgType, ...] | None = None) -> list[dict]:

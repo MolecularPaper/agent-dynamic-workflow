@@ -806,7 +806,11 @@ class Runtime:
                 "a review or an acceptance criterion must not ask for the output of any other command: a Worker "
                 "cannot run it, and output written down for a command that was not run is not evidence. A review "
                 "of a Worker's result shows the commands the runtime recorded in that round; trust that record "
-                "over the Worker's own account.")
+                "over the Worker's own account.\n"
+                "What a Worker can change: when its task names `paths`, only files inside them. The runtime refuses "
+                "a submission with a change anywhere else, whoever told the Worker to make it. A reviewer or an "
+                "arbiter who needs another file changed lists it in `add_paths` of the verdict; without that the "
+                "instruction cannot be carried out, however binding it is.")
 
     async def llm(self, ctx: RunContext, address: str, turn: str, prompt: str, output: type[T], *,
                   work_item: str | None = None, worktree: Path | None = None, check: Check | None = None,

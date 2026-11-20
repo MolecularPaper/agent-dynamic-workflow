@@ -537,6 +537,108 @@ async def test_a_reviewer_sees_which_commands_the_worker_really_ran_and_every_ro
     assert recorded_commands([]) == []
 
 
+async def test_a_reviewer_or_an_arbiter_can_let_a_worker_change_a_file_outside_the_paths_of_its_task(repo):
+    """In the third test run a task named `src/render/world_renderer.cpp` as its paths and, in its contracts, an
+    assertion to add to a test file. The Worker fixed the renderer and reported that the test file was outside its
+    paths. The Leader rejected that twice; the Manager ruled twice with binding instructions to edit the test file
+    ("there is no technical restriction preventing edits"). There was: the runtime refused that change each time.
+    A ruling could say what to do and could not make it possible."""
+    from adw.orchestration.base import task_paths, usable_paths
+
+    assert usable_paths(["./tests/test_model.py", "docs/", "`sim/a.py`", "tests/test_model.py", "../x", "/etc/passwd",
+                         ".git/config", "", 7]) == ["tests/test_model.py", "docs", "sim/a.py", "7"]
+    assert usable_paths(None) == [] and usable_paths("tests") == []
+
+    def execute(request, step):
+        prompt = request.messages[0].content
+        if "tests/test_model.py" not in prompt.split("Instructions")[0] + prompt.split("Paths you own")[1][:200]:
+            # first round: only `sim` is the Worker's; the change the task also asks for is refused and undone
+            if step == 0:
+                return [("write_file", {"path": "sim/model.py", "content": "class Item: ...\n"}),
+                        ("write_file", {"path": "tests/test_model.py", "content": "assert True\n"})]
+            if step == 1:
+                return [("submit", {"summary": "done", "files_changed": ["sim/model.py", "tests/test_model.py"]})]
+            if step == 2:
+                assert "`tests/test_model.py`" in request.messages[-1].content
+                return [("revert_file", {"path": "tests/test_model.py"})]
+            return [("submit", {"summary": "model done", "notes": "the assertion in tests/test_model.py is outside my paths"})]
+        # second round: the Leader added the file
+        if step == 0:
+            return [("write_file", {"path": "tests/test_model.py", "content": "assert True\n"}),
+                    ("write_file", {"path": "docs/notes.md", "content": "still not mine\n"})]
+        if step == 1:
+            return [("submit", {"summary": "with the assertion"})]
+        if step == 2:
+            assert "`docs/notes.md`" in request.messages[-1].content and "tests/test_model.py" not in request.messages[-1].content.split("Do not revert")[0]
+            return [("revert_file", {"path": "docs/notes.md"})]
+        return [("submit", {"summary": "with the assertion"})]
+
+    seen: dict[str, str] = {}
+
+    def review(request, step):
+        seen["system"] = request.system
+        return [("submit", {"verdict": "FEEDBACK", "comments": "add the assertion to tests/test_model.py",
+                            "add_paths": ["tests/test_model.py", "../outside", "/etc/passwd", ".git/hooks"]})]
+
+    script = Script(worker_execute=execute, leader_review=review)
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    branch = naming.worker_branch(run, KWI, "alice")
+    task = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                         payload={"instructions": "write the model and assert it in tests/test_model.py", "kind": "work",
+                                  "paths": ["sim"]})
+    await rt.handlers["wkr"].execute(task)
+    first = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert (await rt.git.out("show", "--name-only", "--format=", first.payload["commit"])).split() == ["sim/model.py"]
+    await rt.handlers["ldr"].on_worker_submission(first)
+    view = await view_of(messenger, run)
+    feedback = view.last(MsgType.REVIEW, work_item=KWI)
+    assert feedback.payload["add_paths"] == ["tests/test_model.py"]  # what is no path of the repository is left out
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py"]
+    assert "Paths the worker may change (the runtime refuses a submission that changes anything else" in script.prompts["leader_review"]
+    assert "What a Worker can change: when its task names `paths`, only files inside them." in seen["system"]
+    await rt.handlers["wkr"].execute(feedback)
+    second = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert "tests/test_model.py" in (await rt.git.out("show", "--name-only", "--format=", second.payload["commit"])).split()
+    assert "docs/notes.md" not in await rt.git.out("ls-tree", "-r", "--name-only", second.payload["commit"])
+    assert "sim" in script.prompts["worker_execute"] and "tests/test_model.py" in script.prompts["worker_execute"].split("Paths you own")[1][:200]
+
+    # a rejection restarts the task: the new attempt carries the task's paths and everything that was added
+    script.turns["leader_review"] = {"verdict": "REJECT", "comments": "wrong approach; document it in docs/notes.md",
+                                     "add_paths": ["docs/notes.md", "sim"]}
+    await rt.handlers["ldr"].on_worker_submission(second)
+    view = await view_of(messenger, run)
+    rejected = view.last(MsgType.REVIEW, work_item=KWI)
+    assert rejected.verdict == Verdict.REJECT and rejected.payload["add_paths"] == ["docs/notes.md"]  # `sim` was the task's already
+    again = view.last(MsgType.TASK, work_item=KWI)
+    assert again.summary.startswith("Redo from scratch") and again.payload["paths"] == ["sim", "tests/test_model.py", "docs/notes.md"]
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py", "docs/notes.md"]
+
+    # at the round limit the superior rules, and its ruling can add a path too
+    script.turns["leader_review"] = FEEDBACK
+    script.turns["arbitrate"] = {"decision": "revise", "instructions": "read the rate from assets/balance.cfg",
+                                 "add_paths": ["assets/balance.cfg"]}
+    await spend_rounds(rt, run, LDR, WKR, KWI)
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    assert "Paths the submitter may change" in script.prompts["arbitrate"] and "docs/notes.md" in script.prompts["arbitrate"]
+    ruled = view.last(MsgType.REVIEW, work_item=KWI)
+    assert ruled.verdict == Verdict.FEEDBACK and ruled.summary.startswith(f"Binding instructions from {MGR}")
+    assert ruled.payload["add_paths"] == ["assets/balance.cfg"]
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py", "docs/notes.md", "assets/balance.cfg"]
+
+
+async def test_a_task_without_paths_is_not_restricted_by_paths_a_reviewer_adds(repo):
+    script = Script(leader_review={"verdict": "FEEDBACK", "comments": "also fix b.py", "add_paths": ["b.py"]})
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    from adw.orchestration.base import task_paths
+
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.FEEDBACK and "add_paths" not in review.payload and task_paths(view, KWI) == []
+    assert "Paths the worker may change" not in script.prompts["leader_review"]
+
+
 async def test_changed_files_and_revert_file_cover_new_changed_deleted_and_renamed_files(repo):
     rt, _, _, _ = build_runtime(repo, lambda *_: None)
     (repo / "keep.py").write_text("x = 1\n")

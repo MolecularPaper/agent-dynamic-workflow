@@ -12,7 +12,7 @@ from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
 from adw.domain.work import WORK_SCOPE, RunView
 from adw.gitops import naming
 from adw.gitops.service import GitService
-from adw.orchestration.base import AgentHandler, history_of
+from adw.orchestration.base import AgentHandler, history_of, task_paths, usable_paths
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
 
@@ -235,6 +235,8 @@ class LeaderAgent(AgentHandler):
             ("Commands the worker ran in this round, as the runtime recorded them (anything it quotes from a "
              "command that is not here was not produced by running it)",
              (env.payload[COMMANDS] or "none: the worker ran no command in this round") if COMMANDS in env.payload else None),
+            ("Paths the worker may change (the runtime refuses a submission that changes anything else; to let it "
+             "change another file, list the file in `add_paths`)", task_paths(view, kwi) or None),
             ("Unfinished work", "The worker ran out of steps and did not finish or verify this. Judge the branch "
                                 "as it is: APPROVE only if the diff already satisfies the task; otherwise FEEDBACK "
                                 "with the exact remaining steps (the worker continues from this branch), split "
@@ -251,25 +253,33 @@ class LeaderAgent(AgentHandler):
         if verdict == Verdict.APPROVE:
             if await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch, usage=ruling.usage) != "merged":
                 return
+        # Paths that the Leader or, at the round limit, its superior added to the task with this verdict. Only
+        # a task that has paths can get more: one without them is not restricted, and must not become so.
+        scoped = task_paths(view, kwi)
+        added = [p for p in usable_paths([*decision.add_paths, *ruling.add_paths]) if p not in scoped] \
+            if scoped and verdict != Verdict.APPROVE else []
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
                            usage=ruling.usage, summary=comments[:1500],
                            payload={"verdict": verdict.value, "comments": comments,
-                                    "required_changes": decision.required_changes, **ruling.extra})
+                                    "required_changes": decision.required_changes,
+                                    **({"add_paths": added} if added else {}), **ruling.extra})
         if verdict == Verdict.REJECT:
-            await self._restart_task(env, view, kwi, team_branch, worker_branch, comments)
+            await self._restart_task(env, view, kwi, team_branch, worker_branch, comments, [*scoped, *added])
         elif verdict == Verdict.APPROVE:
             await self.dispatch_tasks(ctx, env.to, twi)  # the tasks that waited for this one
             await self.maybe_submit(ctx, env.to, twi)
 
     async def _restart_task(self, env: Envelope, view: RunView, kwi: str, team_branch: str, worker_branch: str,
-                            reason: str) -> None:
-        """The worker branch goes back to the team branch and the task is issued again with the reason noted."""
+                            reason: str, paths: list[str] | None = None) -> None:
+        """The worker branch goes back to the team branch and the task is issued again with the reason noted.
+        ``paths`` are what the Worker may change in the new attempt: those of the task and what its reviewers
+        added (the reviews that added them belong to the attempt that ends here)."""
         work = next((e for e in reversed(view.for_item(kwi))
                      if e.type == MsgType.TASK and e.payload.get("kind", "work") == "work"), None)
         await self.rt.git.reset_branch(worker_branch, team_branch)
         await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
                            summary=f"Redo from scratch: {reason}"[:1500],
-                           payload={**(work.payload if work else {}), "kind": "work",
+                           payload={**(work.payload if work else {}), "kind": "work", **({"paths": paths} if paths else {}),
                                     "note": f"Your previous attempt was rejected: {reason}"})
 
     async def _merge_worker(self, ctx: RunContext, env: Envelope, view: RunView, kwi: str, team_branch: str,
@@ -372,7 +382,7 @@ class WorkerAgent(AgentHandler):
         conflicts = task.payload.get("conflicts", []) if task.payload.get("kind") in ("conflict", "sync") else []
         # The paths of the task are binding for work tasks only: resolving a conflict touches the files the
         # other side changed.
-        paths = task.payload.get("paths") or [] if task.payload.get("kind", "work") == "work" else []
+        paths = task_paths(view, kwi)  # with what a reviewer or an arbiter added since the task was issued
         scoped = bool(paths) and self.rt.cfg.workflow.ownership == "enforce"
 
         byproducts: list[str] = []
