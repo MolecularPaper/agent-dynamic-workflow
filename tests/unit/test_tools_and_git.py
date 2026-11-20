@@ -79,6 +79,14 @@ async def test_only_workers_get_write_tools(git: GitService, repo: Path):
     for bad in ("rm -rf /", "python -c print(1); rm x", "pytest | cat"):
         with pytest.raises(ToolDenied):
             await worker.call("run_command", {"command": bad})
+    # what was asked for and how it ended is kept for the reviewer of the turn; file tools are not commands
+    assert worker.commands == [
+        {"command": "python -c print(42)", "outcome": "exit code 0"},
+        {"command": "rm -rf /", "outcome": "refused, not run: command not in the allow-list"},
+        {"command": "python -c print(1); rm x", "outcome": "refused, not run: shell operators are not allowed; pass a single command"},
+        {"command": "pytest | cat", "outcome": "refused, not run: shell operators are not allowed; pass a single command"}]
+    await worker.call("run_command", {"command": "python -c raise(SystemExit(3))"})
+    assert worker.commands[-1] == {"command": "python -c raise(SystemExit(3))", "outcome": "exit code 3"}
 
 
 async def test_gitread_restricts_refs(git: GitService):

@@ -208,4 +208,4 @@ def shell_tools(root: Path, allowed: list[str], timeout: int, runner: CommandRun
         return f"exit code {code}\n{output}"
 
     return [Tool("run_command", f"Run an allow-listed command in the repository root. Allowed prefixes: {allowed}",
-                 schema({"command": {"type": "string"}}), run_command, writes=True)]
+                 schema({"command": {"type": "string"}}), run_command, writes=True, recorded=True)]

@@ -299,3 +299,43 @@ run 의 기록(trace)에서 턴이 시작된 시각으로 나눴다. 모델 호�
 
 남은 문제: 10:39 의 거절이 무엇이었는지는 여전히 모른다. 다시 일어나면 런타임 로그의 "answered 400" 줄과 점검의 참고
 줄에 이유가 남는다.
+
+## 개입 #6: 실행하지 않은 명령의 출력이 QA 보고서에 실리고 승인됨(2026-11-20)
+
+| 시각(UTC) | 일 |
+|---|---|
+| 11-20 02:58 | QA 팀장이 Worker 의 보고서(`docs/qa/REPORT.md`)에 `git status --porcelain` 과 `git rev-parse HEAD` 의 출력을 그대로 넣으라고 요구(FEEDBACK) |
+| 11-20 03:07 | Worker 가 "git 명령은 allow-list 에 없어 실행할 수 없다"고 보고서에 적어 제출 |
+| 11-20 03:09 | 팀장의 두 번째 FEEDBACK: "There is no \"allow-list\" that blocks these commands. Run them in the k15 worktree" |
+| 11-20 03:10:20 | Worker 가 두 명령을 실행하려 했고 둘 다 "command not in the allow-list" 로 거절됨 |
+| 11-20 03:18:43 | Worker 가 보고서에 두 명령의 출력을 적음. `git status --porcelain` 은 빈 출력, `git rev-parse HEAD` 는 `29267106...` |
+| 11-20 03:21 | 팀장 APPROVE("Both required changes ... are now addressed") |
+| 11-20 03:23 | QA 부서장 APPROVE("Clean-checkout evidence is now real") |
+| 11-20 03:45 | 매시간 점검에서 조직의 QA 가 화면을 어떻게 판단했는지 보다가 발견 |
+
+적힌 커밋 ID 는 그 Worker 브랜치의 실제 직전 커밋이다. 명령으로 얻은 것이 아니라 이전 제출의 기록에서 옮긴 것으로
+보인다. `git status` 의 빈 출력은 누구도 확인하지 않았다. 두 줄 모두 "이 명령을 실행해 이 출력을 얻었다"는 형식으로
+보고서에 실렸고, 그 명령은 실행된 적이 없다.
+
+ADW 쪽 원인은 둘이다.
+
+1. Worker 가 실행할 수 있는 명령(allow-list)을 아는 것은 Worker 뿐이다. 그 목록은 Worker 의 `run_command` 도구 설명에만
+   있고, 팀장, 부서장, 기획자의 프롬프트에는 없다. 팀장은 할 수 없는 일을 요구했고, 할 수 없다는 Worker 의 말을
+   틀렸다고 했다.
+2. 검토자는 Worker 가 실제로 무엇을 실행했는지 볼 수 없다. 제출의 `tests_run` 과 `notes` 는 Worker 가 쓴 것이다.
+   런타임은 모든 명령 호출을 알고 있지만 검토에 전달하지 않았다.
+
+같은 QA 작업에서 본 것(개입 대상은 아님): QA Worker 는 `view_image` 로 `build/gate.ppm` 을 두 번 보고도 화면이 깨졌다고
+적지 않았다. 색 대역별 픽셀 수(광석 151,568, 채굴기 7,764, 벨트 1,890, 아이템 0, 보관함 36,135, 바닥 2,092)를 세어
+"아이템이 그려지지 않는다"는 결함 하나만 보고했다. 바닥이 2,092 픽셀뿐인 타일 지도라는 점은 묻지 않았다.
+
+고친 것:
+
+- 도구 계층이 턴마다 `run_command` 호출과 결과를 기록한다(`ToolBox.commands`). 실행된 명령은 "exit code N", 거절된
+  명령은 "refused, not run: 이유" 로 남는다.
+- Worker 의 제출에 그 기록이 `commands_recorded` 로 실린다. 팀장의 검토 프롬프트는 Worker 의 설명("the worker's own
+  account")과 런타임의 기록을 따로 보여 주고, 기록에 없는 명령의 출력은 실행해서 얻은 것이 아니라고 적는다.
+- 모든 역할의 시스템 프롬프트에 Worker 가 실행할 수 있는 명령과 "다른 명령의 출력을 요구하지 말 것"을 넣는다.
+- Worker 프롬프트: 실행하지 않았거나 거절된 명령의 출력을 적지 않는다. 할 수 없는 명령을 요구받으면 `notes` 에 적는다.
+- 팀장 프롬프트: Worker 의 설명을 기록과 대조한다. 거절된 명령은 다시 요구하지 말고 작업을 바꾼다. 기록에 없는 명령의
+  출력을 인용한 제출은 REJECT 다.

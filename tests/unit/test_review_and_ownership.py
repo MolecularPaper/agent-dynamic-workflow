@@ -476,6 +476,67 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
     assert "other/x.py" in await rt.git.out("show", "--name-only", "--format=", branch)
 
 
+async def test_a_reviewer_sees_which_commands_the_worker_really_ran_and_every_role_knows_what_a_worker_can_run(repo):
+    """In the third test run a Leader asked a Worker for the output of `git status --porcelain` and `git rev-parse
+    HEAD`. Both were refused by the allow-list, and the Worker said so. The Leader answered "there is no allow-list
+    that blocks these commands", and the next submission quoted both outputs, made up. The Leader approved them as
+    "now addressed" and the Manager as "now real". Neither knew what a Worker can run, and neither was shown what
+    it had run."""
+    def execute(request, step):
+        if step == 0:
+            return [("run_command", {"command": "python3 -c print(6*7)"}),
+                    ("run_command", {"command": "git status --porcelain"}),
+                    ("run_command", {"command": "python3 -c pass && git rev-parse HEAD"}),
+                    ("write_file", {"path": "a.py", "content": "x = 1\n"})]
+        refused = [m.content for m in request.messages[-4:]]
+        assert refused[0].startswith("exit code 0\n42") and "command not in the allow-list" in refused[1]
+        assert "shell operators are not allowed" in refused[2]
+        return [("submit", {"summary": "done; git status --porcelain: (empty)", "files_changed": ["a.py"],
+                            "tests_run": ["python3 -c print(6*7)", "git status --porcelain"]})]
+
+    systems: dict[str, str] = {}
+
+    def review(request, step):
+        systems["leader_review"] = request.system
+        return [("submit", {"verdict": "REJECT", "comments": "git status was never run"})]
+
+    def worker(request, step):
+        systems["worker_execute"] = request.system
+        return execute(request, step)
+
+    script = Script(worker_execute=worker, leader_review=review)
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.tools.allowed_commands = ["python3 -c"]
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=KWI)
+    await rt.handlers["wkr"].execute(task)
+    done = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert done.payload["commands_recorded"] == [
+        "python3 -c print(6*7) -> exit code 0",
+        "git status --porcelain -> refused, not run: command not in the allow-list",
+        "python3 -c pass && git rev-parse HEAD -> refused, not run: shell operators are not allowed; pass a single command"]
+    assert done.payload["tests_run"] == ["python3 -c print(6*7)", "git status --porcelain"]  # its own account, as given
+    await rt.handlers["ldr"].on_worker_submission(done)
+    review_prompt = script.prompts["leader_review"]
+    account, record = review_prompt.split("Commands the worker ran in this round, as the runtime recorded them")
+    assert "Submission (the worker's own account)" in account and "commands_recorded" not in account
+    assert "git status --porcelain -> refused, not run" in record and "was not produced by running it" in record
+    # every role is told what a Worker can run: the one that writes the task and the one that reviews the result
+    assert set(systems) == {"worker_execute", "leader_review"}
+    for system in systems.values():
+        assert "What a Worker can run: its `run_command` tool accepts only commands that begin with one of `python3 -c`." in system
+        assert "no `git`" in system and "trust that record" in system
+    # a submission of an earlier version carries no record: the review has no such section
+    old = submission(run, naming.worker_branch(run, KWI, "alice"))
+    assert "commands_recorded" not in old.payload
+    await rt.handlers["ldr"].on_worker_submission(old)
+    assert "as the runtime recorded them" not in script.prompts["leader_review"]
+    # a long turn: the last commands are shown and what was left out is said
+    from adw.orchestration.team import MAX_COMMANDS, recorded_commands
+    many = recorded_commands([{"command": f"ctest -R t{i}", "outcome": "exit code 0"} for i in range(MAX_COMMANDS + 5)])
+    assert many[0] == "(5 earlier commands left out)" and many[1].startswith("ctest -R t5 ->") and len(many) == MAX_COMMANDS + 1
+    assert recorded_commands([]) == []
+
+
 async def test_changed_files_and_revert_file_cover_new_changed_deleted_and_renamed_files(repo):
     rt, _, _, _ = build_runtime(repo, lambda *_: None)
     (repo / "keep.py").write_text("x = 1\n")

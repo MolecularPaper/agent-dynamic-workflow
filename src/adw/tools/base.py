@@ -22,6 +22,7 @@ class Tool:
     schema: dict[str, Any]
     func: Callable[..., Awaitable[str]]
     writes: bool = False
+    recorded: bool = False  # its calls and how they ended are kept for the reviewer (``ToolBox.commands``)
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.schema)
@@ -61,6 +62,9 @@ class ToolBox:
         self._tools = {t.name: t for t in tools}
         self.audit = audit
         self.run = run
+        # Every call of a ``recorded`` tool (the Worker's commands) in this turn, with how it ended: what the
+        # reviewer is shown next to the Worker's own account of what it ran.
+        self.commands: list[dict[str, str]] = []
 
     def specs(self) -> list[ToolSpec]:
         return [t.spec() for t in self._tools.values()]
@@ -76,5 +80,17 @@ class ToolBox:
             raise ValueError(f"tool {name!r} arguments must be a JSON object, not {type(args).__name__}")
         if tool.writes and self.audit is not None:
             self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))), self.run)
-        result = await tool.func(**args)
+        if not tool.recorded:
+            result = await tool.func(**args)
+            return keep_pictures(result, truncate(result))
+        asked = str(args.get("command", ""))[:300]
+        try:
+            result = await tool.func(**args)
+        except ToolDenied as exc:
+            self.commands.append({"command": asked, "outcome": f"refused, not run: {str(exc).split(':')[0]}"})
+            raise
+        except Exception as exc:
+            self.commands.append({"command": asked, "outcome": f"not run: {type(exc).__name__}"})
+            raise
+        self.commands.append({"command": asked, "outcome": (str(result).splitlines() or [""])[0][:80]})
         return keep_pictures(result, truncate(result))

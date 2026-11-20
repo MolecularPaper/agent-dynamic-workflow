@@ -795,9 +795,24 @@ class Runtime:
         self._rules_cache[ctx.run] = (key, text)
         return text
 
+    def worker_limits(self) -> str:
+        """What every role is told about the Workers' commands. In the third test run a Leader asked a Worker
+        for the output of `git status` and `git rev-parse HEAD`, was told that they are not allowed, answered
+        "there is no allow-list that blocks these commands", and got both outputs in the next submission, made
+        up. It approved them, and so did its Manager: neither knew what a Worker can run."""
+        allowed = ", ".join(f"`{c}`" for c in self.cfg.tools.allowed_commands) or "none"
+        return ("What a Worker can run: its `run_command` tool accepts only commands that begin with one of "
+                f"{allowed}. Nothing else: no `git`, no shell operators (`&&`, `|`, `>`), no other program. A task, "
+                "a review or an acceptance criterion must not ask for the output of any other command: a Worker "
+                "cannot run it, and output written down for a command that was not run is not evidence. A review "
+                "of a Worker's result shows the commands the runtime recorded in that round; trust that record "
+                "over the Worker's own account.")
+
     async def llm(self, ctx: RunContext, address: str, turn: str, prompt: str, output: type[T], *,
                   work_item: str | None = None, worktree: Path | None = None, check: Check | None = None,
-                  extra_role: Role | None = None) -> tuple[T, Usage]:
+                  extra_role: Role | None = None, commands: list[dict[str, str]] | None = None) -> tuple[T, Usage]:
+        """One model turn of ``address``. ``commands``, when given, receives the commands the agent ran in the
+        turn as the tool layer recorded them (``ToolBox.commands``)."""
         await self._check_budget(ctx)
         spec = self.spec_for(ctx, address)
         if not spec.model:
@@ -807,6 +822,7 @@ class Runtime:
             system_parts.append(prompt_text(ROLE_PROMPT[extra_role]))
         if spec.persona:
             system_parts.append(f"Your persona:\n{spec.persona}")
+        system_parts.append(self.worker_limits())
         toolbox: ToolBox = toolbox_for(
             spec.role, address, git=self.git, run=ctx.run, base_branch=ctx.base_branch, worktree=worktree,
             allowed_commands=self.cfg.tools.allowed_commands, command_timeout=self.cfg.tools.command_timeout,
@@ -838,6 +854,8 @@ class Runtime:
         finally:
             if current is not None:
                 self._in_llm.discard(current.id)
+            if commands is not None:
+                commands.extend(toolbox.commands)
         if self._retry_attempts and self.catalog.has(spec.model):
             self._retry_attempts.pop(self.catalog.get(spec.model).provider, None)  # the provider works again
         return result

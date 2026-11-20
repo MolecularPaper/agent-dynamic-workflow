@@ -21,6 +21,16 @@ log = logging.getLogger(__name__)
 FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file"})  # the tools a Worker puts a file into its worktree with
 
 
+COMMANDS = "commands_recorded"  # in a Worker's SUBMISSION: its commands of the round as the tool layer saw them
+MAX_COMMANDS = 60
+
+
+def recorded_commands(ran: list[dict[str, str]]) -> list[str]:
+    """The record for the reviewer: one line a command, the last ``MAX_COMMANDS`` of a long turn."""
+    lines = [f"{c['command']} -> {c['outcome']}" for c in ran]
+    return lines if len(lines) <= MAX_COMMANDS else [f"({len(lines) - MAX_COMMANDS} earlier commands left out)", *lines[-MAX_COMMANDS:]]
+
+
 def scope_error(paths: list[str], outside: list[str]) -> str:
     """What a Worker is told when its worktree holds changes outside the paths of its task. The files to undo
     come first and by name: a Worker that read the earlier wording ("outside the paths of this task [its path]:
@@ -221,7 +231,10 @@ class LeaderAgent(AgentHandler):
             return
         prompt = render(f"Worker result for task {kwi}. Review it.", [
             ("Task", task.payload if task else None),
-            ("Submission", env.payload),
+            ("Submission (the worker's own account)", {k: v for k, v in env.payload.items() if k != COMMANDS}),
+            ("Commands the worker ran in this round, as the runtime recorded them (anything it quotes from a "
+             "command that is not here was not produced by running it)",
+             (env.payload[COMMANDS] or "none: the worker ran no command in this round") if COMMANDS in env.payload else None),
             ("Unfinished work", "The worker ran out of steps and did not finish or verify this. Judge the branch "
                                 "as it is: APPROVE only if the diff already satisfies the task; otherwise FEEDBACK "
                                 "with the exact remaining steps (the worker continues from this branch), split "
@@ -384,14 +397,15 @@ class WorkerAgent(AgentHandler):
             ("Review feedback to address", env.payload if env.type == MsgType.REVIEW else None),
             ("Previous rounds", history_of(view, kwi, (MsgType.SUBMISSION, MsgType.REVIEW))),
         ])
+        ran: list[dict[str, str]] = []
         result, usage = await self.rt.llm(ctx, env.to, "worker_execute", prompt, WorkerResult, work_item=kwi,
-                                          worktree=worktree, check=check if conflicts or scoped else None)
+                                          worktree=worktree, check=check if conflicts or scoped else None, commands=ran)
         commit = await self.rt.git.commit_all(worktree, f"{kwi}: {result.summary}"[:200], f"adw {env.to}",
                                               protected=RUNTIME_OWNED_PATHS)
         head = commit or await self.rt.git.rev(branch)
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, usage=usage, summary=result.summary[:1500],
-                           payload={**result.model_dump(), "commit": head,
+                           payload={**result.model_dump(), "commit": head, COMMANDS: recorded_commands(ran),
                                     **({"byproducts_removed": byproducts[:50]} if byproducts else {})})
 
     async def outside_scope(self, agent: str, worktree: Path, paths: list[str]) -> tuple[list[str], list[str]]:
