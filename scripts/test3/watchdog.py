@@ -123,7 +123,11 @@ def operator_pause(home: Path, serve: str, *, pause: str | None, keep_running: b
     if resume:
         ended = end_pause(home)
         print(f"the pause since {ended['from']} is over ({ended['reason']})" if ended else "the test was not paused")
-        return "a tick is running: the next one starts the runtime and goes on"
+        # Started here, not left to the tick: on 2026-11-22 the timer's tick held the lock when the operator
+        # resumed, this call returned, and the runtime stayed down until it was started by hand.
+        code, out = run([serve, "start"], timeout=300)
+        print(out.strip() or f"serve.sh start: exit code {code}")
+        return "a tick is running: the runtime was started here, the next tick goes on"
     return None
 
 

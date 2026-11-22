@@ -636,12 +636,13 @@ def test_an_operator_pause_stops_the_runtime_and_nothing_is_started_gated_or_mer
     at = module.pause_in_force(dog.home)["at"]
     assert module.set_pause(dog.home, "다른 사유", keep_running=False)["at"] == at  # the pause began when it began
     # the resume: the pause is recorded, the runtime started, the finished run gated and merged
-    assert "the next one starts the runtime" in module.operator_pause(dog.home, serve, pause=None, keep_running=False, resume=True)
-    assert module.pause_in_force(dog.home) is None
+    # the resume starts the runtime itself: a tick that holds the lock at that moment must not leave it down
+    assert "the runtime was started here" in module.operator_pause(dog.home, serve, pause=None, keep_running=False, resume=True)
+    assert module.pause_in_force(dog.home) is None and dog.serve_calls() == ["stop", "start"]
     assert "was not paused" not in capsys.readouterr().out
     again = wd()
     again.dash = dog.dash
-    assert again.tick() == 1 and again.serve_calls() == ["stop", "start"]  # the runtime of the test never comes up...
+    assert again.tick() == 1 and again.serve_calls() == ["stop", "start", "start"]  # the runtime of the test never comes up...
     dog.dash.up = True
     assert again.tick() == 0  # ...here it has
     state = state_of(again)

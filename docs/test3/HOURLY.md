@@ -47,9 +47,19 @@ T3_HOME=~/adw-test3 ~/adw-test3/venv/bin/python scripts/test3/health.py
 | `question` | 대시보드의 열린 질문. 운영자가 답할 수 있으면 `/api/runs/<run>/answer` 로 답한다 |
 | `mirror`, `report-push` | 게임 저장소에 대한 쓰기 권한과 네트워크 |
 | `paused` | 지난 점검에서 시작한 수정이 끝나지 않았다. `OPSLOG.md` 의 마지막 개입을 읽고 이어서 끝낸 뒤 재개한다 |
+| (판정은 OK) `사용량 한도 대기` | Claude 구독의 한도다. 프로바이더가 알려 준 시각에 스스로 재개한다. 사용자가 한도를 다시 설정했다고 하면 아래 명령으로 정지를 푼다. 한도가 남아 있으면 다음 턴에서 다시 정지한다 |
 | `alert` | 최신 진행 보고의 "확인이 필요한 사항" |
 
 systemd 명령은 `export XDG_RUNTIME_DIR=/run/user/$(id -u)` 뒤에 실행한다.
+
+사용량 한도 정지를 프로바이더가 알려 준 시각보다 먼저 푸는 명령(사용자가 한도를 다시 설정했을 때만):
+
+```sh
+curl -s -X POST -H 'Content-Type: application/json' -d '{"lift_usage_limit": true}' \
+  http://127.0.0.1:8765/api/runs/<run>/resume
+```
+
+운영자 세션도 같은 구독의 한도를 쓴다. 한도에 닿으면 매시간 점검도 멈춘다. 그 사이에는 watchdog 만 돈다.
 
 ## 4. 일시정지, 수정, 재개
 
