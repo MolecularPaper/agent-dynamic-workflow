@@ -70,6 +70,7 @@ CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_
 AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
 RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
 PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
+LIMIT_LIFTED = "usage_limit_lifted"  # STATUS payload kind: the operator ended a usage-limit pause before its time
 SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
@@ -648,10 +649,16 @@ class Runtime:
         whose message was acked since (the cooldown ended, or the operator lifted it) is spent: not re-armed."""
         now = time.time()
         acked = {m.envelope.id for m in view.messages if m.acked}
-        for env in view.of_type(MsgType.STATUS):
-            if env.sender != "runtime" or env.payload.get("kind") not in PAUSE_KINDS:
+        records = [e for e in view.of_type(MsgType.STATUS) if e.sender == "runtime"]
+        # a usage-limit pause the operator lifted (``resume(lift_limit=True)``) is over, whatever time it named
+        lifted = {str(e.payload.get("provider")): i for i, e in enumerate(records) if e.payload.get("kind") == LIMIT_LIFTED}
+        for i, env in enumerate(records):
+            if env.payload.get("kind") not in PAUSE_KINDS:
                 continue
             if env.payload["kind"] == "retry" and str(env.payload.get("message_id")) in acked:
+                continue
+            if env.payload["kind"] == "usage_limit" and \
+                    i < lifted.get(str(env.payload.get("provider") or self._management_provider()), -1):
                 continue
             try:
                 until = datetime.fromisoformat(str(env.payload.get("resumes_at"))).timestamp()
@@ -969,19 +976,35 @@ class Runtime:
                     await self.git.delete_branch(branch)
 
     # ------------------------------------------------------------------ resume / commands
-    async def resume(self, run: str) -> int:
+    async def resume(self, run: str, *, lift_limit: bool = False) -> int:
         """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
         history this process already holds is used as is, so running handlers are not disturbed. An explicit
         resume lifts the provider cooldowns the run waits for (the operator asked for a retry now); a plan
-        usage limit stays, its reset time being the provider's, not ours."""
+        usage limit stays, its reset time being the provider's, not ours.
+
+        ``lift_limit`` ends a usage-limit pause as well: the operator knows that the limit is gone before the
+        time the provider gave (the plan was changed, the limit was reset by hand). In the third test run the
+        provider said "in 55 hours", the limit was reset after eight, and nothing short of editing the ledger
+        could tell the runtime. The lift is recorded, so a restart does not arm the old pause again. If the
+        limit still holds, the next turn meets it and the provider is paused until the time it gives then."""
         await self._ensure_loaded(run)
         for provider, pause in list(self._pauses.items()):
-            if pause.kind == "retry" and run in pause.runs:
-                if pause.timer is not None:
-                    pause.timer.cancel()
-                del self._pauses[provider]
-                for other in sorted(pause.runs - {run}):
-                    await self.resume_pending(other)
+            if run not in pause.runs or not (pause.kind == "retry" or lift_limit):
+                continue
+            if pause.timer is not None:
+                pause.timer.cancel()
+            del self._pauses[provider]
+            if pause.kind == "usage_limit":
+                was = datetime.fromtimestamp(pause.until, UTC)
+                log.warning("%s: the usage-limit pause of provider %s (until %s) was lifted by the operator",
+                            run, provider, was.isoformat())
+                for paused in sorted(pause.runs):
+                    await self.send(paused, MsgType.STATUS, "runtime", "user",
+                                    summary=f"The operator lifted the usage-limit pause of provider {provider} (it "
+                                            f"was to last until {was:%Y-%m-%d %H:%M} UTC); its agents go on now.",
+                                    payload={"kind": LIMIT_LIFTED, "provider": provider, "was_until": was.isoformat()})
+            for other in sorted(pause.runs - {run}):
+                await self.resume_pending(other)
         await self.redeliver(run)  # the operator asked for a retry now: the undeliverable messages too
         return await self.resume_pending(run)
 
@@ -1006,8 +1029,8 @@ class Runtime:
                     else f"run `{run}` has no undeliverable messages")
         return f"redelivered {count} message(s) of run `{run}`"
 
-    async def resume_command(self, run: str) -> str:
-        count = await self.resume(run)
+    async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
+        count = await self.resume(run, lift_limit=lift_limit)
         reason = resume_wait_reason(await self.view(run), count)
         return f"re-dispatched {count} pending messages of run `{run}`" + (f" ({reason})" if reason else "")
 
