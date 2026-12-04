@@ -10,8 +10,7 @@ Pushes are made under a lease. The mirror remembers what it pushed last for ever
 ``refs/adw-mirror/<remote>/``, so a restart keeps it) and overwrites a remote branch only while the remote still
 holds exactly that. A branch somebody else moved on the remote (an operator merging a fix into the run branch)
 is never overwritten: when the local branch did not diverge it is fast-forwarded to the remote's commits,
-otherwise both sides are left alone and the conflict is reported. The mirror used to push the whole ``adw/*``
-namespace with ``--force`` and undid such a merge 46 seconds after it was made.
+otherwise both sides are left alone and the conflict is reported.
 """
 
 from __future__ import annotations
