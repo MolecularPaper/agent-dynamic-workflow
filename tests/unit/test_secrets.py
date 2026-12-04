@@ -10,7 +10,7 @@ from adw import secrets
 from adw.config import AdwConfig, ProviderConfig
 from adw.errors import SetupError
 from adw.secret_names import SCRUB_WORDS, SECRET_HINTS, is_scrubbed
-from adw.secrets import SecretStore, secret_names
+from adw.secrets import SecretStore, load_config, secret_names
 
 
 @pytest.fixture(autouse=True)
@@ -180,3 +180,16 @@ def test_a_failed_write_leaves_no_temp_file_or_open_descriptor(tmp_path, monkeyp
     assert not list(store.path.parent.glob(".secrets-*")) and not store.path.exists()
     if before is not None:
         assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_starting_process_reads_its_configuration_with_the_saved_secrets_in_effect(tmp_path, monkeypatch):
+    store = SecretStore(tmp_path / "home/secrets.yaml")
+    store.set("OPENAI_API_KEY", "sk-stored-0123456789", environ={})
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)  # also removes the exported value after the test
+    project = tmp_path / "project"
+    project.mkdir()
+
+    cfg = load_config(project, store)
+
+    assert cfg.project == "project"
+    assert cfg.models.providers["openai"].api_key() == "sk-stored-0123456789"
