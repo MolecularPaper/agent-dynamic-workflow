@@ -41,10 +41,16 @@ _ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree 
 _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
 _LOG_LIMIT = 30  # commits `log` lists unless the caller asks for another number
+HEAD = "HEAD"  # the commit a working tree is on
+_MERGE_HEAD = "MERGE_HEAD"  # the commit being merged into a working tree while a merge is in progress
 
 
 class GitError(RuntimeError):
-    pass
+    """A git command failed. ``said`` is what git itself printed, when the error comes from ``run``."""
+
+    def __init__(self, message: str, said: str = ""):
+        super().__init__(message)
+        self.said = said
 
 
 def git_version(text: str | None = None) -> tuple[int, ...] | None:
@@ -109,7 +115,8 @@ class GitService:
         code = proc.returncode or 0
         stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         if check and code != 0:
-            raise GitError(f"git {' '.join(args)} failed ({code}): {stderr.strip() or stdout.strip()}")
+            said = stderr.strip() or stdout.strip()
+            raise GitError(f"git {' '.join(args)} failed ({code}): {said}", said)
         return code, stdout, stderr
 
     async def out(self, *args: str, cwd: Path | None = None) -> str:
@@ -265,18 +272,19 @@ class GitService:
         """
         async with self.lock:
             await self.run("add", "-A", cwd=worktree)
-            merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
-            ref = "MERGE_HEAD" if merging else "HEAD"
+            merging = (await self.run("rev-parse", "-q", "--verify", _MERGE_HEAD, cwd=worktree, check=False))[0] == 0
+            ref = _MERGE_HEAD if merging else HEAD
             if protected:  # one diff for every protected path instead of one per path
                 changed = await self.out("diff", "--cached", "--name-only", ref, "--", *protected, cwd=worktree)
                 for path in changed.splitlines():
                     if path.strip():
-                        await self._restore(worktree, path.strip(), ref)
+                        log.warning("discarding a change to runtime-owned %s in %s", path.strip(), worktree)
+                        await self.restore_file(worktree, path.strip(), ref)
             code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             if code == 0 and not merging:
                 return None
             await self.run("commit", "--no-verify", "-m", message, cwd=worktree, env=self.author_env(author))
-            return await self.out("rev-parse", "HEAD", cwd=worktree)
+            return await self.out("rev-parse", HEAD, cwd=worktree)
 
     async def changed_files(self, worktree: Path) -> list[str]:
         """Every path ``commit_all`` would commit from ``worktree`` right now: modified, deleted, renamed (both
@@ -305,21 +313,22 @@ class GitService:
         """Undo the uncommitted change to each of ``paths``: a tracked file returns to its committed version, a
         new one is removed."""
         for path in paths:
-            tracked = (await self.run("cat-file", "-e", f"HEAD:{path}", cwd=worktree, check=False))[0] == 0
-            await self.run("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, cwd=worktree, check=False)
-            if tracked:
-                await self.run("checkout", "HEAD", "--", path, cwd=worktree)
-            else:
-                (worktree / path).unlink(missing_ok=True)
+            await self.restore_file(worktree, path)
 
-    async def _restore(self, worktree: Path, path: str, ref: str) -> None:
-        log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
-        exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
-        if exists:
+    async def holds(self, worktree: Path, path: str, ref: str = HEAD) -> bool:
+        """True when ``ref``, as ``worktree`` resolves it, has ``path``."""
+        return (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
+
+    async def restore_file(self, worktree: Path, path: str, ref: str = HEAD) -> bool:
+        """Put ``path`` of ``worktree`` back to what ``ref`` holds, in the index and on disk: the version of
+        ``ref``, or no file when ``ref`` has none. Returns whether ``ref`` holds it."""
+        held = await self.holds(worktree, path, ref)
+        if held:
             await self.run("checkout", ref, "--", path, cwd=worktree)
         else:
             await self.run("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, cwd=worktree)
             (worktree / path).unlink(missing_ok=True)
+        return held
 
     # ------------------------------------------------------------------ merging
     async def merge(self, target: str, source: str, message: str) -> MergeResult:
