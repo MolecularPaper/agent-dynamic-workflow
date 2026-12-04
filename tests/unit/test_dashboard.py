@@ -183,7 +183,7 @@ async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line
             raise KeyError("W1/develop")  # a read of the run data that fails
 
         monkeypatch.setattr(s.server, "run_ids", broken)
-        with caplog.at_level("WARNING", logger="adw.dashboard.server"):
+        with caplog.at_level("WARNING", logger="adw.dashboard.jsonapi"):
             res = await s.client.get("/api/overview")
         assert res.status_code == 400 and res.json() == {"error": "'W1/develop'"}
         said = [r.getMessage() for r in caplog.records if "answered 400" in r.getMessage()]

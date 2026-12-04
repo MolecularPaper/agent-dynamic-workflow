@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import json
 import logging
 import os
 import re
@@ -48,14 +47,14 @@ from adw.config import (
 )
 from adw.dashboard import data
 from adw.dashboard.context import DashboardContext
-from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
+from adw.dashboard.jsonapi import errors_as_json, json_object
+from adw.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
 from adw.domain.envelope import SAFE_RUN_ID
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.domain.work import USAGE_LIMIT_PAUSE
 from adw.errors import SetupError
 from adw.gitops import naming
-from adw.gitops.service import GitError
 from adw.resources import DASHBOARD_PAGE, packaged_text
 from adw.secrets import SecretStore, secret_names
 
@@ -84,19 +83,6 @@ def host_of(entry: str) -> str | None:
 
 
 NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
-
-
-async def _json_object(request: web.Request) -> dict[str, Any]:
-    """The request body as a JSON object; anything else (an array, a string, invalid JSON) is a 400, not a 500
-    with a Python exception name shown on the page."""
-    try:
-        body = await request.json()
-    except ValueError as exc:
-        raise web.HTTPBadRequest(text=json.dumps({"error": f"invalid JSON body: {exc}"}),
-                                 content_type="application/json") from exc
-    if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text='{"error": "the JSON body must be an object"}', content_type="application/json")
-    return body
 
 
 class _ContextAttribute:
@@ -151,7 +137,7 @@ class DashboardServer:
         # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
         self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
         self._runner: web.AppRunner | None = None
-        self.app = web.Application(middlewares=[self._guard])
+        self.app = web.Application(middlewares=[self._guard, errors_as_json])
         self.app.add_routes([
             web.get("/", self.index),
             web.get("/api/overview", self.overview),
@@ -238,20 +224,7 @@ class DashboardServer:
         if self.rt is None and request.path.startswith(NEEDS_RUNTIME):
             return web.json_response({"error": "the runtime is not running: choose a project and start it in the "
                                                "app panel", "runtime_stopped": True}, status=409)
-        try:
-            return await handler(request)
-        except web.HTTPException:
-            raise
-        except ConfigInvalid as exc:
-            return web.json_response({"error": str(exc), "errors": exc.errors}, status=400)
-        except (GitError, ValueError, KeyError, SetupError) as exc:
-            # Mostly a request that asked for what does not exist. It is also what a read of the run data raises
-            # when it fails: the test host's check got such an answer once and nothing said what had failed.
-            log.warning("dashboard request %s %s answered 400 (%s): %s", request.method, request.path, type(exc).__name__, exc)
-            return web.json_response({"error": str(exc)}, status=400)
-        except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
-            log.exception("dashboard request %s failed", request.path)
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+        return await handler(request)
 
     def _network_action_denied(self, request: web.Request) -> web.Response | None:
         """On a dashboard bound to the network (no authentication otherwise) every action needs the token of
@@ -407,7 +380,7 @@ class DashboardServer:
         return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
 
     async def start_run(self, request: web.Request) -> web.Response:
-        body = await _json_object(request)
+        body = await json_object(request)
         instruction = str(body.get("instruction", "")).strip()
         base = str(body.get("base_branch", "main")).strip() or "main"
         if not instruction:
@@ -417,7 +390,7 @@ class DashboardServer:
         return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
 
     async def answer(self, request: web.Request) -> web.Response:
-        body = await _json_object(request)
+        body = await json_object(request)
         text = str(body.get("text", "")).strip()
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
@@ -445,7 +418,7 @@ class DashboardServer:
                                      status=409)
         # {"lift_usage_limit": true}: the operator knows that the plan's limit is gone before the time the provider
         # gave; without it a usage-limit pause stays (its reset time is the provider's)
-        body = await _json_object(request) if request.can_read_body else {}
+        body = await json_object(request) if request.can_read_body else {}
         return web.json_response({"result": await self.rt.resume_command(
             await self._existing(request), lift_limit=body.get("lift_usage_limit") is True)})
 
@@ -454,7 +427,7 @@ class DashboardServer:
         if not self.live:
             return web.json_response({"error": "redelivery needs the process that runs the agents (`adw serve`)"},
                                      status=409)
-        body = await _json_object(request) if request.can_read_body else {}
+        body = await json_object(request) if request.can_read_body else {}
         message_id = str(body.get("message_id") or "").strip() or None
         return web.json_response({"result": await self.rt.redeliver_command(await self._existing(request), message_id)})
 
@@ -513,7 +486,7 @@ class DashboardServer:
 
     async def save_settings(self, request: web.Request) -> web.Response:
         self._writable()
-        body = await _json_object(request)
+        body = await json_object(request)
         root = self._root()
         if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
             try:
@@ -544,7 +517,7 @@ class DashboardServer:
 
     async def save_secret(self, request: web.Request) -> web.Response:
         self._writable()
-        body = await _json_object(request)
+        body = await json_object(request)
         if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
             aside = self.secrets.discard_broken()
             if self.controller is not None:
@@ -594,14 +567,14 @@ class DashboardServer:
         return self.controller
 
     async def app_project(self, request: web.Request) -> web.Response:
-        body = await _json_object(request)
+        body = await json_object(request)
         status = await self._controller().open_project(str(body.get("path", "")))
         return web.json_response({"result": f"project {status['project']} opened"
                                             + (f" (created {', '.join(status['created'])})" if status["created"] else ""),
                                  **status})
 
     async def app_start(self, request: web.Request) -> web.Response:
-        body = await _json_object(request)
+        body = await json_object(request)
         status = await self._controller().start_runtime(body.get("mode"))
         return web.json_response({"result": "runtime starting", **status})
 
