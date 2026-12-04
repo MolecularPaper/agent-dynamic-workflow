@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from adw.agents.factory import build_providers, build_runtime, load_catalog
-from adw.config import AdwConfig, ProviderConfig
+from adw.agents.factory import build_providers, build_router, build_runtime, catalog_file, load_catalog
+from adw.config import MODELS_PATH, AdwConfig, ProviderConfig
+from adw.errors import SetupError
 from adw.llm.anthropic_provider import AnthropicProvider
 from adw.llm.claude_code_provider import ClaudeCodeProvider
 from adw.llm.openai_compat_provider import OpenAICompatProvider
@@ -22,6 +23,31 @@ def _config(tmp_path: Path, **providers: ProviderConfig) -> AdwConfig:
 def no_keys(monkeypatch):
     for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(var, raising=False)
+
+
+def test_the_operator_catalog_is_the_configured_file_or_the_default_one_in_the_project(tmp_path):
+    cfg = _config(tmp_path)
+    assert catalog_file(cfg, tmp_path) == tmp_path / MODELS_PATH == tmp_path / ".adw/models.yaml"
+    cfg.models.catalog_path = "conf/models.yaml"
+    assert catalog_file(cfg, tmp_path) == tmp_path / "conf/models.yaml"  # relative to the project
+    elsewhere = tmp_path.parent / "elsewhere" / "models.yaml"
+    cfg.models.catalog_path = str(elsewhere)
+    assert catalog_file(cfg, tmp_path) == elsewhere
+    (tmp_path / "conf").mkdir()
+    catalog = "models:\n  - id: local-model\n    provider: local\n    performance_score: 10\n"
+    (tmp_path / "conf/models.yaml").write_text(catalog, encoding="utf-8")
+    cfg.models.catalog_path = "conf/models.yaml"
+    assert load_catalog(cfg, tmp_path).get("local-model").provider == "local"
+
+
+def test_the_router_takes_the_management_model_and_the_provider_kinds_from_the_configuration(tmp_path):
+    cfg = _config(tmp_path)
+    router = build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
+    assert router.available == {"anthropic"}
+    assert (router.management_model, router.strategy) == (cfg.models.management_model, cfg.models.strategy)
+    cfg.models.providers["anthropic"] = ProviderConfig(kind="openai_compat", base_url="http://localhost:1/v1")
+    with pytest.raises(SetupError, match="models.management_model"):  # the configured kind is not a Claude provider
+        build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
 
 
 def test_providers_are_built_only_when_usable(tmp_path, monkeypatch):

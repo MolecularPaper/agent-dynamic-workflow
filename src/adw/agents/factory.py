@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
-from adw.config import AdwConfig
+from adw.config import MODELS_PATH, AdwConfig
 from adw.errors import SetupError
 from adw.gitops.pr import HostedPullRequests
 from adw.gitops.service import GitService, require_git
@@ -20,9 +20,20 @@ from adw.tools.base import ToolAudit
 log = logging.getLogger(__name__)
 
 
+def catalog_file(cfg: AdwConfig, project_root: Path) -> Path:
+    """The operator's model catalog: ``models.catalog_path`` (a relative path is relative to the project) or
+    ``MODELS_PATH`` in the project."""
+    return project_root / (cfg.models.catalog_path or MODELS_PATH)
+
+
 def load_catalog(cfg: AdwConfig, project_root: Path) -> ModelCatalog:
-    extra = Path(cfg.models.catalog_path) if cfg.models.catalog_path else project_root / ".adw/models.yaml"
-    return ModelCatalog.load(extra if extra.is_absolute() else project_root / extra)
+    return ModelCatalog.load(catalog_file(cfg, project_root))
+
+
+def build_router(cfg: AdwConfig, catalog: ModelCatalog, providers: set[str]) -> ModelRouter:
+    """The router over ``providers``, the names of the providers that can be used."""
+    return ModelRouter(catalog, providers, cfg.models.management_model, cfg.models.strategy,
+                       provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
 
 
 def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvider | AgentLoopProvider]:
@@ -77,8 +88,7 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     if require_providers and sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
         raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
                          "or set tools.sandbox.kind to none")
-    router = ModelRouter(catalog, set(providers), cfg.models.management_model, cfg.models.strategy,
-                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
+    router = build_router(cfg, catalog, set(providers))
     trace = None
     trace_dir = cfg.trace_dir(project_root)
     if trace_dir is not None:
