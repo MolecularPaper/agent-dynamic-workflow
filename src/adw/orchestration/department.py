@@ -8,7 +8,13 @@ from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import slugify
 from adw.domain.work import WORK_SCOPE, RunView, depth, is_state_event, scope_of
 from adw.gitops import naming
-from adw.orchestration.base import CONFLICT_REJECTED, AgentHandler, history_of, routing_check
+from adw.orchestration.base import (
+    APPROVED_COMMENTS,
+    CONFLICT_REJECTED,
+    AgentHandler,
+    history_of,
+    routing_check,
+)
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, validate_dag
 from adw.orchestration.division import DivisionLogic
@@ -292,10 +298,8 @@ class ManagerAgent(AgentHandler):
         # This result was approved before and only failed to merge (another team landed first): after its
         # synchronization it is merged at once. A second review turn takes minutes, in which the next team
         # lands and the conflict is back.
-        mine = view.last(MsgType.REVIEW, work_item=twi, sender=env.to)
-        approved = (mine.payload.get("approved_comments") if mine is not None and "conflict" in mine.payload
-                    and mine.verdict == Verdict.FEEDBACK else None)
-        keep = {"approved_comments": approved} if approved else {}
+        approved = self.approved_before_conflict(view, twi, env.to)
+        keep = {APPROVED_COMMENTS: approved} if approved else {}
         probe = await self.rt.git.can_merge(dept_branch, team_branch)
         if not probe.merged:
             verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, probe.conflicts, extra=keep)
@@ -328,7 +332,7 @@ class ManagerAgent(AgentHandler):
                 verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
                                                      extra={"required_changes": changes,
-                                                            "approved_comments": comments, **extra},
+                                                            APPROVED_COMMENTS: comments, **extra},
                                                      usage=usage)
                 if verdict == Verdict.REJECT:
                     await self._redo_team(env, view, twi, team_branch, dept_branch, CONFLICT_REJECTED)
