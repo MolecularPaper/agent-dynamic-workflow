@@ -31,19 +31,19 @@ _MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the calle
 _ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
 
 # Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
-STATE_CANCELLED = "cancelled"
+_STATE_CANCELLED = "cancelled"
 STATE_FINISHED = "finished"
-STATE_WAITING_ANSWER = "waiting_answer"
-STATE_PAUSED_BUDGET = "paused_budget"
-STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
-STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
-STATE_STALLED = "stalled"
-STATE_BLOCKED = "blocked"
+_STATE_WAITING_ANSWER = "waiting_answer"
+_STATE_PAUSED_BUDGET = "paused_budget"
+_STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
+_STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
+_STATE_STALLED = "stalled"
+_STATE_BLOCKED = "blocked"
 STATE_IN_PROGRESS = "in_progress"
-STATE_UNKNOWN = "unknown"  # a run this process has not loaded
-_PROVIDER_PAUSE_STATES = (STATE_PAUSED_USAGE_LIMIT, STATE_PAUSED_PROVIDER_RETRY)
+_STATE_UNKNOWN = "unknown"  # a run this process has not loaded
+_PROVIDER_PAUSE_STATES = (_STATE_PAUSED_USAGE_LIMIT, _STATE_PAUSED_PROVIDER_RETRY)
 # The states of a run that waits for the operator or for a provider.
-WAITING_STATES = (STATE_WAITING_ANSWER, STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
+WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
 
 
 def open_questions(view: RunView) -> list[Envelope]:
@@ -59,18 +59,18 @@ def run_state(view: RunView, paused_for_limit: bool = False) -> str:
     more. A handler posts what follows from a message before that message is acked, so a live run always has
     one pending; this state is a lost message, never a quiet moment."""
     if view.cancelled:
-        return STATE_CANCELLED
+        return _STATE_CANCELLED
     if view.finished:
         return STATE_FINISHED
     questions = open_questions(view)
     if questions:
-        return STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else STATE_WAITING_ANSWER
+        return _STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else _STATE_WAITING_ANSWER
     if paused_for_limit:
-        return STATE_PAUSED_USAGE_LIMIT
+        return _STATE_PAUSED_USAGE_LIMIT
     if not view.unacked_actionable():
-        return STATE_STALLED
+        return _STATE_STALLED
     if not view.pending():
-        return STATE_BLOCKED
+        return _STATE_BLOCKED
     return STATE_IN_PROGRESS
 
 
@@ -127,14 +127,14 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
     or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``)."""
     directive = view.directive
     if directive is None:
-        return {"run": run, "loaded": False, "state": STATE_UNKNOWN, "messages": len(view.envelopes)}
+        return {"run": run, "loaded": False, "state": _STATE_UNKNOWN, "messages": len(view.envelopes)}
     usage = view.total_usage()
     items = work_items(view) if items is None else items
     report = view.last(MsgType.FINAL_REPORT)
     questions = open_questions(view)
     state = run_state(view, paused_for_limit)
-    if state == STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
-        state = STATE_PAUSED_PROVIDER_RETRY
+    if state == _STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
+        state = _STATE_PAUSED_PROVIDER_RETRY
     return {
         "run": run, "loaded": True, "state": state,
         # named only while the pause is what the run waits for (an open question outranks it in run_state)
@@ -197,7 +197,7 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
     return detail
 
 
-def agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
+def _agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
     score = catalog.score(spec.model) if spec.model and catalog.has(spec.model) else None
     return {"id": spec.id, "role": spec.role.value, "name": spec.name, "model": spec.model, "score": score,
             "quality": spec.requirement.quality, "domain": spec.requirement.domain, "persona": spec.persona[:_PERSONA_CHARS]}
@@ -208,14 +208,14 @@ def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
     for div in org.divisions:
         divisions.append({
             "id": div.id, "name": div.name, "specialty": div.specialty, "head": org.division_head(div.id),
-            "agent": agent_row(div.agent, catalog) if div.agent else None,
+            "agent": _agent_row(div.agent, catalog) if div.agent else None,
             "departments": [{
                 "id": dept.id, "name": dept.name, "specialty": dept.specialty,
-                "manager": agent_row(dept.manager, catalog), "planner": agent_row(dept.planner, catalog),
+                "manager": _agent_row(dept.manager, catalog), "planner": _agent_row(dept.planner, catalog),
                 "teams": [{
                     "id": team.id, "name": team.name, "specialty": team.specialty,
-                    "leader": agent_row(team.leader, catalog),
-                    "workers": [agent_row(w, catalog) for w in team.workers],
+                    "leader": _agent_row(team.leader, catalog),
+                    "workers": [_agent_row(w, catalog) for w in team.workers],
                 } for team in dept.teams],
             } for dept in org.departments_of(div.id)],
         })
