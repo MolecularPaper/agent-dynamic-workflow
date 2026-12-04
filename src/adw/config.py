@@ -210,7 +210,7 @@ class DiscordConfig(BaseModel):
         return os.environ.get(self.token_env)
 
 
-MIRROR_BRANCH = re.compile(re.escape(BRANCH_NAMESPACE) + r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_MIRROR_BRANCH = re.compile(re.escape(BRANCH_NAMESPACE) + r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class LedgerMirrorConfig(BaseModel):
@@ -225,7 +225,7 @@ class LedgerMirrorConfig(BaseModel):
     @field_validator("branch")
     @classmethod
     def _mirror_branch(cls, value: str) -> str:
-        if not MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value[len(BRANCH_NAMESPACE):]):
+        if not _MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value[len(BRANCH_NAMESPACE):]):
             raise ValueError(f"must be {BRANCH_NAMESPACE}<name> and <name> must not look like a run id")
         return value
 
