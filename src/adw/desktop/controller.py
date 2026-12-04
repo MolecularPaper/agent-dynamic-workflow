@@ -18,10 +18,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from adw.config import AdwConfig, SetupError
+from adw.config import AdwConfig, adw_home
+from adw.errors import SetupError
 from adw.llm.optional import installed_sdks
 from adw.project import init_project, is_git_root
-from adw.secrets import SecretStore, adw_home
+from adw.secrets import SecretStore
 
 log = logging.getLogger(__name__)
 MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
