@@ -8,17 +8,19 @@ from pathlib import Path
 from adw.agents.prompting import render
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
-from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
+from adw.domain.org import slugify
 from adw.domain.work import WORK_SCOPE, RunView
 from adw.gitops import naming
 from adw.gitops.service import GitService
 from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, task_paths, usable_paths
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
+from adw.project import RUNTIME_OWNED_PATHS
+from adw.tools.fs import EDIT_FILE, REVERT_FILE, WRITE_FILE
 
 log = logging.getLogger(__name__)
 
-FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file"})  # the tools a Worker puts a file into its worktree with
+FILE_WRITE_TOOLS = frozenset({WRITE_FILE, EDIT_FILE})  # the tools a Worker puts a file into its worktree with
 
 
 COMMANDS = "commands_recorded"  # in a Worker's SUBMISSION: its commands of the round as the tool layer saw them
@@ -37,7 +39,7 @@ def scope_error(paths: list[str], outside: list[str]) -> str:
     [the files]") undid its own deliverable, six attempts in a row."""
     listed = ", ".join(f"`{f}`" for f in outside[:20]) + (f" and {len(outside) - 20} more" if len(outside) > 20 else "")
     return (f"not accepted: these files were changed outside the paths of your task and are not yours to change: "
-            f"{listed}. Call `revert_file` on each of them, with the path exactly as written here, then call "
+            f"{listed}. Call `{REVERT_FILE}` on each of them, with the path exactly as written here, then call "
             f"`submit` again. Do not revert the files inside your paths ({', '.join(paths)}). If the task cannot "
             "be completed without a change outside your paths, revert it anyway, finish what your paths allow, "
             "and name the needed change in `notes` so the Leader assigns it.")
