@@ -22,6 +22,7 @@ from adw.domain.address import (
 )
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION, Role
+from adw.domain.work import child_item, department_of, is_below, root_item
 from adw.gitops import naming
 from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
@@ -106,23 +107,23 @@ class DivisionLogic(AgentHandler):
         view = await self.rt.view(ctx.run)
         orders = {o["department"]: o for o in self._orders(view, work_item)}
         graph = {d: o.get("depends_on", []) for d, o in orders.items()}
-        done = {d for d in orders if view.is_approved(f"{work_item}/{d}")}
-        issued = {d for d in orders if view.is_issued(f"{work_item}/{d}")}
+        done = {d for d in orders if view.is_approved(child_item(work_item, d))}
+        issued = {d for d in orders if view.is_issued(child_item(work_item, d))}
         director_wo = view.last(MsgType.WORK_ORDER, work_item=work_item)
         for dept in ready(graph, done, issued):
             order = orders[dept]
             await self.rt.send(ctx.run, MsgType.WORK_ORDER, head, manager_address(dept),
-                               work_item=f"{work_item}/{dept}",
-                               branch=naming.dept_branch(ctx.run, f"{work_item}/{dept}"),
+                               work_item=child_item(work_item, dept),
+                               branch=naming.dept_branch(ctx.run, child_item(work_item, dept)),
                                summary=order["objective"][:SUMMARY_CHARS],
                                payload={**order, "contracts": self._contracts(view, work_item),
                                         "division_objective": director_wo.payload if director_wo else {}})
         if orders and done == set(orders) and view.open_for_submission(work_item):
             merges = [
-                {"department": e.work_item.split("/")[1], "commit": e.payload.get("commit"),
+                {"department": department_of(e.work_item), "commit": e.payload.get("commit"),
                  "summary": e.summary}
                 for e in view.of_type(MsgType.MERGE_NOTICE)
-                if e.work_item and e.work_item.startswith(f"{work_item}/") and e.payload.get("target") == ctx.work_branch
+                if e.work_item and is_below(e.work_item, work_item) and e.payload.get("target") == ctx.work_branch
             ]
             await self.rt.send(ctx.run, MsgType.SUBMISSION, head, DIRECTOR, work_item=work_item,
                                branch=ctx.work_branch, summary=f"Division result for {work_item}",
@@ -133,7 +134,7 @@ class DivisionLogic(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         wi = env.work_item or ""
-        parent_wi = wi.split("/")[0]
+        parent_wi = root_item(wi)
         dept_branch = naming.dept_branch(ctx.run, wi)
         # Approved before and only failed to merge (another department landed first): merged at once after
         # its synchronization, without a second review turn in which the next merge would land.
@@ -152,7 +153,7 @@ class DivisionLogic(AgentHandler):
         elif is_kind(head, KIND_MANAGER) and env.sender == head:
             verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
         else:
-            order = next((o for o in self._orders(view, parent_wi) if o["department"] == wi.split("/")[1]), {})
+            order = next((o for o in self._orders(view, parent_wi) if o["department"] == department_of(wi)), {})
             inspect = f"view_diff(base='{ctx.work_branch}', head='{dept_branch}')"
             prompt = render(f"Department result for {wi}. Review it before it is merged into the run branch.", [
                 ("Department order", order),
@@ -212,7 +213,7 @@ class DivisionLogic(AgentHandler):
             targets = [t.model_dump() for t in routing.targets]
         for t in targets:
             await self.rt.send(env.run, MsgType.REVIEW, head, manager_address(t['child']),
-                               work_item=f"{wi}/{t['child']}", reply_to=env.id, usage=usage,
+                               work_item=child_item(wi, t['child']), reply_to=env.id, usage=usage,
                                summary=t["instructions"][:SUMMARY_CHARS],
                                payload={"verdict": Verdict.FEEDBACK.value, "comments": t["instructions"],
                                         "from_director": True})
