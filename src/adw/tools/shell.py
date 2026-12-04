@@ -32,6 +32,14 @@ CONTAINER_WORKDIR = "/work"
 # Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
 # head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
 OUTPUT_KEEP = 512 * 1024
+TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
+_READ_CHUNK = 64 * 1024  # bytes read from a command's output at a time
+_PIPE_GRACE = 5  # seconds the output pipe of a finished command gets to reach EOF, and again to close
+_CONTAINER_HOME = "/tmp"  # HOME inside the container
+_CONTAINER_HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges")
+_CONTAINER_PREFIX = "adw-"  # start of the name of every container the runtime starts
+_CONTAINER_ID_LENGTH = 12  # hex characters of the random part of a container's name
+_REMOVE_TIMEOUT = 30  # seconds ``docker rm -f`` may take
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
 
@@ -94,7 +102,7 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
             reader.cancel()
             _abort(on_abort)
             raise
-        return 124, f"timed out after {timeout}s"
+        return TIMEOUT_EXIT_CODE, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
         reader.cancel()
         try:
@@ -110,7 +118,7 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
 async def _drain(stream: asyncio.StreamReader) -> bytes:
     """Read to EOF, keeping the first and the last OUTPUT_KEEP bytes."""
     head, tail, dropped = bytearray(), bytearray(), 0
-    while chunk := await stream.read(64 * 1024):
+    while chunk := await stream.read(_READ_CHUNK):
         room = OUTPUT_KEEP - len(head)
         if room > 0:
             head += chunk[:room]
@@ -130,14 +138,14 @@ async def _finish_reader(proc: asyncio.subprocess.Process, reader: asyncio.Task[
     """The reader ends at EOF, which a grandchild that kept the pipe (its own session, outside the killed
     group) can delay: after a grace period the pipe is closed from this side."""
     try:
-        await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+        await asyncio.wait_for(asyncio.shield(reader), timeout=_PIPE_GRACE)
     except TimeoutError:
         log.warning("a command left a process holding its output pipe; closing it")
         transport = getattr(proc, "_transport", None)
         if transport is not None:
             transport.close()
         try:
-            await asyncio.wait_for(asyncio.shield(reader), timeout=5)
+            await asyncio.wait_for(asyncio.shield(reader), timeout=_PIPE_GRACE)
         except TimeoutError:
             reader.cancel()
             raise RuntimeError("command output pipe could not be closed") from None
@@ -162,9 +170,8 @@ async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
 def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> list[str]:
     """``docker run`` for one command: only ``cwd`` is mounted, no host environment is passed."""
     uid = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else None
-    args = [cfg.docker_path, "run", "--rm", "--name", name, "--network", cfg.network,
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "-v", f"{cwd.resolve()}:{CONTAINER_WORKDIR}", "-w", CONTAINER_WORKDIR, "-e", "HOME=/tmp"]
+    args = [cfg.docker_path, "run", "--rm", "--name", name, "--network", cfg.network, *_CONTAINER_HARDENING,
+            "-v", f"{cwd.resolve()}:{CONTAINER_WORKDIR}", "-w", CONTAINER_WORKDIR, "-e", f"HOME={_CONTAINER_HOME}"]
     if uid:
         args += ["--user", uid]
     if cfg.memory:
@@ -181,12 +188,12 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
         return run_argv
 
     async def run_in_docker(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
-        name = f"adw-{uuid.uuid4().hex[:12]}"
+        name = f"{_CONTAINER_PREFIX}{uuid.uuid4().hex[:_CONTAINER_ID_LENGTH]}"
 
         async def remove() -> None:  # killing the docker CLI does not stop the container
             # Not in cwd: /adw cancel may have removed it. A cancellation anywhere in this removal (spawning the CLI,
             # awaiting it) is handled once, by the timeout cleanup of the outer _exec, which hands it to remove_now.
-            await _exec([cfg.docker_path, "rm", "-f", name], None, 30)
+            await _exec([cfg.docker_path, "rm", "-f", name], None, _REMOVE_TIMEOUT)
 
         def remove_now() -> None:  # cancelled: no awaiting any more, so hand the removal to a detached CLI
             subprocess.Popen([cfg.docker_path, "rm", "-f", name], env=scrubbed_env(), stdin=subprocess.DEVNULL,
