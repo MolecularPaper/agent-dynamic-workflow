@@ -27,12 +27,11 @@ import asyncio
 import json
 import logging
 import os
-import re
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from adw.domain.envelope import Envelope, StoredMessage
+from adw.clock import utc_now
+from adw.domain.envelope import SAFE_RUN_ID, Envelope, StoredMessage
 from adw.errors import SetupError
 from adw.messaging.base import MessageHandler
 from adw.messaging.memory_transport import InMemoryMessenger
@@ -44,18 +43,13 @@ except ImportError:  # pragma: no cover - Windows: no advisory lock (documented)
 
 log = logging.getLogger(__name__)
 
-RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # as the dashboard: a run id is also a file name here
 LOCK_NAME = ".lock"
 LEDGER_VERSION = 1
 LEDGER_SUFFIX = ".jsonl"  # a run's ledger file is <ledger_dir>/<run> plus this suffix
 _KIND_MESSAGE = "msg"  # "k" of a record that carries an envelope
 _KIND_ACK = "ack"  # "k" of a record that acks one
-_DIR_MODE = 0o700  # the ledger directory
+LEDGER_DIR_MODE = 0o700  # the ledger directory
 _FILE_MODE = 0o600  # the lock file and the ledger files
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class LedgerRead(NamedTuple):
@@ -132,7 +126,7 @@ def read_ledger(path: Path, *, repair: bool = True) -> LedgerRead:
 
 def _take_lock(directory: Path) -> int | None:
     """Exclusive advisory lock on ``<directory>/.lock``; ``SetupError`` when another process holds it."""
-    directory.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
+    directory.mkdir(parents=True, exist_ok=True, mode=LEDGER_DIR_MODE)
     fd = os.open(directory / LOCK_NAME, os.O_RDWR | os.O_CREAT, _FILE_MODE)
     if fcntl is None:
         return fd
@@ -195,7 +189,7 @@ class FileMessenger(InMemoryMessenger):
 
     # ------------------------------------------------------------------ ledger
     def _path(self, run: str) -> Path:
-        if not RUN_ID.fullmatch(run):
+        if not SAFE_RUN_ID.fullmatch(run):
             raise ValueError(f"invalid run id {run!r}")
         return self.ledger_dir / f"{run}{LEDGER_SUFFIX}"
 
@@ -246,7 +240,7 @@ class FileMessenger(InMemoryMessenger):
     def _append(self, path: Path, record: dict[str, Any]) -> None:
         """One ``write`` of the whole line on an ``O_APPEND`` descriptor: a text-mode file object would split a
         record over its 8 KiB buffer into several writes, each visible to a concurrent reader as a partial line."""
-        path.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=LEDGER_DIR_MODE)
         data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _FILE_MODE)
         try:
@@ -273,7 +267,7 @@ class FileMessenger(InMemoryMessenger):
                 self._take(run, await asyncio.to_thread(read_ledger, path, repair=True))
             seq = self._seq.get(run, 0) + 1
             msg.message_id = str(seq)
-            record = {"v": LEDGER_VERSION, "k": _KIND_MESSAGE, "seq": seq, "ts": _now(),
+            record = {"v": LEDGER_VERSION, "k": _KIND_MESSAGE, "seq": seq, "ts": utc_now(),
                       "env": msg.envelope.model_dump(mode="json")}
             await asyncio.to_thread(self._append, self._path(run), record)
             self._seq[run] = seq
@@ -287,7 +281,7 @@ class FileMessenger(InMemoryMessenger):
             if not msg.acked:
                 async with self._io:
                     if not msg.acked:  # the record first: a failed write leaves the message unacked
-                        record = {"v": LEDGER_VERSION, "k": _KIND_ACK, "ts": _now(), "env_id": env_id}
+                        record = {"v": LEDGER_VERSION, "k": _KIND_ACK, "ts": utc_now(), "env_id": env_id}
                         await asyncio.to_thread(self._append, self._path(run), record)
                         msg.acked = True
             return
@@ -302,5 +296,5 @@ class FileMessenger(InMemoryMessenger):
     async def list_runs(self) -> list[str]:
         names = set(self._runs)
         if self.ledger_dir.is_dir():
-            names |= {p.stem for p in self.ledger_dir.glob(f"*{LEDGER_SUFFIX}") if RUN_ID.fullmatch(p.stem)}
+            names |= {p.stem for p in self.ledger_dir.glob(f"*{LEDGER_SUFFIX}") if SAFE_RUN_ID.fullmatch(p.stem)}
         return sorted(names)  # run ids sort chronologically (rYYYYMMDD-HHMMSS-xxxx)
