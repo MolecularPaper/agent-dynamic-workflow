@@ -29,7 +29,6 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -38,6 +37,7 @@ import yaml
 from aiohttp import web
 from yarl import URL
 
+from adw.clock import utc_now
 from adw.config import (
     CONFIG_PATH,
     DASHBOARD_HOST,
@@ -49,8 +49,10 @@ from adw.config import (
 )
 from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
+from adw.domain.envelope import SAFE_RUN_ID
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.domain.work import USAGE_LIMIT_PAUSE
 from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.service import GitError
@@ -59,7 +61,6 @@ from adw.secrets import SecretStore, secret_names
 log = logging.getLogger(__name__)
 WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
 SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
-RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
 GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
 
 
@@ -266,7 +267,7 @@ class DashboardServer:
 
     async def _known_run(self, run: str) -> bool:
         """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
-        if not RUN_ID.fullmatch(run):
+        if not SAFE_RUN_ID.fullmatch(run):
             raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
         # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
         # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
@@ -301,7 +302,7 @@ class DashboardServer:
                 if run in paused:
                     found.setdefault(run, (pause["provider"], pause["kind"]))
         for run in paused:
-            found.setdefault(run, ("", "usage_limit"))
+            found.setdefault(run, ("", USAGE_LIMIT_PAUSE))
         return found
 
     async def overview(self, request: web.Request) -> web.Response:
@@ -328,16 +329,16 @@ class DashboardServer:
         cfg = self.rt.cfg
         age = 0.0 if self._runs_at is None else time.monotonic() - self._runs_at
         return web.json_response({
-            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "generated_at": utc_now(),
             "runs_age_seconds": round(age, 1),
             "project": cfg.project,
             "config": data.config_summary(cfg),
             "health": health,
             "runs": runs,
             "totals": {"runs": len(runs), "cost_usd": round(sum(r.get("cost_usd", 0) for r in runs), 6),
-                       "in_progress": sum(1 for r in runs if r["state"] == "in_progress"),
-                       "waiting": sum(1 for r in runs if r["state"].startswith(("waiting", "paused"))),
-                       "finished": sum(1 for r in runs if r["state"] == "finished")},
+                       "in_progress": sum(1 for r in runs if r["state"] == data.STATE_IN_PROGRESS),
+                       "waiting": sum(1 for r in runs if r["state"] in data.WAITING_STATES),
+                       "finished": sum(1 for r in runs if r["state"] == data.STATE_FINISHED)},
         })
 
     async def run(self, request: web.Request) -> web.Response:
