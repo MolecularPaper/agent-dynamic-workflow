@@ -20,7 +20,6 @@ from typing import Any
 from aiohttp import web
 
 from adw.config import (
-    CONFIG_PATH,
     DASHBOARD_HOST,
     DASHBOARD_PORT,
     DASHBOARD_TOKEN_ENV,
@@ -28,8 +27,9 @@ from adw.config import (
 )
 from adw.dashboard.context import DashboardContext
 from adw.dashboard.guard import AccessGuard, host_of
-from adw.dashboard.jsonapi import errors_as_json, json_object
+from adw.dashboard.jsonapi import errors_as_json
 from adw.dashboard.routes_actions import ActionRoutes
+from adw.dashboard.routes_app import AppRoutes
 from adw.dashboard.routes_pages import PageRoutes
 from adw.dashboard.routes_settings import SettingsRoutes
 from adw.dashboard.run_list import RunList
@@ -88,6 +88,7 @@ class DashboardServer:
         self._pages = PageRoutes(self._context, self.run_list)
         actions = ActionRoutes(self._context, self.run_list)
         settings = SettingsRoutes(self._context)
+        panel = AppRoutes(self._context)
         self._runner: web.AppRunner | None = None
         guard = AccessGuard(self._context, needs_runtime=_NEEDS_RUNTIME)
         self.app = web.Application(middlewares=[guard.middleware, errors_as_json])
@@ -107,13 +108,13 @@ class DashboardServer:
             web.post("/api/settings", settings.save_settings),
             web.get("/api/secrets", settings.secrets_status),
             web.post("/api/secrets", settings.save_secret),
-            web.get("/api/app/status", self.app_status),
-            web.post("/api/app/project", self.app_project),
-            web.post("/api/app/runtime/start", self.app_start),
-            web.post("/api/app/runtime/stop", self.app_stop),
-            web.post("/api/app/runtime/restart", self.app_restart),
-            web.get("/api/app/browse", self.app_browse),
-            web.post("/api/app/pick-folder", self.app_pick_folder),
+            web.get("/api/app/status", panel.app_status),
+            web.post("/api/app/project", panel.app_project),
+            web.post("/api/app/runtime/start", panel.app_start),
+            web.post("/api/app/runtime/stop", panel.app_stop),
+            web.post("/api/app/runtime/restart", panel.app_restart),
+            web.get("/api/app/browse", panel.app_browse),
+            web.post("/api/app/pick-folder", panel.app_pick_folder),
         ])
 
     def attach(self, runtime, *, live: bool) -> None:
@@ -158,51 +159,3 @@ class DashboardServer:
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
-
-    # ------------------------------------------------------------------ desktop app panel
-    def _app_status(self) -> dict[str, Any]:
-        if self.controller is not None:
-            return self.controller.status()
-        return {"desktop": False, "project": str(self.project_root) if self.project_root else None,
-                "config_exists": bool(self.project_root and (self.project_root / CONFIG_PATH).exists()),
-                "config_ok": True, "config_error": None, "created": [],
-                "runtime": {"state": "running" if self.rt is not None else "stopped",
-                            "mode": "serve" if self.live else "observe", "running": self.rt is not None,
-                            "error": None},
-                "native_dialog": False, "secrets_path": str(self.secrets.path)}
-
-    async def app_status(self, request: web.Request) -> web.Response:
-        status = self._app_status()
-        status["live"] = self.live and self.rt is not None
-        return web.json_response(status)
-
-    def _controller(self):
-        if self.controller is None:
-            raise web.HTTPConflict(text='{"error": "not the desktop application: the project and the runtime are '
-                                        'fixed by the command line (adw serve / adw dashboard)"}',
-                                   content_type="application/json")
-        return self.controller
-
-    async def app_project(self, request: web.Request) -> web.Response:
-        body = await json_object(request)
-        status = await self._controller().open_project(str(body.get("path", "")))
-        return web.json_response({"result": f"project {status['project']} opened"
-                                            + (f" (created {', '.join(status['created'])})" if status["created"] else ""),
-                                 **status})
-
-    async def app_start(self, request: web.Request) -> web.Response:
-        body = await json_object(request)
-        status = await self._controller().start_runtime(body.get("mode"))
-        return web.json_response({"result": "runtime starting", **status})
-
-    async def app_stop(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": "runtime stopped", **await self._controller().stop_runtime()})
-
-    async def app_restart(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": "runtime restarting", **await self._controller().restart_runtime()})
-
-    async def app_browse(self, request: web.Request) -> web.Response:
-        return web.json_response(self._controller().browse(request.query.get("path")))
-
-    async def app_pick_folder(self, request: web.Request) -> web.Response:
-        return web.json_response({"path": await self._controller().pick_folder()})
