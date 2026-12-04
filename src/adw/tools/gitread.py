@@ -12,9 +12,12 @@ from typing import Any
 
 from adw.gitops import naming
 from adw.gitops.service import GitError, GitService
-from adw.tools.base import Tool, ToolDenied, schema
+from adw.tools.base import MAX_LISTED_FILES, NO_FILES, NO_MATCHES, Tool, ToolDenied, schema
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._/@^~-]+$")
+_REVISION_SUFFIX = re.compile(r"[\^~@]")  # where a ref's name ends and a suffix such as ``^``, ``~2`` or ``@{1}`` begins
+_COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")  # an abbreviated or full commit id
+_NO_CHANGES = "(no changes)"
 
 
 def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
@@ -23,13 +26,13 @@ def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
     def check(ref: str) -> str:
         if not ref or ref.startswith("-") or not _SAFE_REF.match(ref) or ".." in ref:
             raise ToolDenied(f"invalid ref {ref!r}")
-        stem = re.split(r"[\^~@]", ref, maxsplit=1)[0]
-        if not (stem.startswith(allowed_prefix) or stem == base_branch or re.fullmatch(r"[0-9a-f]{7,40}", stem)):
+        stem = _REVISION_SUFFIX.split(ref, maxsplit=1)[0]
+        if not (stem.startswith(allowed_prefix) or stem == base_branch or _COMMIT_ID.fullmatch(stem)):
             raise ToolDenied(f"ref {ref!r} is outside this run")
         return ref
 
     async def view_diff(base: str, head: str, path: str = "", stat_only: bool = False) -> str:
-        return await git.diff(check(base), check(head), path or None, stat=stat_only) or "(no changes)"
+        return await git.diff(check(base), check(head), path or None, stat=stat_only) or _NO_CHANGES
 
     async def read_file_at(ref: str, path: str) -> str:
         content = await git.read_file(check(ref), path)
@@ -39,10 +42,10 @@ def gitread_tools(git: GitService, run: str, base_branch: str) -> list[Tool]:
         files = await git.list_files(check(ref))
         if pattern:
             files = [f for f in files if re.search(pattern, f)]
-        return "\n".join(files[:1000]) or "(no files)"
+        return "\n".join(files[:MAX_LISTED_FILES]) or NO_FILES
 
     async def grep_at(ref: str, pattern: str) -> str:
-        return await git.grep(check(ref), pattern) or "(no matches)"
+        return await git.grep(check(ref), pattern) or NO_MATCHES
 
     async def git_log(ref: str, since: str = "") -> str:
         rng = f"{check(since)}..{check(ref)}" if since else check(ref)
