@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from importlib import resources
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
 from adw.errors import SetupError
+from adw.resources import MODEL_CATALOG, packaged_text
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class ModelCatalog:
 
     @classmethod
     def load(cls, extra_path: Path | None = None) -> ModelCatalog:
-        text = resources.files("adw.resources").joinpath("models.yaml").read_text(encoding="utf-8")
+        text = packaged_text(MODEL_CATALOG)
         models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get(_MODELS_KEY, [])]
         catalog = cls(models)
         if extra_path and extra_path.exists():  # operator-edited (see `adw models sync`)
