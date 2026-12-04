@@ -17,7 +17,7 @@ from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.errors import SetupError
 from adw.project import init_project, is_git_root
-from adw.secrets import SecretStore
+from adw.secrets import SecretStore, load_config
 
 if TYPE_CHECKING:
     from adw.messaging.base import Messenger
@@ -34,8 +34,7 @@ ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (gi
 def _config(root: Path) -> AdwConfig:
     """The project configuration, with the secrets saved in the dashboard exported to the environment first
     (they are read from the environment like any other key or token)."""
-    SecretStore().export()
-    return AdwConfig.load(root)
+    return load_config(root, SecretStore())
 
 
 def _root(project: Path) -> Path:
@@ -47,16 +46,14 @@ def _root(project: Path) -> Path:
 
 def _serving(root: Path):
     """Runtime plus the configured messenger serving user commands (``adw serve``, ``adw run``)."""
-    from adw.agents.factory import build_runtime
+    from adw.agents.factory import build_app
     from adw.logging_setup import enable_file
     from adw.messaging.factory import build_messenger
 
     cfg = _config(root)
     enable_file(cfg.log_file(root), cfg.logging.level)
     messenger = build_messenger(cfg, project_root=root)
-    runtime = build_runtime(root, messenger, cfg)
-    messenger.commands = runtime
-    return runtime, messenger
+    return build_app(root, messenger, cfg, serve=True), messenger
 
 
 async def _shutdown(runtime) -> None:
@@ -186,11 +183,11 @@ def dashboard(host: str | None = typer.Option(None, help=f"Bind address (default
     root = _root(project)
 
     async def go() -> None:
-        from adw.agents.factory import build_runtime
+        from adw.agents.factory import build_app
 
         cfg = _config(root)
         messenger = _messenger(root)
-        runtime = build_runtime(root, messenger, cfg, require_providers=False)
+        runtime = build_app(root, messenger, cfg, serve=False)
         await messenger.observe()  # observe only (no /adw commands): agents run in `adw serve`
         server = await _start_dashboard(runtime, host, port, live=False)
         typer.echo("Ctrl+C to stop")
