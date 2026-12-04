@@ -56,14 +56,13 @@
 |---|---|---|---|
 | P3 | 판정 핸들러의 `reply_to` 멱등성 | 재처리 시 같은 SUBMISSION에 두 번 판정하지 않는 가드는 Director(`director.py::on_submission`)에만 있다. 다른 판정 핸들러는 메시지가 ack 전에 두 번 처리되면 LLM 판정을 다시 실행할 수 있다(비용 낭비, 판정 자체는 일관됨). | 핸들러 공통 기반(`orchestration/base.py`)에 "내 REVIEW가 이미 `reply_to`로 존재하면 건너뜀"을 두고, 같은 SUBMISSION 2회 처리 테스트를 역할별로 추가한다. REJECT 경로는 브랜치 리셋을 동반하므로 복구 의미를 먼저 정한다. |
 | P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(09 문서 2절 6항). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
-| P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 고쳐야 한다. | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
+| P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 수정해야 한다. kind의 값은 `llm/base.py`의 `KIND_*` 상수로 선언했고 Python 모듈의 분기는 이 상수를 참조한다(4.4절). | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
 | P3 | 메신저 경계의 오류 유형·재시도 | `ack` 실패 한 번이 메시지를 unacked로 남겨 재개 시 LLM 턴 전체를 다시 실행한다(`runtime.py::_mailbox`). | 전송 계층 예외를 `MessengerError`로 통일하고 `ack`·`post`에 한정된 재시도를 둔다. |
 | P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
 | P3 | 대시보드가 `Runtime` 전체를 요구 | 관찰 전용 모드도 `build_runtime(require_providers=False)`로 실행기·라우터·핸들러를 만든다(`desktop/controller.py::_start`). | 대시보드가 필요로 하는 읽기 인터페이스(`view`, `list_runs`, 설정)를 프로토콜로 분리하고 관찰 모드는 메신저와 git만으로 채운다. |
 | P3 | `Runtime`의 명령 응답 문장 | `answer`·`cancel`·`status`가 슬래시 명령과 대시보드에 그대로 보이는 문장을 만든다(프레젠테이션이 런타임에 있음). | 결과를 구조화된 값으로 돌려주고 문장은 전송 계층·대시보드가 만든다. |
 | P3 | 조립 코드 중복 | `cli.py`와 `desktop/controller.py`가 설정 로드·비밀값 export·메신저·런타임 조립을 각각 수행한다(순서도 다름: CLI는 export 후 load, 컨트롤러는 load 후 export). 메신저 생성은 이번에 `messaging/factory.py`로 합쳤다. | `agents/factory.py`에 `build_app(root, mode)` 하나를 두고 두 진입점이 그것만 호출한다. |
 | P3 | `runtime.py`·`server.py` 분할 | `runtime.py`는 라우팅·수명주기·조직 변경·LLM 호출·git 병합·전달의 6개 책임을, `server.py`는 보안 가드·run API·설정·데스크톱 패널을 한 클래스에 둔다. 이번에 `context.py`·`prompting.py`로 일부를 분리했다. | 책임별 모듈(`orgops.py`, `delivery.py`, `dashboard/routes_*.py`)로 나눈다. 테스트가 `rt._process`·`rt.handlers`에 의존하므로 공개 이름을 먼저 정한다. |
-| P3 | 에이전트 주소·work item 파싱 | `"mgr:"`, `"ldr:"` 등 접두어 리터럴과 `split(":")`·`split("/")`가 7개 파일 12곳에 있다. | `domain/address.py::Address(kind, dept, team, worker)`와 `parse`/`format`을 두고 `spec_for`, `display_name`, 권한 판정이 그것을 쓴다. |
 | P3 | 설정 항목 추가 비용 | 설정 항목 하나를 추가하면 `config.py`, `dashboard/settings.py`(라벨), `data.py::config_summary`, 페이지, 문서 08을 함께 고쳐야 한다. | pydantic 필드의 `description`을 라벨·요약의 단일 출처로 쓰고 `config_summary`는 모델을 순회한다. |
 | P3 | 패키징이 파일 배치에 묶임 | PyInstaller 엔트리가 `src/adw/desktop/app.py`의 사본이고 `agents/prompts/`에 `__init__.py`가 없어 frozen 환경의 `importlib.resources` 동작이 검증되지 않았다. | 프롬프트 디렉터리를 정규 패키지로 만들고 빌드 스크립트가 `adw.desktop.app:main`을 직접 가리키게 한다(Windows·macOS 빌드 PR에서 확인). |
 | P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`, `DashboardServer._summaries`를 직접 호출하고, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
@@ -80,13 +79,11 @@
 | P3 | 도구 오류 표현의 이원화 | `tools/fs.py`·`tools/gitread.py`는 일부 실패를 `"error: ..."` 문자열(모델에는 `is_error=False`)로, 나머지는 `ToolDenied` 예외(`is_error=True`)로 돌려준다. | `ToolError` 예외로 통일한다. `tests/unit/test_tools_and_git.py`의 문자열 단언 2곳과 모델이 보는 `is_error` 값이 바뀌므로 별도 커밋에서 테스트와 함께 바꾼다. |
 | P3 | 원장 payload의 dict 직접 색인 | `director.py`·`division.py`·`team.py`가 REVIEW·PLAN payload를 `dict`로 직접 읽고, 다른 경로는 pydantic으로 재검증한다. 같은 코드가 쓰고 읽으므로 현재 결함은 없다. | payload 스키마(`agents/schemas.py`)의 `model_validate`를 읽기 경로에도 적용한다(5개 모듈 변경). |
 | P3 | 동기 파일 입출력 | `tools/fs.py`의 read/write/edit와 `GitService.files_with_markers`가 이벤트 루프를 막는다. 측정값은 50 MB 파일 기준 0.1초로 3단계에서 고친 `list_files`보다 훨씬 작다. | `asyncio.to_thread`로 감싼다. |
-| P3 | 프로바이더별 일시 오류 판정 불일치 | 4개 프로바이더가 재시도 대상 상태 코드를 각각 정한다(OpenAI 어댑터는 408/409/529 `APIStatusError`를 재시도하지 않음). | `llm/base.py`에 `is_transient_status(code)` 하나를 두고 공유한다. |
+| P3 | 프로바이더별 일시 오류 판정 불일치 | Anthropic, Claude Code, Gemini 어댑터는 `llm/base.py`의 `is_retryable_status`로 재시도할 상태 코드를 판정한다(4.4절). OpenAI 호환 어댑터는 SDK의 예외 클래스로 분류하므로 408과 409 응답을 재시도하지 않는다(`llm/openai_compat_provider.py`의 `complete`). | OpenAI 호환 어댑터도 `APIStatusError`의 상태 코드를 `is_retryable_status`로 판정한다. 재시도 대상이 늘어나는 동작 변경이므로 테스트와 함께 별도 커밋으로 변경한다. |
 | P3 | 대시보드 페이지의 전체 재렌더 | 5초마다 `innerHTML` 전체 교체와 리스너 재바인딩. 이번에 `load()` 중복 실행 방지와 `S.refresh` 선언만 반영했다. | 4절 "대시보드 단일 페이지 구조" 항목과 함께 처리한다. verdict 칩·option 목록·dirty 표시 템플릿 헬퍼 추출 포함. |
-| P3 | 잘림 길이 리터럴 | `[:1500]`이 30곳, 그 외 4000·800·2000 등 잘림 상수가 모듈별로 흩어져 있다. `Runtime.send`에서 일괄 잘라내면 ESCALATION·ERROR·STATUS 요약(현재 첨부로 전송)의 동작이 바뀐다. | `domain/envelope.py`에 `SUMMARY_CHARS` 상수를 두고 호출부가 그것을 쓴다(동작 불변). |
 | P3 | 내부 API의 타입 주석 | pyright strict 기준 매개변수 타입 누락 21건, 제네릭 인자 누락 16건(핸들러 `__init__(rt)`, `apply_org(mutate)`, `server.py`의 `runtime`/`controller`, `asyncio.Task` 등). | 경계 시그니처부터 주석을 채우고 `pyproject.toml`의 pyright 설정을 `standard`에서 단계적으로 올린다. |
 | P3 | 시간 기반 테스트 | `tests/unit/test_dashboard.py`의 `sleep` 기반 순서 의존 2곳(그 외 `sleep` 사용은 상한이 있는 폴링으로 확인됨). | `asyncio.Event` 기반 동기화로 바꾼다. |
 | P3 | 테스트 품질 | `pytest.raises`에 `match`가 없는 단언, 공개 함수 중 테스트가 없는 경로(`health()`의 live 경로, `org_of`), 비공개 멤버 조작(4절 항목과 동일). | 부정 경로 테스트를 보강하고 `match`를 채운다. |
-| P3 | Discord 상수 | `discord_transport.py`의 1990(본문 상한), 60(게이트웨이 준비 대기 초), 10080(스레드 자동 보관 분) 리터럴. | 이름 있는 상수로 둔다. |
 | P3 | 팀에 Worker가 없는 경우 | `team.py`의 충돌 해결 과제 생성이 `team.workers[0]`을 읽는다. 조직 모델이 Worker 없는 팀을 허용하는지에 따라 `IndexError` 가능성이 있다(두 감사자 모두 범위 밖으로 표시). | `OrgRegistry.add_team`이 최소 1명을 보장하는지 확인하고, 아니면 `WORKER_PROPOSAL` 경로로 돌린다. |
 
 ### 4.2 6단계(문서) 검증에서 미룬 항목
@@ -109,3 +106,15 @@
 | P3 | Windows 원장 락 | `fcntl`이 없어 두 번째 서빙 프로세스를 거부하지 못한다. | `msvcrt.locking` 또는 lock 파일의 pid 검사. |
 | P3 | 정지 중인 run의 상태 표시 | run 하나가 두 프로바이더를 기다리면 개요 행은 첫 정지만 보여 준다(`_paused_providers`). | 행에 정지 목록 전체를 둔다. |
 | P3 | 쿨다운 실패의 오류 목록 누적 | 재시도 소진마다 `Runtime.errors`에 항목이 남아(ERROR 메시지와 별도) 장기 운영에서 목록이 자동 회복된 오류로 채워진다. | 자동 회복된 항목은 다음 성공 시 제거하거나 별도 집계로 뺀다. |
+
+### 4.4 코드 규칙 적용 리팩토링(2026-12-04)에서 처리한 항목
+CLAUDE.md의 코드 규칙(re-export 금지, 코드 일관성, 하드코딩 금지)을 적용하면서 4절과 4.1절의 항목 가운데 다음을 처리했다.
+원장과 Discord에 기록되는 문자열 값은 변경하지 않았다.
+
+| 항목 | 처리 내용 | 근거 |
+|---|---|---|
+| 에이전트 주소·work item 파싱(4절) | 주소와 팀 unit의 상수·조립·파싱 함수를 `domain/address.py`에, work item id의 조립·파싱 함수를 `domain/work.py`에 두고 나머지 모듈이 호출한다. 제안한 `Address` 클래스 대신 함수로 구현했다. | `tests/unit/test_address.py`, `tests/unit/test_work_items.py` |
+| 프로바이더 kind 레지스트리(4절) | kind의 값을 `llm/base.py`의 `KIND_*` 상수로 선언했다. kind별 분기를 표 하나로 통합하는 과제는 4절에 남아 있다. | `tests/unit/test_config_edge_cases.py`의 `test_the_named_kinds_are_the_values_the_configuration_accepts` |
+| 프로바이더별 일시 오류 판정 불일치(4.1절) | Anthropic, Claude Code, Gemini 어댑터가 `llm/base.py`의 `is_retryable_status`를 함께 사용한다. OpenAI 호환 어댑터의 차이는 4.1절에 남아 있다. | `tests/unit/test_llm_consistency.py` |
+| 잘림 길이 리터럴(4.1절) | 요약 길이는 `domain/envelope.py`의 `SUMMARY_CHARS`로, 그 밖의 길이는 사용하는 모듈의 이름을 붙인 상수로 선언했다. | `grep -rnE "\[:[0-9]{2,}\]" src/adw`의 결과가 0건이다(2026-12-04). |
+| Discord 상수(4.1절) | `messaging/discord_transport.py`의 `_REPLY_LIMIT`, `_READY_TIMEOUT`, `_AUTO_ARCHIVE_MINUTES`로 선언했다. | `tests/unit/test_messaging_consistency.py` |
