@@ -1,14 +1,17 @@
 """HTTP server of the admin dashboard (aiohttp, which discord.py already depends on).
 
-Endpoints: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``, and
-the actions ``POST /api/runs`` (start), ``/api/runs/{run}/answer|cancel|resume``. Actions go through the
-same ``Runtime`` methods as the slash commands, so they are messenger posts like everything else.
-``/api/settings`` reads and writes ``.adw/config.yaml`` and ``/api/secrets`` the secret store (status
-only, never values); ``/api/app/*`` is the desktop application's panel (project, runtime start/stop).
-The server can run without a runtime (the desktop app before a project is configured): the endpoints
-above that need one answer 409 until ``attach()`` is called.
+This module holds the server's lifecycle (``start``, ``stop``), the runtime it serves (``attach``, ``detach``)
+and the route table. The handlers are in the route groups:
 
-The checks a request passes before it reaches one of these endpoints are in ``guard.py``.
+- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``
+- ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
+  ``/api/runs/{run}/answer|cancel|resume|redeliver``
+- ``routes_settings.py``: ``/api/settings`` and ``/api/secrets``
+- ``routes_app.py``: ``/api/app/*``, the desktop application's panel
+
+A request passes the checks in ``guard.py`` before it reaches a handler, and ``jsonapi.py`` turns a handler's
+exception into a JSON error. The server can run without a runtime (the desktop app before a project is
+configured): the paths in ``_NEEDS_RUNTIME`` answer 409 until ``attach()`` is called.
 """
 
 from __future__ import annotations
