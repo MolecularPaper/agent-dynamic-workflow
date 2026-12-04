@@ -113,6 +113,21 @@ def test_branch_names_never_collide():
         naming.dept_branch("r1", "W1/Bad Name")
 
 
+def test_branch_names_and_their_refs_keep_their_form():
+    assert naming.run_prefix("r1") == "adw/r1/"
+    assert naming.base_branch("r1") == "adw/r1/_base"
+    assert naming.dept_branch("r1", "W1/develop") == "adw/r1/develop.w1/_dept"
+    assert naming.team_branch("r1", "W1/develop/core") == "adw/r1/develop.w1/core/_team"
+    assert naming.worker_branch("r1", "W1/develop/core/K1", "alice") == "adw/r1/develop.w1/core/alice.k1"
+    assert all(naming.base_branch(run).startswith(naming.BRANCH_NAMESPACE) for run in ("r1", "20261204-0001"))
+    for bad_run in ("Bad Run", "a..b", "x.lock", ""):
+        with pytest.raises(ValueError):
+            naming.dept_branch(bad_run, "W1/develop")
+    assert naming.branch_ref("adw/r1/_base") == "refs/heads/adw/r1/_base"
+    assert naming.branch_of("refs/heads/adw/r1/_base") == "adw/r1/_base"
+    assert naming.branch_of("refs/tags/v1") is None and naming.branch_of("adw/r1/_base") is None
+
+
 async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
     for b in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
               naming.team_branch("r1", "W1/develop/core"), naming.worker_branch("r1", "W1/develop/core/K1", "a")):
