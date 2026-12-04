@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from adw.domain.address import RUNTIME
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage, Verdict
 
 STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, MsgType.REVIEW})
@@ -22,10 +23,43 @@ STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, M
 # REVIEW envelopes carry payload["scope"]: "work" (default) reviews a submission and changes the
 # work item's state; "plan", "proposal" and "org" reviews do not.
 WORK_SCOPE = "work"
+PLAN_SCOPE = "plan"  # a Manager's review of its Planner's plan
+PROPOSAL_SCOPE = "proposal"  # a review of a TEAM_PROPOSAL or a WORKER_PROPOSAL
+ORG_SCOPE = "org"  # the Director's review of HR's ORG_PROPOSAL
+
+# TASK envelopes carry payload["kind"]: "work" (default) is a task of the team's plan; a "conflict" task has
+# the Worker resolve a merge that failed, a "sync" task has it take in the team branch before it goes on.
+WORK_TASK = "work"
+CONFLICT_TASK = "conflict"
+SYNC_TASK = "sync"
+
+# ARBITRATION envelopes carry payload["decision"]: what the superior ruled when a reviewer's rounds were spent.
+ACCEPT_RULING = "accept"  # the work is taken as it is
+REVISE_RULING = "revise"  # one more set of feedback rounds, with binding instructions
+REDO_RULING = "redo"  # the attempt is discarded and the item is issued again
+
+# QUESTION envelopes carry payload["kind"].
+CLARIFICATION_QUESTION = "clarification"  # the Director needs the directive made clearer (default)
+BUDGET_QUESTION = "budget"  # the run's budget is spent; the answer may raise it
+
+# Records the runtime writes itself carry payload["kind"]. Of an ERROR:
+HANDLER_ERROR = "handler"  # a handler failed for a reason other than its provider
+PROVIDER_ERROR = "provider"  # the provider of the recipient failed
+# Of a STATUS:
+REDELIVER_STATUS = "redeliver"  # the operator had a dead letter dispatched again
+REASSIGN_STATUS = "reassign"  # agents were moved off a blocked model
+USAGE_LIMIT_PAUSE = "usage_limit"  # a provider waits for a plan's usage limit to reset
+RETRY_PAUSE = "retry"  # a provider waits out a cooldown after it kept failing
+PAUSE_KINDS = (USAGE_LIMIT_PAUSE, RETRY_PAUSE)  # the kinds that record a provider pause
+LIMIT_LIFTED = "usage_limit_lifted"  # the operator ended a usage-limit pause before its time
 
 
 def scope_of(env: Envelope) -> str:
     return str(env.payload.get("scope", WORK_SCOPE))
+
+
+def task_kind(env: Envelope) -> str:
+    return env.payload.get("kind", WORK_TASK)
 
 
 def proposal_subject(env: Envelope) -> str | None:
@@ -164,10 +198,10 @@ class RunView:
         for e in self.envelopes:
             if e.work_item != work_item:
                 continue
-            if e.type == MsgType.WORK_ORDER or (e.type == MsgType.TASK and e.payload.get("kind", "work") == "work"):
+            if e.type == MsgType.WORK_ORDER or (e.type == MsgType.TASK and task_kind(e) == WORK_TASK):
                 feedbacks = revises = 0
             elif e.type == MsgType.ARBITRATION and e.payload.get("reviewer") == reviewer:
-                if e.payload.get("decision") == "revise":
+                if e.payload.get("decision") == REVISE_RULING:
                     feedbacks, revises = 0, revises + 1
             elif (e.type == MsgType.REVIEW and e.sender == reviewer and scope_of(e) == WORK_SCOPE
                   and "conflict" not in e.payload):
@@ -232,11 +266,11 @@ class RunView:
         last redelivery (a runtime STATUS of kind ``redeliver`` starts the count again)."""
         out: dict[str, dict[str, Any]] = {}
         for e in self.envelopes:
-            if e.sender != "runtime":
+            if e.sender != RUNTIME:
                 continue
-            if e.type == MsgType.STATUS and e.payload.get("kind") == "redeliver":
+            if e.type == MsgType.STATUS and e.payload.get("kind") == REDELIVER_STATUS:
                 out.pop(str(e.payload.get("message_id")), None)
-            elif e.type == MsgType.ERROR and e.payload.get("kind") == "handler" and e.reply_to:
+            elif e.type == MsgType.ERROR and e.payload.get("kind") == HANDLER_ERROR and e.reply_to:
                 entry = out.setdefault(e.reply_to, {"attempts": 0, "dead": False, "error": ""})
                 entry["attempts"] += 1
                 entry["dead"] = bool(e.payload.get("dead_letter"))
