@@ -39,10 +39,10 @@ from adw.tools.fs import EDIT_FILE, REVERT_FILE, WRITE_FILE
 
 log = logging.getLogger(__name__)
 
-FILE_WRITE_TOOLS = frozenset({WRITE_FILE, EDIT_FILE})  # the tools a Worker puts a file into its worktree with
+_FILE_WRITE_TOOLS = frozenset({WRITE_FILE, EDIT_FILE})  # the tools a Worker puts a file into its worktree with
 
 
-COMMANDS = "commands_recorded"  # in a Worker's SUBMISSION: its commands of the round as the tool layer saw them
+_COMMANDS = "commands_recorded"  # in a Worker's SUBMISSION: its commands of the round as the tool layer saw them
 MAX_COMMANDS = 60
 _RESOLUTION_TASKS = (CONFLICT_TASK, SYNC_TASK)  # tasks that resolve a merge: their paths do not bind them
 _INCOMPLETE = "incomplete"  # ``outcome`` in the SUBMISSION of work the Worker could not finish
@@ -64,7 +64,7 @@ def recorded_commands(ran: list[dict[str, str]]) -> list[str]:
     return lines if len(lines) <= MAX_COMMANDS else [f"({len(lines) - MAX_COMMANDS} earlier commands left out)", *lines[-MAX_COMMANDS:]]
 
 
-def scope_error(paths: list[str], outside: list[str]) -> str:
+def _scope_error(paths: list[str], outside: list[str]) -> str:
     """What a Worker is told when its worktree holds changes outside the paths of its task. The files to undo
     come first and by name: a Worker that read the earlier wording ("outside the paths of this task [its path]:
     [the files]") undid its own deliverable, six attempts in a row."""
@@ -271,10 +271,10 @@ class LeaderAgent(AgentHandler):
             return
         prompt = render(f"Worker result for task {kwi}. Review it.", [
             ("Task", task.payload if task else None),
-            ("Submission (the worker's own account)", {k: v for k, v in env.payload.items() if k != COMMANDS}),
+            ("Submission (the worker's own account)", {k: v for k, v in env.payload.items() if k != _COMMANDS}),
             ("Commands the worker ran in this round, as the runtime recorded them (anything it quotes from a "
              "command that is not here was not produced by running it)",
-             (env.payload[COMMANDS] or "none: the worker ran no command in this round") if COMMANDS in env.payload else None),
+             (env.payload[_COMMANDS] or "none: the worker ran no command in this round") if _COMMANDS in env.payload else None),
             ("Paths the worker may change (the runtime refuses a submission that changes anything else; to let it "
              "change another file, list the file in `add_paths`)", task_paths(view, kwi) or None),
             ("Unfinished work", "The worker ran out of steps and did not finish or verify this. Judge the branch "
@@ -441,7 +441,7 @@ class WorkerAgent(AgentHandler):
                 removed, outside = await self.outside_scope(env.to, worktree, paths)
                 byproducts.extend(f for f in removed if f not in byproducts)
                 if outside:
-                    return scope_error(paths, outside)
+                    return _scope_error(paths, outside)
             return None
 
         prompt = render(f"Task {kwi}.", [
@@ -461,7 +461,7 @@ class WorkerAgent(AgentHandler):
         head = commit or await self.rt.git.rev(branch)
         await self.rt.send(env.run, MsgType.SUBMISSION, env.to, task.sender, work_item=kwi, reply_to=env.id,
                            branch=branch, usage=usage, summary=result.summary[:SUMMARY_CHARS],
-                           payload={**result.model_dump(), "commit": head, COMMANDS: recorded_commands(ran),
+                           payload={**result.model_dump(), "commit": head, _COMMANDS: recorded_commands(ran),
                                     **({"byproducts_removed": byproducts[:_BYPRODUCTS_REPORTED]}
                                        if byproducts else {})})
 
@@ -480,7 +480,7 @@ class WorkerAgent(AgentHandler):
         if not changed:
             return [], []
         written = {normalize_path(target) for who, tool, target in self.rt.audit.entries
-                   if who == agent and tool in FILE_WRITE_TOOLS}
+                   if who == agent and tool in _FILE_WRITE_TOOLS}
         untracked = set(await self.rt.git.untracked_files(worktree))
         removed = [f for f in changed if f in untracked and f not in written]
         for name in removed:
