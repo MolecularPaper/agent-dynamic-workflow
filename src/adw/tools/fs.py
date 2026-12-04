@@ -10,14 +10,25 @@ from pathlib import Path
 
 from adw.domain.org import RUNTIME_OWNED_PATHS
 from adw.tools import pictures
-from adw.tools.base import Tool, ToolDenied, schema
+from adw.tools.base import MAX_LISTED_FILES, NO_FILES, NO_MATCHES, Tool, ToolDenied, schema
+
+_GIT_DIR = ".git"
+_GIT_SHORT_NAME = "git~"  # start of the 8.3 name Windows gives the directory (``GIT~1``)
+_READ_LIMIT = 400  # lines ``read_file`` returns unless the caller asks for another number
+_GREP_LIMIT = 500  # matches after which ``grep`` stops reading further files
+_EMPTY_FILE = "(empty file)"
 
 
 def _is_git_dir(name: str) -> bool:
     """`.git` as case-insensitive filesystems and Windows path normalization see it
     (`.GIT`, `.git.`, `.git `, the 8.3 name `GIT~1`)."""
     folded = name.casefold().rstrip(". ")
-    return folded == ".git" or folded.startswith("git~")
+    return folded == _GIT_DIR or folded.startswith(_GIT_SHORT_NAME)
+
+
+def _missing(path: str) -> str:
+    """The answer of a file tool asked about a file that is not there."""
+    return f"error: {path} does not exist"
 
 
 class Sandbox:
@@ -58,18 +69,18 @@ class Sandbox:
 def fs_tools(root: Path, writable: bool) -> list[Tool]:
     box = Sandbox(root)
 
-    async def read_file(path: str, offset: int = 0, limit: int = 400) -> str:
+    async def read_file(path: str, offset: int = 0, limit: int = _READ_LIMIT) -> str:
         f = box.resolve(path)
         if not f.is_file():
-            return f"error: {path} does not exist"
+            return _missing(path)
         lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         chunk = lines[offset: offset + limit]
-        return "\n".join(f"{i + offset + 1:>5}| {line}" for i, line in enumerate(chunk)) or "(empty file)"
+        return "\n".join(f"{i + offset + 1:>5}| {line}" for i, line in enumerate(chunk)) or _EMPTY_FILE
 
     async def list_files(pattern: str = "*") -> str:
         files = await asyncio.to_thread(box.iter_files)
         names = [rel for rel, _ in files if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(Path(rel).name, pattern)]
-        return "\n".join(names[:1000]) or "(no files)"
+        return "\n".join(names[:MAX_LISTED_FILES]) or NO_FILES
 
     async def grep(pattern: str, glob: str = "*") -> str:
         try:
@@ -88,11 +99,11 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
                             hits.append(f"{rel}:{n}: {line}")
                 except UnicodeDecodeError:
                     continue
-                if len(hits) > 500:
+                if len(hits) > _GREP_LIMIT:
                     break
             return hits
 
-        return "\n".join(await asyncio.to_thread(search)) or "(no matches)"
+        return "\n".join(await asyncio.to_thread(search)) or NO_MATCHES
 
     async def view_image(path: str) -> str:
         try:
@@ -102,7 +113,7 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
             return (f"error: {exc}. This tool reads files inside the repository only: have the program write the "
                     "picture there (for example `build/shot.ppm`) and pass that relative path.")
         if not f.is_file():
-            return f"error: {path} does not exist"
+            return _missing(path)
         return await asyncio.to_thread(pictures.view, f, path)
 
     async def write_file(path: str, content: str) -> str:
@@ -114,7 +125,7 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
     async def edit_file(path: str, old: str, new: str) -> str:
         f = box.resolve(path, write=True)
         if not f.is_file():
-            return f"error: {path} does not exist"
+            return _missing(path)
         text = f.read_text(encoding="utf-8")
         count = text.count(old)
         if count != 1:
@@ -125,7 +136,7 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
     async def delete_file(path: str) -> str:
         f = box.resolve(path, write=True)
         if not f.is_file():
-            return f"error: {path} does not exist"
+            return _missing(path)
         f.unlink()
         return f"deleted {path}"
 
@@ -145,7 +156,7 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
             code, out = await git("checkout", "HEAD", "--", rel)
             return f"reverted {path} to the committed version" if code == 0 else f"error: {out}"
         if not f.exists():
-            return f"error: {path} does not exist"
+            return _missing(path)
         await git("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", rel)
         f.unlink()
         return f"removed {path} (it was new in this task)"
