@@ -11,6 +11,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any, Literal
 
 
@@ -56,6 +57,13 @@ def keep_pictures(source: str, text: str) -> str:
 # Key a provider puts in ``ToolCall.arguments`` (with the raw text as value) when the model's arguments were
 # not valid JSON; the executor turns it into a tool error the model can correct (I-10).
 INVALID_JSON = "__invalid_json__"
+# Text sent in place of an assistant turn that has neither text nor tool calls (the APIs reject empty content).
+EMPTY_TURN_TEXT = "(no text)"
+# ``Completion.stop_reason`` values. A request the model declined ends with STOP_REFUSAL in Claude's API; the
+# other two are written by the adapters whose API names no stop reason of its own.
+STOP_REFUSAL = "refusal"
+STOP_END_TURN = "end_turn"
+STOP_TOOL_USE = "tool_use"
 
 
 @dataclass
@@ -148,6 +156,19 @@ class TurnLimitError(LLMError):
 
 class RefusalError(LLMError):
     """The model (or its safety classifiers) declined the request."""
+
+
+# API statuses a repeated call can clear on any provider: the request timed out, or conflicted with another one.
+# Server errors (5xx, Anthropic's 529 "overloaded" among them) are retried as well: see ``is_retryable_status``.
+RETRYABLE_STATUSES = frozenset({HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.CONFLICT})
+# The login or the key was rejected. What follows is the provider's own decision: leave the routing, or wait.
+REJECTED_CREDENTIAL_STATUSES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
+
+
+def is_retryable_status(status: int, also: frozenset[int] = frozenset()) -> bool:
+    """Whether a call that failed with this API status is retried: a server error, one of ``RETRYABLE_STATUSES``,
+    or a status the calling provider retries besides those (``also``)."""
+    return status >= HTTPStatus.INTERNAL_SERVER_ERROR or status in RETRYABLE_STATUSES or status in also
 
 
 RETRY_HINTS = (
