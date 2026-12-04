@@ -68,9 +68,8 @@ def git_version(text: str | None = None) -> tuple[int, ...] | None:
 
 
 def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> None:
-    """Refuse to start on a git that cannot merge. The third test run was started on Ubuntu 22.04's git 2.34:
-    the organization planned and worked for an hour, then every merge of a Worker's result failed, 81 times,
-    and the run stopped with eleven undeliverable messages. Nothing had checked the version."""
+    """Refuse to start on a git that cannot merge: on an older git a run plans and works, and fails only when
+    the first result of a Worker is merged."""
     version = found if found is not None or not probe else git_version()
     if version is None:
         raise SetupError("`git` was not found or did not answer `git --version`; ADW needs git "
