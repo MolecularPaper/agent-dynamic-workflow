@@ -7,7 +7,8 @@ import pytest
 import yaml
 
 from adw import secrets
-from adw.config import SECRET_HINTS, AdwConfig, ProviderConfig, SetupError
+from adw.config import SECRET_HINTS, AdwConfig, ProviderConfig
+from adw.errors import SetupError
 from adw.secrets import SecretStore, secret_names
 
 
