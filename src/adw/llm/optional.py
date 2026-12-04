@@ -14,6 +14,8 @@ import importlib.util
 import logging
 from collections.abc import Callable
 
+from adw.llm.base import KIND_CLAUDE_CODE, KIND_GEMINI
+
 log = logging.getLogger(__name__)
 
 FindSpec = Callable[[str], object | None]
@@ -21,8 +23,8 @@ Probe = Callable[[str], bool]
 
 # import name, the extra that installs it, the provider kind it enables
 OPTIONAL_SDKS: tuple[tuple[str, str, str], ...] = (
-    ("claude_agent_sdk", "claude-code", "claude_code"),
-    ("google.genai", "gemini", "gemini"),
+    ("claude_agent_sdk", "claude-code", KIND_CLAUDE_CODE),
+    ("google.genai", "gemini", KIND_GEMINI),
 )
 
 
