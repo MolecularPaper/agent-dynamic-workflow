@@ -14,10 +14,11 @@ from adw.resources import EXAMPLE_CONFIG, packaged_text
 # go through HR and the Director, and the configuration (command allow list, sandbox, checks) and the model
 # catalog (prices, scores) are the operator's.
 RUNTIME_OWNED_PATHS = (REGISTRY_PATH, CONFIG_PATH, MODELS_PATH)
+GIT_DIR = ".git"  # what a folder holds when it is the root of a git working tree
 
 
 def is_git_root(path: Path) -> bool:
-    return (path / ".git").exists()
+    return (path / GIT_DIR).exists()
 
 
 def init_project(root: Path) -> list[str]:
