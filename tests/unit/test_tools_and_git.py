@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
 
+from adw.config import ToolsConfig
 from adw.domain.org import Role
 from adw.errors import SetupError
 from adw.gitops import naming
@@ -87,6 +89,11 @@ async def test_only_workers_get_write_tools(git: GitService, repo: Path):
         {"command": "pytest | cat", "outcome": "refused, not run: shell operators are not allowed; pass a single command"}]
     await worker.call("run_command", {"command": "python -c raise(SystemExit(3))"})
     assert worker.commands[-1] == {"command": "python -c raise(SystemExit(3))", "outcome": "exit code 3"}
+
+
+def test_a_toolbox_runs_commands_with_the_configured_default_timeout_unless_told_otherwise():
+    default = inspect.signature(toolbox_for).parameters["command_timeout"].default
+    assert default == ToolsConfig().command_timeout
 
 
 async def test_gitread_restricts_refs(git: GitService):
