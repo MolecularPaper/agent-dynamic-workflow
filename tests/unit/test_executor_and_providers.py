@@ -16,6 +16,15 @@ from adw.llm.fake_provider import FakeProvider
 CAT = ModelCatalog([ModelInfo(id="m", provider="fake", performance_score=50, price_in=1, price_out=2)])
 
 
+def test_an_executor_built_without_limits_uses_the_workflow_defaults():
+    from adw.config import WorkflowConfig
+
+    ex, wf = AgentExecutor({}, CAT), WorkflowConfig()
+    assert (ex.max_turns, ex._max_parallel) == (wf.max_agent_turns, wf.max_parallel_llm) == (40, 8)
+    assert (ex.tool_repeat_limit, ex.tool_idle_limit) == (wf.tool_repeat_limit, wf.tool_idle_limit) == (3, 30)
+    assert ex.retry_delays == (2, 4, 8, 16) and ex.max_retry_wait == 60.0
+
+
 async def test_executor_retries_invalid_submission_and_reports_cost():
     def responder(req, step):
         if step == 0:
