@@ -23,7 +23,7 @@ from adw.errors import SetupError
 from adw.llm.optional import installed_sdks
 from adw.paths import adw_home
 from adw.project import init_project, is_git_root
-from adw.secrets import SecretStore
+from adw.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
 MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
@@ -164,13 +164,13 @@ class AppController:
         return self.status()
 
     async def _start(self) -> None:
-        from adw.agents.factory import build_runtime
+        from adw.agents.factory import build_app
 
         assert self.project is not None
         messenger = None
         try:
-            cfg = AdwConfig.load(self.project)
-            self.secrets.export()  # a SetupError here ends the start like any other (shown as the runtime error)
+            # a SetupError here ends the start like any other (shown as the runtime error)
+            cfg = load_config(self.project, self.secrets)
             from adw.logging_setup import disable_file, enable_file
 
             disable_file(self._log_handler)
@@ -186,12 +186,10 @@ class AppController:
                 await self._drop_kept()
                 messenger = self._messenger_factory(cfg, self.mode)
             self._kept, self._messenger_key = None, key
-            runtime = build_runtime(self.project, messenger, cfg, require_providers=self.mode == "serve")
+            runtime = build_app(self.project, messenger, cfg, serve=self.mode == "serve")
             if self.mode == "serve":
-                messenger.commands = runtime
                 await runtime.start()
             else:
-                messenger.commands = None  # no serving runtime behind this transport any more
                 await messenger.observe()
         except asyncio.CancelledError:  # stop_runtime() during a slow Discord login: no client task left behind
             await self._close_quietly(messenger)
