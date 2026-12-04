@@ -5,18 +5,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import typer
 import yaml
 
-from adw.config import AdwConfig
+from adw.config import DASHBOARD_HOST, DASHBOARD_PORT, AdwConfig
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.errors import SetupError
-from adw.project import init_project
+from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ def _config(root: Path) -> AdwConfig:
 
 def _root(project: Path) -> Path:
     root = project.resolve()
-    if not (root / ".git").exists():
+    if not is_git_root(root):
         raise typer.BadParameter(f"{root} is not a git repository root")
     return root
 
@@ -87,15 +87,22 @@ async def _observing(root: Path, run_id: str) -> AsyncIterator[Messenger]:
         await messenger.close()
 
 
+@contextlib.contextmanager
+def _setup_errors_end_the_command() -> Iterator[None]:
+    """Configuration and startup problems end a command with one line and exit 1."""
+    try:
+        yield
+    except SetupError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
 def _reports_setup_errors(command):
-    """Synchronous commands: configuration problems end them with one line and exit 1, like ``_run``."""
+    """Synchronous commands report configuration problems like ``_run``."""
     @functools.wraps(command)
     def wrapper(*args, **kwargs):
-        try:
+        with _setup_errors_end_the_command():
             return command(*args, **kwargs)
-        except SetupError as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(1) from exc
     return wrapper
 
 
@@ -127,11 +134,8 @@ async def _known_run(messenger, run_id: str) -> None:
 
 def _run(coro) -> None:
     """Run a command's coroutine; configuration and startup problems end it with one line and exit 1."""
-    try:
+    with _setup_errors_end_the_command():
         asyncio.run(coro)
-    except SetupError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(1) from exc
 
 
 @app.callback()
@@ -172,8 +176,8 @@ def serve(project: Path = ProjectOpt,
 
 
 @app.command()
-def dashboard(host: str | None = typer.Option(None, help="Bind address (default: dashboard.host, 127.0.0.1)"),
-              port: int | None = typer.Option(None, help="Port (default: dashboard.port, 8765)"),
+def dashboard(host: str | None = typer.Option(None, help=f"Bind address (default: dashboard.host, {DASHBOARD_HOST})"),
+              port: int | None = typer.Option(None, help=f"Port (default: dashboard.port, {DASHBOARD_PORT})"),
               project: Path = ProjectOpt) -> None:
     """Serve the admin page from the Discord history and git without running agents.
 
@@ -202,7 +206,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def desktop(ctx: typer.Context,
             project: Path | None = typer.Option(None, "--project", "-C", help="Git repository to open (default: the last one)"),
-            port: int = typer.Option(8765, help="Loopback port (0 = any free port)"),
+            port: int = typer.Option(DASHBOARD_PORT, help="Loopback port (0 = any free port)"),
             browser: bool = typer.Option(False, "--browser", help="Use the system browser instead of a window")) -> None:
     """Run the dashboard as a desktop application: project choice, settings, API keys and the runtime
     are all managed from the page (a window with the `desktop` extra, otherwise the system browser)."""
@@ -354,13 +358,13 @@ def models_list(project: Path = ProjectOpt) -> None:
 @_reports_setup_errors
 def models_sync(project: Path = ProjectOpt) -> None:
     """Discover model ids from every available provider and add unknown ones (unscored) to .adw/models.yaml."""
-    from adw.agents.factory import build_providers, load_catalog
+    from adw.agents.factory import build_providers, catalog_file, load_catalog
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
     providers = build_providers(cfg, catalog)
-    path = root / (cfg.models.catalog_path or ".adw/models.yaml")
+    path = catalog_file(cfg, root)
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = data if isinstance(data, dict) else {}  # load_catalog above already rejected other shapes
     data["models"] = data.get("models") or []  # the operator may have emptied or dropped the list
@@ -391,15 +395,14 @@ def models_sync(project: Path = ProjectOpt) -> None:
 @_reports_setup_errors
 def models_check(project: Path = ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
-    from adw.agents.factory import build_providers, load_catalog
-    from adw.llm.router import ModelRouter, NoEligibleModel
+    from adw.agents.factory import build_providers, build_router, load_catalog
+    from adw.llm.router import NoEligibleModel
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = set(build_providers(cfg, catalog))  # what the runtime gets: a provider whose extra is missing is out
-    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy,
-                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
+    router = build_router(cfg, catalog, available)
     reg = root / REGISTRY_PATH
     org = OrgRegistry.from_yaml(reg.read_text(encoding="utf-8")) if reg.exists() else default_registry()
     if not available:
