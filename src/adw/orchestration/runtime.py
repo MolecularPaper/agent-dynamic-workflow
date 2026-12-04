@@ -73,8 +73,8 @@ from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
-SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
+_AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
+_SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
 _HEALTH_ERRORS = 50  # newest errors of this process that health() reports
 _IDLE_POLL_SECONDS = 0.01  # idle(): time between two looks at the mailboxes
 _IDLE_SETTLE_SECONDS = 0.05  # idle(): how long the mailboxes must stay empty
@@ -87,7 +87,7 @@ _RETRY_NOTE: contextvars.ContextVar[str | None] = contextvars.ContextVar("adw_re
 
 
 # Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
-HANDLERS = {
+_HANDLERS = {
     DIRECTOR: DirectorAgent, HR: HRAgent, KIND_DIVISION: DivisionAgent,
     KIND_MANAGER: ManagerAgent, KIND_PLANNER: PlannerAgent, KIND_LEADER: LeaderAgent, KIND_WORKER: WorkerAgent,
 }
@@ -105,7 +105,7 @@ class Runtime:
         self.pr_creator = pr_creator
         self.mirror = mirror
         self.audit = audit or ToolAudit()
-        self.handlers = {prefix: cls(self) for prefix, cls in HANDLERS.items()}
+        self.handlers = {prefix: cls(self) for prefix, cls in _HANDLERS.items()}
         self._contexts: dict[str, RunContext] = {}
         self._rules_cache: dict[str, tuple[tuple[str, ...], str]] = {}  # run -> (rule tree ids, text)
         self._context_locks: dict[str, asyncio.Lock] = {}
@@ -159,10 +159,10 @@ class Runtime:
         if pending:
             # Bounded: a turn that does not end when cancelled (a provider's CLI that is slow to exit) must not
             # hold the shutdown. What it was working on stays unacked and is re-dispatched at the next start.
-            _, late = await asyncio.wait([asyncio.ensure_future(t) for t in pending], timeout=SHUTDOWN_GRACE_SECONDS)
+            _, late = await asyncio.wait([asyncio.ensure_future(t) for t in pending], timeout=_SHUTDOWN_GRACE_SECONDS)
             if late:
                 log.warning("stop: %d handler task(s) did not end within %.0fs; continuing the shutdown",
-                            len(late), SHUTDOWN_GRACE_SECONDS)
+                            len(late), _SHUTDOWN_GRACE_SECONDS)
         self.provider_pauses.release_tasks()
         self._tasks.clear()
         self._queues.clear()
@@ -360,7 +360,7 @@ class Runtime:
     async def _auto_resume(self) -> None:
         """Re-dispatch the pending messages of every unfinished run the messenger knows (a restarted process),
         after re-arming the provider pauses their histories record."""
-        runs = (await self.messenger.list_runs())[-AUTO_RESUME_MAX_RUNS:]
+        runs = (await self.messenger.list_runs())[-_AUTO_RESUME_MAX_RUNS:]
         for run in reversed(runs):
             try:
                 view = await self.loaded_view(run)
