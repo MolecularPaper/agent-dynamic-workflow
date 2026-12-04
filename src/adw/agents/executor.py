@@ -472,7 +472,3 @@ async def guarded_call(guard: ToolLoopGuard, toolbox: ToolBox | None, name: str,
         return blocked, True
     text, is_error = await call_tool(toolbox, name, args)
     return keep_pictures(text, text + guard.note(name, is_error)), is_error
-
-
-def dumps(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
