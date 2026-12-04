@@ -28,8 +28,16 @@ from typing import Any
 
 import yaml
 
-from adw.config import GITHUB_TOKEN_ENV, GITLAB_TOKEN_ENV, SECRET_HINTS, AdwConfig, adw_home
+from adw.config import (
+    GITHUB_TOKEN_ENV,
+    GITLAB_TOKEN_ENV,
+    MESSENGER_DISCORD,
+    SECRET_HINTS,
+    AdwConfig,
+    adw_home,
+)
 from adw.errors import SetupError
+from adw.llm.base import KIND_CLAUDE_CODE
 
 __all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
 
@@ -74,9 +82,9 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
     through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
     uses: dict[str, list[str]] = {}
     for name, provider in cfg.models.providers.items():
-        if provider.api_key_env and provider.kind != "claude_code":
+        if provider.api_key_env and provider.kind != KIND_CLAUDE_CODE:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
-    if cfg.messenger.type == "discord":
+    if cfg.messenger.type == MESSENGER_DISCORD:
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
     if not cfg.dashboard.on_loopback():
         uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
