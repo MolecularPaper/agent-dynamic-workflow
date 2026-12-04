@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from adw.config import AdwConfig, SetupError
+from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType
 from adw.domain.work import RunView
+from adw.errors import SetupError
 from adw.messaging.factory import build_messenger
 from adw.messaging.file_transport import FileMessenger, fcntl, read_ledger
 from adw.messaging.memory_transport import InMemoryMessenger
