@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from adw.agents.trace import NULL_TURN, TraceWriter, TurnTrace, system_digest
+from adw.config import WorkflowConfig
 from adw.domain.envelope import Usage
 from adw.llm.base import (
     INVALID_JSON,
@@ -29,6 +30,7 @@ from adw.llm.base import (
     LLMError,
     LLMProvider,
     ProviderExhaustedError,
+    TokenUsage,
     ToolHandler,
     ToolSpec,
     TransientLLMError,
@@ -98,6 +100,10 @@ class TurnLimitReached(AgentError):
 
 MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "revert_file"})
 LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
+IDLE_NOTE_EVERY = 15  # calls between two notes to an agent that keeps calling tools without changing a file
+RETRY_DELAYS = (2, 4, 8, 16)  # seconds before each retry of a transient provider error
+MAX_RETRY_WAIT = 60.0  # seconds: a provider's own retry hint above this is left to the runtime's cooldown
+_WORKFLOW_DEFAULTS = WorkflowConfig()  # an executor built without limits uses the defaults of the settings
 PICTURE_NOT_SHOWN = ("\n\n[adw] The provider of this model cannot be shown pictures: only the description above reached "
                      "you. Judge from it, and say in your result that you did not see the picture itself.")
 
@@ -108,7 +114,7 @@ class ToolLoopGuard:
     - The same call (tool and arguments) made more than ``repeat_limit`` times since the last file change is
       answered with an error instead of being run again: its result cannot differ.
     - An agent that can write files and has made ``idle_limit`` calls in a row without changing one gets a note
-      appended to the result (and again every 15 calls): explore less, change or submit.
+      appended to the result (and again every ``IDLE_NOTE_EVERY`` calls): explore less, change or submit.
     A successful file change resets both counters (re-running the tests after an edit is not a repeat)."""
 
     def __init__(self, repeat_limit: int, idle_limit: int, writable: bool):
@@ -144,7 +150,7 @@ class ToolLoopGuard:
             self.idle = 0
             return ""
         self.idle += 1
-        if self.idle_limit and self.idle >= self.idle_limit and (self.idle - self.idle_limit) % 15 == 0:
+        if self.idle_limit and self.idle >= self.idle_limit and (self.idle - self.idle_limit) % IDLE_NOTE_EVERY == 0:
             return (f"\n\n[adw] {self.idle} calls in a row without changing a file. Stop exploring: make the "
                     f"change you were asked for, or call `{SUBMIT}` and say what blocks you.")
         return ""
@@ -169,10 +175,12 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class AgentExecutor:
-    def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog, max_turns: int = 40,
-                 max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16),
-                 trace: TraceWriter | None = None, *, tool_repeat_limit: int = 3, tool_idle_limit: int = 30,
-                 max_retry_wait: float = 60.0):
+    def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog,
+                 max_turns: int = _WORKFLOW_DEFAULTS.max_agent_turns,
+                 max_parallel: int = _WORKFLOW_DEFAULTS.max_parallel_llm,
+                 retry_delays: tuple[float, ...] = RETRY_DELAYS, trace: TraceWriter | None = None, *,
+                 tool_repeat_limit: int = _WORKFLOW_DEFAULTS.tool_repeat_limit,
+                 tool_idle_limit: int = _WORKFLOW_DEFAULTS.tool_idle_limit, max_retry_wait: float = MAX_RETRY_WAIT):
         self.providers = providers
         self.catalog = catalog
         self.max_turns = max_turns
@@ -223,11 +231,9 @@ class AgentExecutor:
                                             effort=effort, metadata=meta)
                 started = time.monotonic()
                 completion = await self._complete(info.provider, provider, request, tr)
-                u = completion.usage
-                usd = info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens)
-                usage = usage + Usage(model=model, input_tokens=u.total_input,
-                                      output_tokens=completion.usage.output_tokens, usd=usd)
-                tr.completion(step, completion, usd, int((time.monotonic() - started) * 1000))
+                spent = _spent(info, model, completion.usage)
+                usage = usage + spent
+                tr.completion(step, completion, spent.usd, int((time.monotonic() - started) * 1000))
                 messages.append(ChatMessage(role="assistant", content=completion.text,
                                             tool_calls=completion.tool_calls, raw=completion.raw))
                 if not completion.tool_calls:
@@ -319,13 +325,8 @@ class AgentExecutor:
 
         def spend(exc_or_outcome: LLMError | AgentLoopOutcome) -> None:
             nonlocal usage
-            tokens, usd = exc_or_outcome.usage, exc_or_outcome.usd
-            if tokens is None:
-                return
-            cost = usd if usd is not None else info.cost(tokens.input_tokens, tokens.output_tokens,
-                                                         tokens.cache_write_tokens, tokens.cache_read_tokens)
-            usage = usage + Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens,
-                                  usd=cost)
+            if exc_or_outcome.usage is not None:
+                usage = usage + _spent(info, model, exc_or_outcome.usage, exc_or_outcome.usd)
 
         attempt = 0
         while not final:
@@ -414,6 +415,14 @@ class AgentExecutor:
                     len(self.retry_delays), delay)
         tr.retry(provider_name, attempt + 1, delay, str(exc))
         return delay
+
+
+def _spent(info: ModelInfo, model: str, tokens: TokenUsage, usd: float | None = None) -> Usage:
+    """What one provider call adds to the usage of a turn. ``usd`` is the cost the provider reported; without it
+    the tokens are priced with the catalog."""
+    if usd is None:
+        usd = info.cost(tokens.input_tokens, tokens.output_tokens, tokens.cache_write_tokens, tokens.cache_read_tokens)
+    return Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens, usd=usd)
 
 
 TOOL_ERRORS = (ToolDenied, TypeError, ValueError, OSError)  # a tool failure the model gets back as an error result
