@@ -8,8 +8,20 @@ from typing import TYPE_CHECKING, Any
 from adw.agents.executor import Check
 from adw.agents.prompting import render
 from adw.agents.schemas import ArbitrationDecision
-from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
-from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
+from adw.domain.address import LOG
+from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Usage, Verdict
+from adw.domain.work import (
+    ACCEPT_RULING,
+    ORG_SCOPE,
+    PROPOSAL_SCOPE,
+    REDO_RULING,
+    REVISE_RULING,
+    WORK_SCOPE,
+    WORK_TASK,
+    RunView,
+    proposal_subject,
+    task_kind,
+)
 from adw.project import RUNTIME_OWNED_PATHS
 
 if TYPE_CHECKING:
@@ -21,9 +33,15 @@ CONFLICT_REJECTED = "the result could not be merged after repeated synchronizati
 
 
 APPROVED_COMMENTS = "approved_comments"  # in a conflict REVIEW: the comments of the approval that did not merge
+RESULT_SUMMARY_CHARS = 4000  # characters of the joined results of its parts in the payload of a SUBMISSION
+_CONFLICT_COMMENTS = "merge conflict"  # comments of a conflict REVIEW whose sender gives none
+_GIT_DIR = ".git"  # first component of a path inside the repository's own data
+_HISTORY_ENTRIES = 20  # newest messages of a work item that ``history_of`` returns
+_HISTORY_WHOLE = 2  # newest entries of a history whose payload strings are kept whole
+_HISTORY_CHARS = 800  # characters kept of a summary, and of a payload string of an older entry
 
 
-def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "merge conflict",
+def conflict_review_payload(sync_ref: str, files: list[str], comments: str = _CONFLICT_COMMENTS,
                             verdict: Verdict = Verdict.FEEDBACK) -> dict[str, Any]:
     """The review of a result that cannot be merged. As a FEEDBACK it sends the submitter down the
     conflict-resolution path; as a REJECT it restarts the work. The ``conflict`` key is a contract:
@@ -41,7 +59,8 @@ def usable_paths(paths: Any) -> list[str]:
         while path.startswith("./"):
             path = path[2:]
         parts = path.split("/")
-        if not path or path.startswith("/") or ".." in parts or parts[0] == ".git" or path in RUNTIME_OWNED_PATHS:
+        if (not path or path.startswith("/") or ".." in parts or parts[0] == _GIT_DIR
+                or path in RUNTIME_OWNED_PATHS):
             continue
         if path not in out:
             out.append(path)
@@ -59,7 +78,7 @@ def task_paths(view: RunView, work_item: str) -> list[str]:
     restriction"), and each time the runtime refused the change the ruling demanded: a ruling could say what to
     do and could not make it possible."""
     task = view.last(MsgType.TASK, work_item=work_item)
-    if task is None or task.payload.get("kind", "work") != "work":
+    if task is None or task_kind(task) != WORK_TASK:
         return []
     paths = [str(p) for p in task.payload.get("paths") or []]
     if not paths:
@@ -119,7 +138,7 @@ class AgentHandler:
         return mine.payload.get(APPROVED_COMMENTS)
 
     async def conflict_review(self, env: Envelope, view: RunView, work_item: str, reviewer: str, sync_ref: str,
-                              files: list[str], *, comments: str = "merge conflict", escalate_to: str = "log",
+                              files: list[str], *, comments: str = _CONFLICT_COMMENTS, escalate_to: str = LOG,
                               extra: dict[str, Any] | None = None, usage: Usage | None = None) -> Verdict:
         """Answer a submission that cannot be merged. Normally a FEEDBACK carrying ``conflict`` (the submitter
         synchronizes with ``sync_ref`` and resubmits; not a quality round). The loop is bounded like quality
@@ -141,18 +160,18 @@ class AgentHandler:
             # REJECT into an "accepted with open issues" APPROVE in enforce_limits). Nothing acts on the marker
             # of a REJECT: the Leader waits for the reissued work order, on_superior_review returns on REJECT.
             await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
-                               usage=usage, summary=note[:1500],
+                               usage=usage, summary=note[:SUMMARY_CHARS],
                                payload={**conflict_review_payload(sync_ref, files, note, Verdict.REJECT),
                                         **(extra or {})})
             return Verdict.REJECT
         await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
-                           usage=usage, summary=f"Merge conflict with {sync_ref} in {files}"[:1500],
+                           usage=usage, summary=f"Merge conflict with {sync_ref} in {files}"[:SUMMARY_CHARS],
                            payload={**conflict_review_payload(sync_ref, files, comments), **(extra or {})})
         return Verdict.FEEDBACK
 
     async def enforce_limits(self, env: Envelope, view: RunView, work_item: str | None, reviewer: str,
-                             verdict: Verdict, comments: str, scope: str = "work", escalate_to: str = "log", *,
-                             usage: Usage | None = None, superior: str | None = None,
+                             verdict: Verdict, comments: str, scope: str = WORK_SCOPE,
+                             escalate_to: str = LOG, *, usage: Usage | None = None, superior: str | None = None,
                              required_changes: list[str] | None = None, inspect: str | None = None,
                              needed: bool = False) -> Ruling:
         """Bound review loops without turning a verdict into its opposite silently.
@@ -183,11 +202,11 @@ class AgentHandler:
         wf = self.rt.cfg.workflow
         if verdict == Verdict.APPROVE:
             return Ruling(verdict, comments, usage)
-        legacy = wf.review_limit_action == "accept"
+        legacy = wf.accepts_at_review_limit
         if scope == WORK_SCOPE and not legacy:
             feedbacks, rejects, revises = view.attempt_rounds(work_item, reviewer)
         else:
-            subject = proposal_subject(env) if scope == "proposal" else None
+            subject = proposal_subject(env) if scope == PROPOSAL_SCOPE else None
             feedbacks = view.review_rounds(work_item, reviewer, scope, Verdict.FEEDBACK, subject=subject)
             rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT,
                                          subject=None if needed else subject)
@@ -198,13 +217,14 @@ class AgentHandler:
         if not exceeded:
             return Ruling(verdict, comments, usage)
         rounds = f"{feedbacks} feedback / {rejects} reject rounds"
-        if scope in ("proposal", "org") and not legacy and not needed:
+        if scope in (PROPOSAL_SCOPE, ORG_SCOPE) and not legacy and not needed:
             note = f"Review limit reached ({rounds}). Not approved: {comments}"
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
                                reply_to=env.id, summary=note,
                                payload={"open_issues": comments, "scope": scope, "declined": True})
             return Ruling(Verdict.REJECT, note, usage, decided_by=reviewer)
-        options = (["revise"] if revises < 1 else []) + (["redo"] if rejects < wf.max_rejects else [])
+        options = ([REVISE_RULING] if revises < 1 else []) + (
+            [REDO_RULING] if rejects < wf.max_rejects else [])
         if scope != WORK_SCOPE or legacy or superior is None or not options:
             note = f"Review limit reached ({rounds}). Accepted with open issues: {comments}"
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
@@ -220,13 +240,13 @@ class AgentHandler:
         """One turn of the reviewer's superior that ends a review at its round limit (see ``enforce_limits``)."""
         ctx = await self.rt.context(env.run)
         escalation = await self.rt.send(
-            env.run, MsgType.ESCALATION, reviewer, "log", work_item=work_item, reply_to=env.id, usage=usage,
+            env.run, MsgType.ESCALATION, reviewer, LOG, work_item=work_item, reply_to=env.id, usage=usage,
             summary=f"Review limit reached ({rounds}); {superior} decides. Reviewer's verdict: {verdict.value}: "
                     f"{comments}",
             payload={"open_issues": comments, "scope": WORK_SCOPE, "arbitration": True, "superior": superior,
                      "verdict": verdict.value, "required_changes": required_changes})
         asked = view.last(MsgType.WORK_ORDER, work_item=work_item) or view.last(MsgType.TASK, work_item=work_item)
-        allowed = ["accept", *options]
+        allowed = [ACCEPT_RULING, *options]
         prompt = render(f"The review of {work_item} reached its round limit ({rounds}) without an approval. You "
                         f"are the superior of the reviewer ({reviewer}). End the disagreement with one decision.", [
             ("What was asked", asked.payload if asked else None),
@@ -242,32 +262,32 @@ class AgentHandler:
                               "minor; it is merged as it is and the open issues are recorded.\n"
                               + ("- revise: the work is close but the rounds went in circles; give the complete, "
                                  "concrete steps that settle it (they bind both sides) and the submitter gets one "
-                                 "more set of rounds.\n" if "revise" in options else "")
+                                 "more set of rounds.\n" if REVISE_RULING in options else "")
                               + ("- redo: the approach is wrong; the work is discarded and restarted with your "
-                                 "instructions.\n" if "redo" in options else "")
+                                 "instructions.\n" if REDO_RULING in options else "")
                               + "Decide from the work itself, not from the number of rounds."),
         ])
 
         async def check(decision: ArbitrationDecision) -> str | None:
             if decision.decision not in allowed:
                 return f"decision must be one of {allowed}"
-            if decision.decision != "accept" and not decision.instructions.strip():
+            if decision.decision != ACCEPT_RULING and not decision.instructions.strip():
                 return "give the instructions the submitter must follow"
             return None
 
         decision, spent = await self.rt.llm(ctx, superior, "arbitrate", prompt, ArbitrationDecision,
                                             work_item=work_item, check=check)
-        await self.rt.send(env.run, MsgType.ARBITRATION, superior, "log", work_item=work_item,
-                           reply_to=escalation.id, usage=spent,
-                           summary=f"{decision.decision}: {decision.instructions or decision.rationale}"[:1500],
+        ruled = f"{decision.decision}: {decision.instructions or decision.rationale}"
+        await self.rt.send(env.run, MsgType.ARBITRATION, superior, LOG, work_item=work_item,
+                           reply_to=escalation.id, usage=spent, summary=ruled[:SUMMARY_CHARS],
                            payload={"decision": decision.decision, "instructions": decision.instructions,
                                     "rationale": decision.rationale, "reviewer": reviewer, "submission": env.id})
-        if decision.decision == "accept":
+        if decision.decision == ACCEPT_RULING:
             return Ruling(Verdict.APPROVE,
                           f"Accepted by {superior} at the review limit ({rounds}). Open issues: "
                           f"{decision.instructions or comments}", forced=True, decided_by=superior)
         added = usable_paths(decision.add_paths)
-        if decision.decision == "revise":
+        if decision.decision == REVISE_RULING:
             return Ruling(Verdict.FEEDBACK,
                           f"Binding instructions from {superior} (the review reached its round limit; do exactly "
                           f"this, it settles the earlier comments):\n{decision.instructions}", decided_by=superior,
@@ -282,12 +302,13 @@ def history_of(view: RunView, work_item: str, types: tuple[MsgType, ...] | None 
     for e in view.for_item(work_item):
         if types and e.type not in types:
             continue
-        out.append({"type": e.type.value, "from": e.sender, "to": e.to, "summary": e.summary[:800],
+        out.append({"type": e.type.value, "from": e.sender, "to": e.to, "summary": e.summary[:_HISTORY_CHARS],
                     "payload": {k: v for k, v in e.payload.items() if k not in ("plan",)}})
-    out = out[-20:]
+    out = out[-_HISTORY_ENTRIES:]
     # Older rounds are context, not the subject: their long payload strings (comments, summaries) are cut
     # like the summaries, so the prompt of a task with many rounds does not grow by whole payloads per round.
-    for entry in out[:-2]:
-        entry["payload"] = {k: (v[:800] + "…" if isinstance(v, str) and len(v) > 800 else v)
+    for entry in out[:-_HISTORY_WHOLE]:
+        entry["payload"] = {k: (v[:_HISTORY_CHARS] + "…" if isinstance(v, str) and len(v) > _HISTORY_CHARS
+                                else v)
                             for k, v in entry["payload"].items()}
     return out
