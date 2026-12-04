@@ -232,9 +232,8 @@ class RunView:
         """``(feedback rounds of the current attempt, rejects ever, "revise" rulings of the current attempt)``
         for the quality reviews ``reviewer`` gave on ``work_item`` (merge-conflict notices are not quality
         rounds). An attempt starts when the item is issued or re-issued and after every REJECT: the rounds a
-        discarded attempt used up do not count against the next one (they used to, so the first FEEDBACK on a
-        redone item was already "over the limit"). A superior's ``revise`` ruling gives the attempt one more
-        set of feedback rounds; rejects are bounded over the whole item."""
+        discarded attempt used up do not count against the next one. A superior's ``revise`` ruling gives the
+        attempt one more set of feedback rounds; rejects are bounded over the whole item."""
         feedbacks = rejects = revises = 0
         for e in self.envelopes:
             if e.work_item != work_item:
