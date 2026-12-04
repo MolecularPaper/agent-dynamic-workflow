@@ -28,6 +28,7 @@ import discord
 from discord import app_commands
 
 from adw.config import DiscordConfig
+from adw.domain.address import DIRECTOR, HR
 from adw.domain.envelope import Envelope, StoredMessage, is_run_id
 from adw.errors import SetupError
 from adw.messaging.base import CommandSink, MessageHandler, Messenger
@@ -65,7 +66,7 @@ def _thread_name(run: str, rest: str) -> str:
 def resolve_destination(env: Envelope, cfg: DiscordConfig) -> Destination:
     """Pure routing rule from envelope to channel/thread (unit tested)."""
     wi = env.work_item
-    if wi is None and "hr" in (env.sender, env.to) and "director" in (env.sender, env.to):
+    if wi is None and HR in (env.sender, env.to) and DIRECTOR in (env.sender, env.to):
         return Destination(_KIND_ORG, cfg.org_channel, _thread_name(env.run, _ORG_THREAD))
     if wi is None or "/" not in wi:
         return Destination(_KIND_RUN, cfg.runs_forum, env.run)
