@@ -14,6 +14,7 @@ from aiohttp import web
 from adw.config import CONFIG_PATH
 from adw.dashboard.context import DashboardContext
 from adw.dashboard.jsonapi import json_object
+from adw.desktop.controller import OBSERVE, RUNNING, SERVE, STOPPED
 
 
 class AppRoutes:
@@ -26,8 +27,8 @@ class AppRoutes:
         return {"desktop": False, "project": str(self._context.project_root) if self._context.project_root else None,
                 "config_exists": bool(self._context.project_root and (self._context.project_root / CONFIG_PATH).exists()),
                 "config_ok": True, "config_error": None, "created": [],
-                "runtime": {"state": "running" if self._context.rt is not None else "stopped",
-                            "mode": "serve" if self._context.live else "observe", "running": self._context.rt is not None,
+                "runtime": {"state": RUNNING if self._context.rt is not None else STOPPED,
+                            "mode": SERVE if self._context.live else OBSERVE, "running": self._context.rt is not None,
                             "error": None},
                 "native_dialog": False, "secrets_path": str(self._context.secrets.path)}
 
