@@ -33,7 +33,7 @@ from adw.llm.base import Completion
 
 log = logging.getLogger(__name__)
 
-UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _SUFFIX = ".jsonl"  # of the file of one agent
 _DIR_MODE = 0o700  # of the directory of a run: prompts and tool results are the operator's alone
 _DIGEST_CHARS = 16  # hex characters of the system prompt's hash a record carries
@@ -76,7 +76,7 @@ class TraceWriter:
     def write(self, run: str, agent: str, record: dict[str, Any]) -> None:
         if not SAFE_RUN_ID.fullmatch(run):
             return
-        path = self.root / run / (UNSAFE.sub("_", agent) + _SUFFIX)
+        path = self.root / run / (_UNSAFE.sub("_", agent) + _SUFFIX)
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
             line = json.dumps({"ts": utc_now(), "run": run, "agent": agent, **record}, ensure_ascii=False, default=str)
