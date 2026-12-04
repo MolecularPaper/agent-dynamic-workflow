@@ -35,7 +35,7 @@
 | 내부 이벤트 저장소 없음, 메신저 이력만으로 재개 | `domain/work.py::RunView`, `Runtime.resume`, `_ensure_loaded` | `test_resume_from_messenger_history`, `test_messages_of_a_run_started_before_this_process_load_its_history_once` |
 | 루프 한도·에스컬레이션 | `orchestration/base.py::enforce_limits` | `test_org_and_router.py`, E2E |
 | 예산 정지·사용자 승인 | `Runtime._check_budget`, `BudgetPaused`, `/adw answer budget_usd` | `test_budget_pause_and_resume` |
-| Claude 구독(Claude Code) 실행, 사용량 한도 정지·재개 | `llm/claude_code_provider.py`, `Runtime._pause_for_usage_limit` | `tests/unit/test_claude_code_provider.py` |
+| Claude 구독(Claude Code) 실행, 사용량 한도 정지·재개 | `llm/claude_code_provider.py`, `orchestration/pauses.py::ProviderPauses.pause_for_usage_limit` | `tests/unit/test_claude_code_provider.py` |
 | 모델 카탈로그·자동 선택 | `llm/catalog.py`, `llm/router.py`, `adw models sync` | `test_org_and_router.py`, `test_cli.py` |
 | 허용목록 명령, 프로세스 그룹 종료, Docker 격리 | `tools/shell.py` | `tests/unit/test_sandbox.py` |
 | 설정 오류 한 줄 보고 | `errors.SetupError` | `test_cli.py`, `test_factory.py` |
@@ -61,13 +61,13 @@
 | P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
 | P3 | 대시보드가 `Runtime` 전체를 요구 | 관찰 전용 모드도 `build_runtime(require_providers=False)`로 실행기·라우터·핸들러를 만든다(`desktop/controller.py::_start`). | 대시보드가 필요로 하는 읽기 인터페이스(`view`, `list_runs`, 설정)를 프로토콜로 분리하고 관찰 모드는 메신저와 git만으로 채운다. |
 | P3 | `Runtime`의 명령 응답 문장 | `answer`·`cancel`·`status`가 슬래시 명령과 대시보드에 그대로 보이는 문장을 만든다(프레젠테이션이 런타임에 있음). | 결과를 구조화된 값으로 돌려주고 문장은 전송 계층·대시보드가 만든다. |
-| P3 | 조립 코드 중복 | `cli.py`와 `desktop/controller.py`가 설정 로드·비밀값 export·메신저·런타임 조립을 각각 수행한다(순서도 다름: CLI는 export 후 load, 컨트롤러는 load 후 export). 메신저 생성은 이번에 `messaging/factory.py`로 합쳤다. | `agents/factory.py`에 `build_app(root, mode)` 하나를 두고 두 진입점이 그것만 호출한다. |
-| P3 | `runtime.py`·`server.py` 분할 | `runtime.py`는 라우팅·수명주기·조직 변경·LLM 호출·git 병합·전달의 6개 책임을, `server.py`는 보안 가드·run API·설정·데스크톱 패널을 한 클래스에 둔다. 이번에 `context.py`·`prompting.py`로 일부를 분리했다. | 책임별 모듈(`orgops.py`, `delivery.py`, `dashboard/routes_*.py`)로 나눈다. 테스트가 `rt._process`·`rt.handlers`에 의존하므로 공개 이름을 먼저 정한다. |
+| P3 | 조립 코드 중복 | `cli.py`와 `desktop/controller.py`에 메신저 생성, 설정 로드, 런타임 조립을 순서대로 호출하는 코드가 각각 있다. 비밀값 export와 설정 로드의 순서는 `secrets.py::load_config`로, 런타임 생성과 메신저의 명령 연결은 `agents/factory.py::build_app`으로 통일했다(4.4절). 메신저 생성은 `messaging/factory.py`에 있다. | 조립 전체를 함수 하나로 통합하려면 컨트롤러의 transport 재사용, 로그 파일 교체, 시작 실패 시 메신저 종료를 호출자가 전달하는 형태로 변경해야 한다. |
+| P3 | `Runtime`의 LLM 호출과 위임 메서드 | `runtime.py`와 `server.py`를 책임별 모듈로 분리했다(4.4절). `Runtime`에는 라우팅·수명주기·재개와 함께 LLM 호출(`llm`, `rules_text`, `worker_limits`, `_check_budget`)이 남아 있고, 분리한 객체의 메서드를 같은 이름으로 위임하는 메서드가 있다. | LLM 호출을 별도 객체로 분리하고, 핸들러와 테스트가 위임 메서드 대신 분리한 객체를 호출하게 한다. 테스트가 `rt._process`·`rt.handlers`에 의존하므로 공개 이름을 먼저 정한다. |
 | P3 | 설정 항목 추가 비용 | 설정 항목 하나를 추가하면 `config.py`, `dashboard/settings.py`(라벨), `data.py::config_summary`, 페이지, 문서 08을 함께 고쳐야 한다. | pydantic 필드의 `description`을 라벨·요약의 단일 출처로 쓰고 `config_summary`는 모델을 순회한다. |
 | P3 | 패키징이 파일 배치에 묶임 | PyInstaller 엔트리가 `src/adw/desktop/app.py`의 사본이고 `agents/prompts/`에 `__init__.py`가 없어 frozen 환경의 `importlib.resources` 동작이 검증되지 않았다. | 프롬프트 디렉터리를 정규 패키지로 만들고 빌드 스크립트가 `adw.desktop.app:main`을 직접 가리키게 한다(Windows·macOS 빌드 PR에서 확인). |
-| P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`, `DashboardServer._summaries`를 직접 호출하고, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
+| P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`를 직접 호출하고 `RunList._runs`·`_runs_at`에 값을 대입하며, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
 | P3 | `RunView` 재생성 | 핸들러 하나가 한 턴에 `RunView`를 3~6회 만들고, 생성마다 전체 이력을 색인한다. 측정값은 작다(5,000건 run에서 밀리초 단위). | 메시지 수·마지막 id를 키로 한 캐시(대시보드 개요와 같은 방식)를 `Runtime.view`에 둔다. |
-| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `runtime.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows CI에서 검증한다. |
+| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `orchestration/delivery.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows CI에서 검증한다. |
 | P3 | Discord 전송률 버킷과 ack | 웹훅 버킷 키가 채널 단위이고 ack(리액션)도 메일박스 안에서 0.5건/초를 기다린다. 최악 경우(연속 게시 52건) 94초 지연이나 실제 run에서는 게시가 LLM 턴 간격으로 분산된다. | 스레드별 버킷과 ack 배치(별도 태스크)로 바꾼다. |
 | P3 | run 상세 폴링 전송량 | `/api/runs/<run>`이 5초마다 전체 응답(5,000건 run에서 약 392 KB)을 보낸다. git 호출은 3회로 사소하다. | `since=<message_id>` 증분 응답 또는 ETag를 둔다. |
 
@@ -107,8 +107,8 @@
 | P3 | 정지 중인 run의 상태 표시 | run 하나가 두 프로바이더를 기다리면 개요 행은 첫 정지만 보여 준다(`_paused_providers`). | 행에 정지 목록 전체를 둔다. |
 | P3 | 쿨다운 실패의 오류 목록 누적 | 재시도 소진마다 `Runtime.errors`에 항목이 남아(ERROR 메시지와 별도) 장기 운영에서 목록이 자동 회복된 오류로 채워진다. | 자동 회복된 항목은 다음 성공 시 제거하거나 별도 집계로 뺀다. |
 
-### 4.4 코드 규칙 적용 리팩토링(2026-12-04)에서 처리한 항목
-CLAUDE.md의 코드 규칙(re-export 금지, 코드 일관성, 하드코딩 금지)을 적용하면서 4절과 4.1절의 항목 가운데 다음을 처리했다.
+### 4.4 코드 규칙 적용 리팩토링(2026-12-04~05)에서 처리한 항목
+CLAUDE.md의 코드 규칙(re-export 금지, 코드 일관성, 하드코딩 금지, 모듈 분리, 공개 범위)을 적용하면서 4절과 4.1절의 항목 가운데 다음을 처리했다.
 원장과 Discord에 기록되는 문자열 값은 변경하지 않았다.
 
 | 항목 | 처리 내용 | 근거 |
@@ -118,3 +118,5 @@ CLAUDE.md의 코드 규칙(re-export 금지, 코드 일관성, 하드코딩 금�
 | 프로바이더별 일시 오류 판정 불일치(4.1절) | Anthropic, Claude Code, Gemini 어댑터가 `llm/base.py`의 `is_retryable_status`를 함께 사용한다. OpenAI 호환 어댑터의 차이는 4.1절에 남아 있다. | `tests/unit/test_llm_consistency.py` |
 | 잘림 길이 리터럴(4.1절) | 요약 길이는 `domain/envelope.py`의 `SUMMARY_CHARS`로, 그 밖의 길이는 사용하는 모듈의 이름을 붙인 상수로 선언했다. | `grep -rnE "\[:[0-9]{2,}\]" src/adw`의 결과가 0건이다(2026-12-04). |
 | Discord 상수(4.1절) | `messaging/discord_transport.py`의 `_REPLY_LIMIT`, `_READY_TIMEOUT`, `_AUTO_ARCHIVE_MINUTES`로 선언했다. | `tests/unit/test_messaging_consistency.py` |
+| 조립 코드 중복(4절) | 비밀값 export 뒤에 설정을 읽는 순서를 `secrets.py::load_config`로, 런타임 생성과 메신저의 명령 연결을 `agents/factory.py::build_app`으로 통일했다. 제안한 함수 하나 대신 두 개로 나누었다. `load_config`를 `agents/factory.py`에 두면 `adw status`와 `adw cancel`이 프로바이더 조립 모듈까지 import하기 때문이다. 진입점별 호출 순서는 4절에 남아 있다. | `tests/unit/test_secrets.py`의 `test_a_starting_process_reads_its_configuration_with_the_saved_secrets_in_effect`, `tests/unit/test_factory.py`의 `test_only_a_serving_runtime_receives_the_commands_of_its_messenger` |
+| `runtime.py`·`server.py` 분할(4절) | `runtime.py`의 프로바이더 정지, 실패 정책, 조직 변경, 전달, 사용자 명령을 `orchestration/pauses.py`·`failures.py`·`orgops.py`·`delivery.py`·`commands.py`로 분리했다. `server.py`의 요청 검사, 오류 응답, run 목록, 라우트를 `dashboard/guard.py`·`jsonapi.py`·`run_list.py`·`routes_*.py`로 분리했다. `Runtime`의 공개 메서드 이름과 대시보드의 URL은 변경하지 않았다. 분리한 모듈의 로그는 그 모듈의 이름을 logger 이름으로 기록한다(`adw.orchestration.pauses`, `adw.dashboard.jsonapi` 등). LLM 호출의 분리는 4절에 남아 있다. | `tests/unit/test_runtime_collaborators.py`, `tests/unit/test_dashboard.py` |
