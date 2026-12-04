@@ -14,12 +14,9 @@ import asyncio
 import contextvars
 import logging
 import math
-import shlex
-import shutil
-import tempfile
 import time
 from pathlib import Path
-from typing import Any, TypedDict, TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
@@ -38,7 +35,6 @@ from adw.domain.address import (
     LOG,
     RUNTIME,
     USER,
-    is_kind,
     kind_of,
 )
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, StoredMessage, Usage
@@ -48,9 +44,8 @@ from adw.domain.work import (
     REDELIVER_STATUS,
     RunView,
 )
-from adw.gitops import naming
 from adw.gitops.pr import PullRequestCreator
-from adw.gitops.service import GitError, GitService
+from adw.gitops.service import GitService
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
 from adw.orchestration.context import (
@@ -60,6 +55,7 @@ from adw.orchestration.context import (
     new_run_id,
     resume_wait_reason,
 )
+from adw.orchestration.delivery import CheckResult, Delivery
 from adw.orchestration.department import ManagerAgent, PlannerAgent
 from adw.orchestration.director import DirectorAgent
 from adw.orchestration.division import DivisionAgent
@@ -75,7 +71,6 @@ from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
 AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
 SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
 _HEALTH_ERRORS = 50  # newest errors of this process that health() reports
@@ -83,19 +78,10 @@ _IDLE_POLL_SECONDS = 0.01  # idle(): time between two looks at the mailboxes
 _IDLE_SETTLE_SECONDS = 0.05  # idle(): how long the mailboxes must stay empty
 _BLOCKED_UNTIL_RESTART = "until restart"  # health(): a model or provider blocked without an end time
 _SWEEP_TASK = "sweep:"  # key prefix in ``_tasks`` of a run's background sweep of merged worktrees
-_CHECKS_DIR_PREFIX = "adw-checks-"  # name prefix of the temporary worktree the final checks run in
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
 _CURRENT: contextvars.ContextVar[Envelope | None] = contextvars.ContextVar("adw_current_envelope", default=None)
 _RETRY_NOTE: contextvars.ContextVar[str | None] = contextvars.ContextVar("adw_retry_note", default=None)
-
-
-class CheckResult(TypedDict):
-    """One final-check command as reported in the FINAL_REPORT payload."""
-
-    command: str
-    exit_code: int
-    output: str
 
 
 # Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
@@ -140,6 +126,7 @@ class Runtime:
         self.provider_pauses = ProviderPauses(self)
         self._failures = FailurePolicy(self)
         self._orgs = OrgOperations(config=config, git=git, router=router)
+        self.delivery = Delivery(config=config, git=git, pr_creator=pr_creator)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, *, auto_resume: bool | None = None) -> None:
@@ -561,82 +548,19 @@ class Runtime:
 
     # ------------------------------------------------------------------ checks / delivery
     async def run_checks(self, ref: str) -> list[CheckResult]:
-        commands = self.cfg.checks.commands
-        if not commands:
-            return []
-        path = Path(tempfile.mkdtemp(prefix=_CHECKS_DIR_PREFIX))
-        results: list[CheckResult] = []
-        runner = command_runner(self.cfg.tools.sandbox)  # the checks run where the Workers' commands run
-        try:
-            await self.git.worktree_run("add", "--detach", str(path), ref)
-            for cmd in commands:
-                code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
-                results.append({"command": cmd, "exit_code": code, "output": output[-CHECK_OUTPUT_CHARS:]})
-        finally:
-            # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the
-            # empty mkdtemp directory behind, a failed `remove` the checkout).
-            await self.git.worktree_run("remove", "--force", str(path), check=False)
-            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
-        return results
+        return await self.delivery.run_checks(ref)
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:
-        """Push the run branch and open the PR (run branch → user's base branch)."""
-        if not self.cfg.git.push:
-            return None
-        remote = await self.git.remote_url(self.cfg.git.remote)
-        if remote is None:
-            return None
-        if ctx.remote_url is not None and remote != ctx.remote_url:
-            raise GitError(f"remote {self.cfg.git.remote!r} changed while the run was in progress "
-                           f"({ctx.remote_url} -> {remote}): the branch was not pushed; check .git/config")
-        await self.git.push(self.cfg.git.remote, ctx.work_branch)
-        if not self.cfg.git.create_pr or self.pr_creator is None:
-            return None
-        return await self.pr_creator.create(remote, ctx.work_branch, ctx.pr_base or ctx.base_branch, title, body)
+        return await self.delivery.deliver(ctx, title, body)
 
     async def release_worktree(self, branch: str) -> None:
-        """Remove the worktree of a Worker branch whose result is merged; the branch stays, and a worktree is
-        made again when one is needed (``ensure_worktree``).
-
-        Worktrees were removed when a run ended. A run of the third test was in its fourth day then, with a
-        worktree for each of its 205 tasks, every one holding a C++ build of its own: 10 GB, on a disk with
-        11 GB left and 5 GB a day going. A worktree is a cache of its branch, so a failure here is logged and
-        never reaches the caller."""
-        try:
-            await self.git.remove_worktree(branch)
-        except (GitError, OSError) as exc:
-            log.warning("the worktree of %s was not removed: %s", branch, exc)
+        await self.delivery.release_worktree(branch)
 
     async def sweep_merged_worktrees(self, run: str, view: RunView) -> int:
-        """Remove the worktrees that branches merged by a Leader still have: those a process of an earlier
-        version left, or one that stopped between a merge and its clean-up. Returns how many were removed."""
-        removed = 0
-        try:
-            held = await self.git.worktrees()
-            merged = {str(e.payload.get("source")) for e in view.of_type(MsgType.MERGE_NOTICE)
-                      if is_kind(str(e.sender), KIND_LEADER) and e.payload.get("source")}
-            for branch in sorted(merged & set(held)):
-                await self.release_worktree(branch)
-                removed += 1
-            if removed:
-                log.info("run %s: removed the worktrees of %d merged worker branch(es)", run, removed)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - housekeeping must not take the runtime down
-            log.exception("sweeping the merged worktrees of run %s failed", run)
-        return removed
+        return await self.delivery.sweep_merged_worktrees(run, view)
 
     async def cleanup_run(self, ctx: RunContext) -> None:
-        """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
-        intermediate branches that are already merged into the run branch. Unmerged branches (e.g. of
-        a cancelled run) and the run branch itself are always kept."""
-        branches = await self.git.list_branches(naming.run_prefix(ctx.run))
-        await self.git.remove_worktrees(branches)
-        await self.git.worktree_run("prune", check=False)
-        if not self.cfg.git.keep_branches:
-            for branch in branches:
-                if branch != ctx.work_branch and await self.git.is_ancestor(branch, ctx.work_branch):
-                    await self.git.delete_branch(branch)
+        await self.delivery.cleanup_run(ctx)
 
     # ------------------------------------------------------------------ resume / commands
     async def resume(self, run: str, *, lift_limit: bool = False) -> int:
@@ -698,7 +622,7 @@ class Runtime:
         # base_branch stays the revision as given: _build_context creates the run branch from it (`git branch`
         # resolves `origin/feature` but not a bare `feature` without a local branch). pr_base is the branch
         # name the PR API wants, resolved here so an impossible PR base fails before the DIRECTIVE is posted.
-        pr_base = await self._pr_base(base_branch)
+        pr_base = await self.delivery.pr_base(base_branch)
         # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
         # final push (with the host's git credentials) must not follow it to another server (deliver).
         remote_url = await self.git.remote_url(self.cfg.git.remote)
@@ -706,21 +630,6 @@ class Runtime:
                         payload={"instruction": instruction, "base_branch": base_branch, "pr_base": pr_base,
                                  "requested_by": requested_by, "remote_url": remote_url})
         return run
-
-    async def _pr_base(self, base: str) -> str:
-        """The branch name the run's PR targets. A local branch is used as given; a remote-tracking branch
-        (``origin/feature``, no local branch) is recorded by its branch name, which is what the PR API wants;
-        any other revision (HEAD, a SHA, a tag) is fine for a local run but cannot be a PR base."""
-        full = await self.git.out("rev-parse", "--symbolic-full-name", base)
-        branch = naming.branch_of(full)  # `HEAD` on a checked-out branch means that branch
-        if branch is None:
-            branch = naming.tracked_branch_of(full, self.cfg.git.remote)
-        if branch is not None:
-            return branch
-        if self.cfg.git.push and self.cfg.git.create_pr:
-            raise GitError(f"base {base!r} is not a branch: the PR base must be a branch (set git.create_pr to "
-                           "false to run on a commit or tag without a PR)")
-        return base
 
     async def _ensure_loaded(self, run: str) -> None:
         """Fetch a run's history from the messenger once per process when this process does not hold
