@@ -20,6 +20,7 @@ from adw.llm.base import (
     ProviderExhaustedError,
     TransientLLMError,
     UsageLimitError,
+    is_retryable_status,
 )
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.claude_code_provider import ClaudeCodeProvider
@@ -60,6 +61,11 @@ def response(status: int) -> httpx.Response:
 
 
 # ---------------------------------------------------------------------- retried statuses
+def test_the_shared_rule_retries_timeouts_conflicts_and_server_errors():
+    assert {s for s in STATUSES if is_retryable_status(s)} == {408, 409, *range(500, 600)}
+    assert not is_retryable_status(429) and is_retryable_status(429, frozenset({429}))  # a provider's own addition
+
+
 async def test_the_anthropic_adapter_decides_every_error_status_as_before():
     # the SDK's own mapping from a status to the exception class it raises
     sdk = anthropic.AsyncAnthropic(api_key="k")
