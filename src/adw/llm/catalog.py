@@ -14,8 +14,8 @@ from adw.resources import MODEL_CATALOG, packaged_text
 log = logging.getLogger(__name__)
 
 GENERAL_DOMAIN = "general"  # a model of this domain serves a requirement of any domain
-CACHE_WRITE_FACTOR = 1.25  # price of a cache write relative to ``price_in`` when the catalog names none
-CACHE_READ_FACTOR = 0.1  # price of a cache read relative to ``price_in`` when the catalog names none
+_CACHE_WRITE_FACTOR = 1.25  # price of a cache write relative to ``price_in`` when the catalog names none
+_CACHE_READ_FACTOR = 0.1  # price of a cache read relative to ``price_in`` when the catalog names none
 _PRICE_UNIT = 1_000_000  # prices are USD per this many tokens
 _USD_DECIMALS = 6  # a cost is rounded to this many decimals
 _MODELS_KEY = "models"  # top-level key of a catalog file
@@ -34,13 +34,13 @@ class ModelInfo(BaseModel):
     vision: bool = False
     domains: list[str] = Field(default_factory=lambda: [GENERAL_DOMAIN])
 
-    price_cache_write: float | None = None  # default: CACHE_WRITE_FACTOR x price_in
-    price_cache_read: float | None = None  # default: CACHE_READ_FACTOR x price_in
+    price_cache_write: float | None = None  # default: _CACHE_WRITE_FACTOR x price_in
+    price_cache_read: float | None = None  # default: _CACHE_READ_FACTOR x price_in
 
     def cost(self, input_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
              cache_read_tokens: int = 0) -> float:
-        write = self.price_cache_write if self.price_cache_write is not None else self.price_in * CACHE_WRITE_FACTOR
-        read = self.price_cache_read if self.price_cache_read is not None else self.price_in * CACHE_READ_FACTOR
+        write = self.price_cache_write if self.price_cache_write is not None else self.price_in * _CACHE_WRITE_FACTOR
+        read = self.price_cache_read if self.price_cache_read is not None else self.price_in * _CACHE_READ_FACTOR
         total = (input_tokens * self.price_in + output_tokens * self.price_out
                  + cache_write_tokens * write + cache_read_tokens * read)
         return round(total / _PRICE_UNIT, _USD_DECIMALS)
