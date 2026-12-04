@@ -27,8 +27,8 @@ from adw.llm.base import ANTHROPIC_PROVIDER, KIND_ANTHROPIC, KIND_CLAUDE_CODE
 from adw.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FAKE_PROVIDER
 
-CLAUDE_KINDS = frozenset({KIND_ANTHROPIC, KIND_CLAUDE_CODE})
-QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
+_CLAUDE_KINDS = frozenset({KIND_ANTHROPIC, KIND_CLAUDE_CODE})
+_QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 # Exponent of the score in the balanced ranking, by required quality (1.0 where none is listed): "high" weighs
 # the score more than the price.
 _BALANCED_EXPONENT = {"high": 2.0}
@@ -66,7 +66,7 @@ class ModelRouter:
             raise SetupError(f"models.management_model: {exc.args[0]}") from exc
         kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
             KIND_ANTHROPIC if info.provider == ANTHROPIC_PROVIDER else None)
-        if kind not in CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
+        if kind not in _CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
             raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
                              f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
                              "(a provider of kind anthropic or claude_code)")
@@ -145,7 +145,7 @@ class ModelRouter:
         return out
 
     def _rank(self, models: list[ModelInfo], req: ModelRequirement) -> list[ModelInfo]:
-        floor = QUALITY_FLOOR[req.quality]
+        floor = _QUALITY_FLOOR[req.quality]
         good = [m for m in models if (m.performance_score or 0) >= floor] or models
         if self.strategy == "quality_first":
             return sorted(good, key=lambda m: (-(m.performance_score or 0), m.price_out))
