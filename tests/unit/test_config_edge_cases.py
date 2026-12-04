@@ -8,8 +8,9 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from adw.config import AdwConfig, SetupError, unknown_keys
+from adw.config import AdwConfig, unknown_keys
 from adw.dashboard.settings import json_safe
+from adw.errors import SetupError
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.secrets import SecretStore
