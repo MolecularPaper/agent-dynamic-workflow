@@ -12,13 +12,22 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from adw.domain.envelope import RUN_ID_LIKE
 from adw.errors import SetupError
+from adw.gitops.naming import BRANCH_NAMESPACE
+from adw.llm.base import (
+    ANTHROPIC_PROVIDER,
+    KIND_ANTHROPIC,
+    KIND_CLAUDE_CODE,
+    KIND_FAKE,
+    KIND_GEMINI,
+    KIND_OPENAI_COMPAT,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,9 +59,9 @@ class ProviderConfig(BaseModel):
     def available(self) -> bool:
         if not self.enabled:
             return False
-        if self.kind == "fake":
+        if self.kind == KIND_FAKE:
             return True
-        if self.kind == "claude_code":
+        if self.kind == KIND_CLAUDE_CODE:
             # claude-agent-sdk runs the CLI it ships before one on PATH (a service's PATH often lacks ~/.local/bin)
             return bool(self.cli_path or bundled_claude_cli() or shutil.which("claude"))
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
@@ -80,9 +89,9 @@ def bundled_claude_cli() -> str | None:
 
 def default_providers() -> dict[str, ProviderConfig]:
     return {
-        "anthropic": ProviderConfig(kind="anthropic", api_key_env="ANTHROPIC_API_KEY"),
-        "openai": ProviderConfig(kind="openai_compat", api_key_env="OPENAI_API_KEY"),
-        "gemini": ProviderConfig(kind="gemini", api_key_env="GEMINI_API_KEY"),
+        ANTHROPIC_PROVIDER: ProviderConfig(kind=KIND_ANTHROPIC, api_key_env="ANTHROPIC_API_KEY"),
+        "openai": ProviderConfig(kind=KIND_OPENAI_COMPAT, api_key_env="OPENAI_API_KEY"),
+        "gemini": ProviderConfig(kind=KIND_GEMINI, api_key_env="GEMINI_API_KEY"),
     }
 
 
@@ -166,6 +175,11 @@ class GitConfig(BaseModel):
     worktree_root: str | None = None  # default: ~/.adw/worktrees/<project>
 
 
+# ``tools.sandbox.kind``: where the commands of Workers and the final checks run.
+SANDBOX_NONE: Final = "none"  # on this host, as this user
+SANDBOX_DOCKER: Final = "docker"  # each in a new container
+
+
 class SandboxConfig(BaseModel):
     """Where Worker commands and the final checks run.
 
@@ -175,7 +189,7 @@ class SandboxConfig(BaseModel):
     default, no network.
     """
 
-    kind: Literal["none", "docker"] = "none"
+    kind: Literal["none", "docker"] = SANDBOX_NONE
     image: str = "python:3.12-slim"  # must contain the project's tools (pytest, ruff, ...)
     network: str = "none"  # docker --network; "bridge" when tests need to download packages
     memory: str | None = "4g"
@@ -219,7 +233,7 @@ class DiscordConfig(BaseModel):
         return os.environ.get(self.token_env)
 
 
-MIRROR_BRANCH = re.compile(r"adw/[A-Za-z0-9][A-Za-z0-9._-]*")
+MIRROR_BRANCH = re.compile(re.escape(BRANCH_NAMESPACE) + r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class LedgerMirrorConfig(BaseModel):
@@ -227,15 +241,15 @@ class LedgerMirrorConfig(BaseModel):
     machine that can be replaced (a cloud container) loses nothing: ``restore`` brings both back at start."""
 
     enabled: bool = False
-    branch: str = "adw/ledger"  # orphan branch holding the ledger directory; under adw/ like the run branches
+    branch: str = f"{BRANCH_NAMESPACE}ledger"  # orphan branch holding the ledger directory; under adw/ like the run branches
     interval_seconds: int = Field(default=300, ge=10)
     push_branches: bool = True  # also push every local adw/* branch (run, department, team, worker)
 
     @field_validator("branch")
     @classmethod
     def _mirror_branch(cls, value: str) -> str:
-        if not MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value.split("/", 1)[1]):
-            raise ValueError("must be adw/<name> and <name> must not look like a run id")
+        if not MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value[len(BRANCH_NAMESPACE):]):
+            raise ValueError(f"must be {BRANCH_NAMESPACE}<name> and <name> must not look like a run id")
         return value
 
 
@@ -248,8 +262,14 @@ class FileMessengerConfig(BaseModel):
     mirror: LedgerMirrorConfig = Field(default_factory=LedgerMirrorConfig)
 
 
+# ``messenger.type``: the transport the organization's messages travel on.
+MESSENGER_DISCORD: Final = "discord"
+MESSENGER_MEMORY: Final = "memory"  # kept in the process only: tests
+MESSENGER_FILE: Final = "file"  # the in-memory transport with a ledger file per run
+
+
 class MessengerConfig(BaseModel):
-    type: Literal["discord", "memory", "file"] = "discord"
+    type: Literal["discord", "memory", "file"] = MESSENGER_DISCORD
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
     file: FileMessengerConfig = Field(default_factory=FileMessengerConfig)
 
