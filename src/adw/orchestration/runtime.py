@@ -36,6 +36,21 @@ from adw.agents.executor import (
 )
 from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
 from adw.config import AdwConfig
+from adw.domain.address import (
+    DIRECTOR,
+    HR,
+    KIND_DIVISION,
+    KIND_LEADER,
+    KIND_MANAGER,
+    KIND_PLANNER,
+    KIND_WORKER,
+    LOG,
+    RUNTIME,
+    USER,
+    is_kind,
+    kind_of,
+    unit_path,
+)
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
 from adw.domain.seed import REQUIRED_DEPARTMENTS, default_registry
@@ -106,8 +121,8 @@ class CheckResult(TypedDict):
 
 # Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
 HANDLERS = {
-    "director": DirectorAgent, "hr": HRAgent, "div": DivisionAgent,
-    "mgr": ManagerAgent, "pln": PlannerAgent, "ldr": LeaderAgent, "wkr": WorkerAgent,
+    DIRECTOR: DirectorAgent, HR: HRAgent, KIND_DIVISION: DivisionAgent,
+    KIND_MANAGER: ManagerAgent, KIND_PLANNER: PlannerAgent, KIND_LEADER: LeaderAgent, KIND_WORKER: WorkerAgent,
 }
 
 class Runtime:
@@ -245,7 +260,7 @@ class Runtime:
         env = stored.envelope
         # Only a FINAL_REPORT completes a run for wait_finished: an ERROR leaves it resumable (/adw resume
         # re-dispatches the failed message), so a waiting CLI must not return on it.
-        if env.type == MsgType.FINAL_REPORT and env.to == "user":
+        if env.type == MsgType.FINAL_REPORT and env.to == USER:
             self.finished_event(env.run).set()
         if env.type == MsgType.CANCEL:
             self._abort_run(env.run)
@@ -318,7 +333,7 @@ class Runtime:
         view = await self.view(env.run)
         if any(m.envelope.id == env.id and m.acked for m in view.messages):
             return
-        kind = env.to.split(":", 1)[0]
+        kind = kind_of(env.to)
         handler = self.handlers.get(kind)
         if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
             await self.messenger.ack(env.run, env.id)
@@ -421,7 +436,7 @@ class Runtime:
         except (ValueError, KeyError, GitError) as exc:
             log.warning("%s: agents could not be moved off blocked models: %s", run, exc)
             return []
-        await self.send(run, MsgType.STATUS, "runtime", "log",
+        await self.send(run, MsgType.STATUS, RUNTIME, LOG,
                         summary=f"Agents moved to other models ({reason}): " + "; ".join(changes),
                         payload={"kind": "reassign", "reason": reason, "changes": changes})
         return changes
@@ -446,7 +461,7 @@ class Runtime:
         usage = exc.usage if isinstance(exc, AgentError) else None
 
         async def report(note: str, **payload: Any) -> None:
-            await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
+            await self.send(env.run, MsgType.ERROR, RUNTIME, USER, work_item=env.work_item, reply_to=env.id,
                             summary=f"{env.to} failed while handling {env.type}: {exc}{note}",
                             payload={"error": str(exc), **payload}, usage=usage)
 
@@ -501,12 +516,12 @@ class Runtime:
                          kind="handler", retryable=True, attempt=attempt)
             self._redispatch(stored, wf.handler_retry_seconds)
             return True
-        if env.to.startswith("wkr:") and env.type in (MsgType.TASK, MsgType.REVIEW):
+        if is_kind(env.to, KIND_WORKER) and env.type in (MsgType.TASK, MsgType.REVIEW):
             # A Worker that delivered nothing acceptable in every attempt (out of turns, a submission refused each
             # time, a session that ended without one) hands what it has to its Leader, who decides. A dead letter
             # here stopped the whole third test run for fourteen hours on one task.
             try:
-                await self.handlers["wkr"].submit_partial(env, str(exc))
+                await self.handlers[KIND_WORKER].submit_partial(env, str(exc))
             except Exception:  # noqa: BLE001 - fall through to the dead letter
                 log.exception("partial submission of %s for %s failed", env.to, env.id)
             else:
@@ -563,14 +578,14 @@ class Runtime:
         log.warning("%s: provider %s paused until %s (%s)", env.run, provider, resume_at.isoformat(), kind)
         if kind == "usage_limit":
             if first_for_run or (usage is not None and usage.usd > 0):  # notify once; keep any spend
-                await self.send(env.run, MsgType.STATUS, "runtime", "user", work_item=env.work_item, usage=usage,
+                await self.send(env.run, MsgType.STATUS, RUNTIME, USER, work_item=env.work_item, usage=usage,
                                 summary=f"Model usage limit reached on provider {provider}; its agents resume "
                                         f"automatically at {resume_at:%Y-%m-%d %H:%M} UTC.",
                                 payload={"kind": "usage_limit", "provider": provider,
                                          "resumes_at": resume_at.isoformat()})
             return
         # a cooldown: bookkeeping for the restart path, not a user notice (the ERROR already went to the user)
-        await self.send(env.run, MsgType.STATUS, "runtime", "log", work_item=env.work_item,
+        await self.send(env.run, MsgType.STATUS, RUNTIME, LOG, work_item=env.work_item,
                         summary=f"Provider {provider} keeps failing; retry {attempt} at {resume_at:%Y-%m-%d %H:%M} UTC.",
                         payload={"kind": "retry", "provider": provider, "attempt": attempt,
                                  "resumes_at": resume_at.isoformat(), "message_id": env.id,
@@ -648,7 +663,7 @@ class Runtime:
         whose message was acked since (the cooldown ended, or the operator lifted it) is spent: not re-armed."""
         now = time.time()
         acked = {m.envelope.id for m in view.messages if m.acked}
-        records = [e for e in view.of_type(MsgType.STATUS) if e.sender == "runtime"]
+        records = [e for e in view.of_type(MsgType.STATUS) if e.sender == RUNTIME]
         # a usage-limit pause the operator lifted (``resume(lift_limit=True)``) is over, whatever time it named
         lifted = {str(e.payload.get("provider")): i for i, e in enumerate(records) if e.payload.get("kind") == LIMIT_LIFTED}
         for i, env in enumerate(records):
@@ -745,27 +760,26 @@ class Runtime:
     # ------------------------------------------------------------------ agents
     def spec_for(self, ctx: RunContext, address: str) -> AgentSpec:
         mgmt = self.cfg.models.management_model
-        if address == "director":
-            return AgentSpec(id="director", role=Role.DIRECTOR, name="Director", model=mgmt)
-        if address == "hr":
-            return AgentSpec(id="hr", role=Role.HR, name="HR", model=mgmt)
-        kind, rest = address.split(":", 1)
-        parts = rest.split("/")
+        if address == DIRECTOR:
+            return AgentSpec(id=DIRECTOR, role=Role.DIRECTOR, name="Director", model=mgmt)
+        if address == HR:
+            return AgentSpec(id=HR, role=Role.HR, name="HR", model=mgmt)
+        kind, parts = kind_of(address), unit_path(address)
         org = ctx.org
-        if kind == "div":
+        if kind == KIND_DIVISION:
             agent = org.division(parts[0]).agent
             if agent is None:
                 raise KeyError(f"division {parts[0]} has no division agent")
             return agent
         dept = org.department(parts[0])
-        if kind == "mgr":
+        if kind == KIND_MANAGER:
             return dept.manager
-        if kind == "pln":
+        if kind == KIND_PLANNER:
             return dept.planner
         team = dept.team(parts[1])
-        if kind == "ldr":
+        if kind == KIND_LEADER:
             return team.leader
-        if kind == "wkr":
+        if kind == KIND_WORKER:
             return team.worker(parts[2])
         raise KeyError(address)
 
@@ -889,7 +903,7 @@ class Runtime:
             if spent < limit:
                 return
             if not view.open_questions(kind="budget"):
-                await self.send(ctx.run, MsgType.QUESTION, "director", "user",
+                await self.send(ctx.run, MsgType.QUESTION, DIRECTOR, USER,
                                 summary=f"Budget reached: ${spent:.2f} of ${limit:.2f}. Answer with "
                                         f"`/adw answer` and budget_usd to continue.",
                                 payload={"kind": "budget", "spent_usd": spent, "limit_usd": limit})
@@ -950,7 +964,7 @@ class Runtime:
         try:
             held = await self.git.worktrees()
             merged = {str(e.payload.get("source")) for e in view.of_type(MsgType.MERGE_NOTICE)
-                      if str(e.sender).startswith("ldr:") and e.payload.get("source")}
+                      if is_kind(str(e.sender), KIND_LEADER) and e.payload.get("source")}
             for branch in sorted(merged & set(held)):
                 await self.release_worktree(branch)
                 removed += 1
@@ -998,7 +1012,7 @@ class Runtime:
                 log.warning("%s: the usage-limit pause of provider %s (until %s) was lifted by the operator",
                             run, provider, was.isoformat())
                 for paused in sorted(pause.runs):
-                    await self.send(paused, MsgType.STATUS, "runtime", "user",
+                    await self.send(paused, MsgType.STATUS, RUNTIME, USER,
                                     summary=f"The operator lifted the usage-limit pause of provider {provider} (it "
                                             f"was to last until {was:%Y-%m-%d %H:%M} UTC); its agents go on now.",
                                     payload={"kind": LIMIT_LIFTED, "provider": provider, "was_until": was.isoformat()})
@@ -1014,7 +1028,7 @@ class Runtime:
         dead = [m for m in (await self.view(run)).dead_letters() if message_id in (None, m.envelope.id)]
         for stored in dead:
             env = stored.envelope
-            await self.send(run, MsgType.STATUS, "runtime", "log", work_item=env.work_item, reply_to=env.id,
+            await self.send(run, MsgType.STATUS, RUNTIME, LOG, work_item=env.work_item, reply_to=env.id,
                             summary=f"Redelivering {env.type} to {env.to} (it had failed on every attempt).",
                             payload={"kind": "redeliver", "message_id": env.id})
             if env.id not in self._inflight:
@@ -1044,7 +1058,7 @@ class Runtime:
                 self._enqueue(stored)
         return len(pending)
 
-    async def start_run(self, base_branch: str, instruction: str, requested_by: str = "user") -> str:
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str = USER) -> str:
         run = new_run_id()
         await self.git.rev(base_branch)  # fail fast on unknown branches
         # base_branch stays the revision as given: _build_context creates the run branch from it (`git branch`
@@ -1054,7 +1068,7 @@ class Runtime:
         # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
         # final push (with the host's git credentials) must not follow it to another server (deliver).
         remote_url = await self.git.remote_url(self.cfg.git.remote)
-        await self.send(run, MsgType.DIRECTIVE, "user", "director", summary=instruction[:1500],
+        await self.send(run, MsgType.DIRECTIVE, USER, DIRECTOR, summary=instruction[:1500],
                         payload={"instruction": instruction, "base_branch": base_branch, "pr_base": pr_base,
                                  "requested_by": requested_by, "remote_url": remote_url})
         return run
@@ -1107,14 +1121,14 @@ class Runtime:
                 payload: dict[str, Any] = {"text": text}
                 if budget_usd:
                     payload["approve_budget_usd"] = budget_usd
-                await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=q.id,
+                await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=q.id,
                                 summary=text[:1500], payload=payload)
                 if budget_usd and q.payload.get("kind") == "budget":
                     # Older ledgers hold duplicate budget questions (asked by two mailboxes at once): one
                     # approval answers them all, or the run stays "paused on budget" behind the other.
                     for other in view.open_questions(kind="budget"):
                         if other.id != q.id:
-                            await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=other.id,
+                            await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=other.id,
                                             summary=f"covered by the budget approval of question {q.id}",
                                             payload={"text": f"covered by the approval of question {q.id}"})
                 return f"answer recorded for run `{candidate}`"
@@ -1123,7 +1137,7 @@ class Runtime:
 
     async def cancel(self, run: str) -> str:
         await self.loaded_view(run)
-        await self.send(run, MsgType.CANCEL, "user", "director", summary="cancelled by user")
+        await self.send(run, MsgType.CANCEL, USER, DIRECTOR, summary="cancelled by user")
         return f"run `{run}` cancelled"
 
     async def status(self, run: str | None) -> str:
