@@ -11,8 +11,13 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from adw.domain.address import USER
 from adw.domain.org import OrgRegistry
 from adw.domain.work import RunView
+
+_RUN_ID_PREFIX = "r"
+_RUN_ID_TIME = "%Y%m%d-%H%M%S"  # the start time in a run id, in UTC
+_RUN_ID_SUFFIX_BYTES = 2  # random bytes behind the time, written as hex
 
 
 class BudgetPaused(Exception):
@@ -38,7 +43,8 @@ class RunContext:
 def new_run_id(now: datetime | None = None) -> str:
     """rYYYYMMDD-HHMMSS-xxxx: the timestamp keeps runs sortable and readable, the random hex suffix keeps two
     runs started in the same second (two users, a double click, another process) apart."""
-    return "r" + (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+    started = (now or datetime.now(UTC)).strftime(_RUN_ID_TIME)
+    return f"{_RUN_ID_PREFIX}{started}-{secrets.token_hex(_RUN_ID_SUFFIX_BYTES)}"
 
 
 def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
@@ -51,7 +57,7 @@ def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
         return "the run has already finished"
     if view.cancelled:
         return "the run was cancelled"
-    if any(q.to == "user" for q in view.open_questions()):
+    if any(q.to == USER for q in view.open_questions()):
         return "the run is waiting for an answer (use /adw answer)"
     if not dispatched:
         return "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
