@@ -1,4 +1,6 @@
-"""Dependency graph validation for work orders."""
+"""The dependency graph of the parts of a plan: its validation, the parts that can be issued next, and the
+contracts a level hands down to them.
+"""
 
 from __future__ import annotations
 
