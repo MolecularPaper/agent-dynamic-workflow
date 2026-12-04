@@ -96,7 +96,7 @@ async def test_secret_values_are_redacted_and_nothing_else_of_the_environment_is
 async def test_audit_records_reach_the_trace_through_the_sink(tmp_path):
     writer = TraceWriter(tmp_path / "traces")
     audit = ToolAudit()
-    audit.sink = lambda agent, tool, target, run: writer.write(run, agent, {"k": "audit", "tool": tool, "target": target}) if run else None
+    audit.sink = lambda agent, tool, target, run: writer.audit(run, agent, tool, target) if run else None
 
     async def write(path: str, content: str) -> str:
         return "ok"
