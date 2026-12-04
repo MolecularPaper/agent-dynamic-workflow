@@ -24,13 +24,13 @@ log = logging.getLogger(__name__)
 
 
 _ORDER_PREFIX = "W"  # a work order id is this letter and a number: W1, W2, ...
-WORK_ORDER_ID = re.compile(rf"{_ORDER_PREFIX}[0-9]+")
+_WORK_ORDER_ID = re.compile(rf"{_ORDER_PREFIX}[0-9]+")
 PLANNING_RULES = (
     "Give every work order the `paths` it creates or changes (files, or directories that cover everything "
     "under them). Two work orders must not share a path unless one lists the other in `depends_on`: orders that "
     "edit the same files at the same time cannot be merged without redoing one of them."
 )
-CHECK_FIX_OUTPUT = 1500  # characters of a failing check's output quoted in the work order that fixes it
+_CHECK_FIX_OUTPUT = 1500  # characters of a failing check's output quoted in the work order that fixes it
 _CHECK_FIX = "check_fix"  # payload kind of a DISPATCH_PLAN that orders the fix of failing final checks
 _LISTED_FILES = 300  # repository files listed in the prompt that analyzes the directive
 _OBJECTIVE_CHARS = 300  # characters of a work order's objective quoted in the Director's review prompt
@@ -57,7 +57,7 @@ def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set
     taken = set(known)
     renamed: dict[str, str] = {}
     for wo in accepted:
-        ok = WORK_ORDER_ID.fullmatch(wo["id"]) and wo["id"] not in taken
+        ok = _WORK_ORDER_ID.fullmatch(wo["id"]) and wo["id"] not in taken
         new_id = wo["id"] if ok else next_free_id(taken)
         renamed[wo["id"]] = new_id
         wo["id"] = new_id
@@ -183,7 +183,7 @@ class DirectorAgent(AgentHandler):
             ids = [w.id for w in plan.work_orders]
             if len(set(ids)) != len(ids) or not ids:
                 return "work order ids must be unique and at least one work order is required"
-            malformed = [i for i in ids if not WORK_ORDER_ID.fullmatch(i)]
+            malformed = [i for i in ids if not _WORK_ORDER_ID.fullmatch(i)]
             if malformed:
                 return f"work order ids must look like W1, W2, ... (got {malformed})"
             bad = [w.division for w in plan.work_orders if w.division not in divisions]
@@ -360,7 +360,7 @@ class DirectorAgent(AgentHandler):
             return False
         orders = await self.plan_orders(ctx)
         division = self._fix_division(ctx.org)
-        failures = "\n\n".join(f"$ {c['command']}\nexit code {c['exit_code']}\n{c['output'][-CHECK_FIX_OUTPUT:]}"
+        failures = "\n\n".join(f"$ {c['command']}\nexit code {c['exit_code']}\n{c['output'][-_CHECK_FIX_OUTPUT:]}"
                                  for c in failed)
         order = {
             "id": next_free_id(set(orders)), "division": division,
