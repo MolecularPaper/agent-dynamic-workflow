@@ -24,9 +24,9 @@ from adw.gitops import naming
 
 log = logging.getLogger(__name__)
 
-CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
+_CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
-LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
+_LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
 MIN_GIT = (2, 38)  # `git merge-tree --write-tree` (the merge of every integration branch) exists since 2.38
 _AGENT_EMAIL = "adw@users.noreply.local"  # author and committer address of a commit made in an agent's name
 _VERSION = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")  # the numbers in the answer of `git --version`
@@ -206,11 +206,11 @@ class GitService:
         seconds). Without the lock it can meet the few milliseconds in which git has written only part of a new
         entry and fails with "failed to read .git/worktrees/<id>/commondir"; that failure is retried, any other
         GitError is raised at once."""
-        for attempt in range(LIST_RETRIES):
+        for attempt in range(_LIST_RETRIES):
             try:
                 return await self._list_worktrees()
             except GitError as exc:
-                if _PARTIAL_ENTRY not in str(exc) or attempt == LIST_RETRIES - 1:
+                if _PARTIAL_ENTRY not in str(exc) or attempt == _LIST_RETRIES - 1:
                     raise
                 await asyncio.sleep(_LIST_RETRY_DELAY * (attempt + 1))
         raise AssertionError("unreachable")  # the loop returns or raises
@@ -397,7 +397,7 @@ class GitService:
         bad = []
         for p in paths:
             f = worktree / p
-            if f.exists() and CONFLICT_MARKER.search(f.read_text(encoding="utf-8", errors="replace")):
+            if f.exists() and _CONFLICT_MARKER.search(f.read_text(encoding="utf-8", errors="replace")):
                 bad.append(p)
         return bad
 
