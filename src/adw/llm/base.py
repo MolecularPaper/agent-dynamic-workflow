@@ -147,7 +147,7 @@ class TransientLLMError(LLMError):
 
 
 # ``ProviderExhaustedError.scope``: what is taken out of the routing.
-SCOPE_PROVIDER = "provider"
+_SCOPE_PROVIDER = "provider"
 SCOPE_MODEL = "model"
 
 
@@ -157,7 +157,7 @@ class ProviderExhaustedError(LLMError):
     Repeating the same call cannot succeed, so it is neither retried nor treated like an ordinary failure:
     the runtime takes the provider or model out of the routing and moves its agents to another model."""
 
-    def __init__(self, message: str, *, scope: str = SCOPE_PROVIDER, usage: TokenUsage | None = None,
+    def __init__(self, message: str, *, scope: str = _SCOPE_PROVIDER, usage: TokenUsage | None = None,
                  usd: float | None = None):
         super().__init__(message, usage=usage, usd=usd)
         self.scope = scope
@@ -173,18 +173,18 @@ class RefusalError(LLMError):
 
 # API statuses a repeated call can clear on any provider: the request timed out, or conflicted with another one.
 # Server errors (5xx, Anthropic's 529 "overloaded" among them) are retried as well: see ``is_retryable_status``.
-RETRYABLE_STATUSES = frozenset({HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.CONFLICT})
+_RETRYABLE_STATUSES = frozenset({HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.CONFLICT})
 # The login or the key was rejected. What follows is the provider's own decision: leave the routing, or wait.
 REJECTED_CREDENTIAL_STATUSES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
 
 
 def is_retryable_status(status: int, also: frozenset[int] = frozenset()) -> bool:
-    """Whether a call that failed with this API status is retried: a server error, one of ``RETRYABLE_STATUSES``,
+    """Whether a call that failed with this API status is retried: a server error, one of ``_RETRYABLE_STATUSES``,
     or a status the calling provider retries besides those (``also``)."""
-    return status >= HTTPStatus.INTERNAL_SERVER_ERROR or status in RETRYABLE_STATUSES or status in also
+    return status >= HTTPStatus.INTERNAL_SERVER_ERROR or status in _RETRYABLE_STATUSES or status in also
 
 
-RETRY_HINTS = (
+_RETRY_HINTS = (
     re.compile(r"retry[ _-]?delay['\"]?\s*[:=]\s*['\"]?([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE),
     re.compile(r"retry in ([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE),
     re.compile(r"try again in ([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE),
@@ -194,7 +194,7 @@ RETRY_HINTS = (
 def retry_after_from_text(text: str) -> float | None:
     """The retry delay a provider wrote into an error message (``retryDelay: '34s'``, ``Please retry in
     34.5s``); None when it named none."""
-    for pattern in RETRY_HINTS:
+    for pattern in _RETRY_HINTS:
         found = pattern.search(text)
         if found:
             return float(found.group(1))
