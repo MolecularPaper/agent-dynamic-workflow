@@ -36,7 +36,7 @@ class RunContext:
     work_branch: str
     org: OrgRegistry
     remote_url: str | None = None  # git.remote at start_run; deliver refuses a remote rewritten since
-    pr_base: str | None = None  # branch name the PR targets (base_branch resolved by _pr_base); None = base_branch
+    pr_base: str | None = None  # branch name the PR targets (base_branch resolved by Delivery.pr_base); None = base_branch
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
