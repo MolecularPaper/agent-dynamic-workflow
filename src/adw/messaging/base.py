@@ -25,7 +25,7 @@ class CommandSink(Protocol):
     async def resume_command(self, run: str) -> str: ...
 
 
-async def ignore_message(_: StoredMessage) -> None:
+async def _ignore_message(_: StoredMessage) -> None:
     """Handler for a process that only reads and posts (``adw status``, the dashboard in observe mode)."""
 
 
@@ -46,7 +46,7 @@ class Messenger(ABC):
 
     async def observe(self) -> None:
         """``start`` without processing anything: the transport connects, loads and posts, no agent runs."""
-        await self.start(ignore_message)
+        await self.start(_ignore_message)
 
     @abstractmethod
     async def post(self, env: Envelope) -> str:
