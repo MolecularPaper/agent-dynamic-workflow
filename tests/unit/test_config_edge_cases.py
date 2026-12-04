@@ -120,6 +120,13 @@ def test_unattended_operation_settings_are_validated():
         == ["messenger.file.mirror.interval", "logging.trace"]
 
 
+def test_the_workflow_modes_are_read_through_one_property_each():
+    defaults = AdwConfig().workflow
+    assert defaults.enforces_ownership and not defaults.accepts_at_review_limit
+    relaxed = AdwConfig.model_validate({"workflow": {"ownership": "off", "review_limit_action": "accept"}}).workflow
+    assert not relaxed.enforces_ownership and relaxed.accepts_at_review_limit
+
+
 def test_operator_paths_default_under_adw_home_and_resolve_relative_to_the_project(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HOME", str(tmp_path / "h"))
