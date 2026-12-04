@@ -38,7 +38,15 @@ import yaml
 from aiohttp import web
 from yarl import URL
 
-from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, unknown_keys
+from adw.config import (
+    CONFIG_PATH,
+    DASHBOARD_HOST,
+    DASHBOARD_PORT,
+    DASHBOARD_TOKEN_ENV,
+    LOOPBACK_HOSTS,
+    AdwConfig,
+    unknown_keys,
+)
 from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
@@ -90,9 +98,9 @@ async def _json_object(request: web.Request) -> dict[str, Any]:
 
 
 class DashboardServer:
-    def __init__(self, runtime=None, *, host: str = "127.0.0.1", port: int = 8765, live: bool = True,
+    def __init__(self, runtime=None, *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, live: bool = True,
                  allowed_hosts: list[str] | None = None, project_root: Path | None = None,
-                 secrets: SecretStore | None = None, controller=None, token_env: str = "ADW_DASHBOARD_TOKEN"):
+                 secrets: SecretStore | None = None, controller=None, token_env: str = DASHBOARD_TOKEN_ENV):
         """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
         only observes the messenger and git, and ``resume`` is not available. ``runtime`` may be None
         (desktop app before start-up): settings, secrets and the app panel work, the rest answers 409.
