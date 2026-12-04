@@ -14,8 +14,6 @@ from datetime import UTC, datetime
 from adw.domain.org import OrgRegistry
 from adw.domain.work import RunView
 
-REQUIRED_DEPARTMENTS = ("hr", "develop", "qa", "document", "rule")
-
 
 class BudgetPaused(Exception):
     """Raised before an LLM call when the run budget is exhausted; the message stays unacked."""
