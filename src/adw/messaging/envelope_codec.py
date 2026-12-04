@@ -11,6 +11,15 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from adw.domain.address import (
+    KIND_DIVISION,
+    KIND_LEADER,
+    KIND_MANAGER,
+    KIND_PLANNER,
+    KIND_WORKER,
+    kind_of,
+    unit_of,
+)
 from adw.domain.envelope import Envelope
 
 DISCORD_CONTENT_LIMIT = 2000
@@ -20,6 +29,8 @@ ENVELOPE_FENCE = _FENCE + "adw"  # opens the fenced block that carries the envel
 _FENCE_SUBSTITUTE = "'''"  # stands in for a fence inside a summary
 _ATTACHMENT_RESERVE = 64  # characters of the limit kept free of the summary when the envelope is attached
 _ELLIPSIS = "…"
+_KIND_LABELS = {KIND_DIVISION: "Division", KIND_MANAGER: "Manager", KIND_PLANNER: "Planner", KIND_LEADER: "Leader",
+                KIND_WORKER: "Worker"}  # how the kind of an agent address is shown
 _BLOCK_RE = re.compile(rf"{re.escape(ENVELOPE_FENCE)}\n(?P<json>.*?)\n{re.escape(_FENCE)}", re.DOTALL)
 
 
@@ -31,11 +42,10 @@ class EncodedPost:
 
 def display_name(address: str) -> str:
     """``ldr:develop/backend`` → ``develop/backend · Leader``."""
-    if ":" not in address:
+    kind = kind_of(address)
+    if kind == address:  # a one-word address
         return address.capitalize()
-    kind, rest = address.split(":", 1)
-    label = {"div": "Division", "mgr": "Manager", "pln": "Planner", "ldr": "Leader", "wkr": "Worker"}.get(kind, kind)
-    return f"{rest} · {label}"
+    return f"{unit_of(address)} · {_KIND_LABELS.get(kind, kind)}"
 
 
 def header(env: Envelope) -> str:
