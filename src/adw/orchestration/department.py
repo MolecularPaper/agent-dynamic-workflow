@@ -4,10 +4,31 @@ from __future__ import annotations
 
 from adw.agents.prompting import render
 from adw.agents.schemas import DeptPlan, FeedbackRouting, ReviewDecision, RevisedTeamProposal
-from adw.domain.address import DIRECTOR, HR, LOG, leader_address, manager_address, planner_address, unit_of
+from adw.domain.address import (
+    DIRECTOR,
+    HR,
+    LOG,
+    leader_address,
+    manager_address,
+    planner_address,
+    team_of,
+    team_unit,
+    unit_of,
+)
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
 from adw.domain.org import slugify
-from adw.domain.work import PLAN_SCOPE, PROPOSAL_SCOPE, WORK_SCOPE, RunView, depth, is_state_event, scope_of
+from adw.domain.work import (
+    PLAN_SCOPE,
+    PROPOSAL_SCOPE,
+    WORK_SCOPE,
+    RunView,
+    child_item,
+    depth,
+    is_state_event,
+    leaf_id,
+    parent_item,
+    scope_of,
+)
 from adw.gitops import naming
 from adw.orchestration.base import (
     APPROVED_COMMENTS,
@@ -21,6 +42,7 @@ from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, validate_dag
 from adw.orchestration.division import DivisionLogic
 
+_NO_TEAM = team_unit("", "")  # read for a WORKER_PROPOSAL that names no team: no department and no team match it
 PLANNING_RULES = (
     "Give every team assignment the `paths` it creates or changes (files, or directories that cover everything "
     "under them), inside the paths of the work order when it names any. Two teams must not share a path unless "
@@ -237,10 +259,10 @@ class ManagerAgent(AgentHandler):
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         contracts = join_contracts(order.payload.get("contracts") if order else None, plan.contracts)
         for a in plan.assignments:
-            twi = f"{wi}/{a.team}"
+            twi = child_item(wi, a.team)
             if issued_since(view, twi, start):
                 continue
-            if any(not approved_since(view, f"{wi}/{dep}", start) for dep in a.depends_on):
+            if any(not approved_since(view, child_item(wi, dep), start) for dep in a.depends_on):
                 continue  # issued when the teams it depends on are merged: its branch then starts from them
             branch = naming.team_branch(ctx.run, twi)
             await self.rt.git.create_branch(branch, dept_branch)
@@ -261,7 +283,7 @@ class ManagerAgent(AgentHandler):
         ])
         decision, usage = await self.rt.llm(ctx, env.to, "manager_review_worker", prompt, ReviewDecision,
                                             work_item=env.work_item)
-        dept_id, team_id = str(env.payload.get("team_path", "/")).split("/", 1)
+        dept_id, team_id = team_of(str(env.payload.get("team_path", _NO_TEAM)))
         dept = ctx.org.department(dept_id) if ctx.org.has_department(dept_id) else None
         staffed = bool(dept and dept.has_team(team_id) and dept.team(team_id).workers)
         ruling = await self.enforce_limits(env, view, env.work_item, env.to, decision.verdict, decision.comments,
@@ -297,7 +319,7 @@ class ManagerAgent(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         twi = env.work_item or ""
-        wi = twi.rsplit("/", 1)[0]
+        wi = parent_item(twi)
         dept_branch = naming.dept_branch(ctx.run, wi)
         team_branch = naming.team_branch(ctx.run, twi)
         # This result was approved before and only failed to merge (another team landed first): after its
@@ -367,7 +389,7 @@ class ManagerAgent(AgentHandler):
     async def maybe_submit(self, ctx: RunContext, me: str, wi: str) -> None:
         view = await self.rt.view(ctx.run)
         plan = view.latest_approved(MsgType.PLAN, wi)
-        planned = [f"{wi}/{a['team']}" for a in plan.payload.get("assignments", [])] if plan else []
+        planned = [child_item(wi, a["team"]) for a in plan.payload.get("assignments", [])] if plan else []
         teams = planned or view.children(wi)
         start = round_start(view, wi, me)
         # every team of the plan delivered in the current round (one that waits for another is not issued yet)
@@ -389,7 +411,7 @@ class ManagerAgent(AgentHandler):
         view = await self.view(env)
         wi = env.work_item or ""
         dept = ctx.org.department(self.dept_id(env))
-        teams = [t.split("/")[-1] for t in view.children(wi)]
+        teams = [leaf_id(t) for t in view.children(wi)]
         if env.verdict == Verdict.REJECT:
             await self.rt.git.reset_branch(naming.dept_branch(ctx.run, wi), ctx.work_branch)
             await self.dispatch_teams(ctx, env.to, wi)  # this REJECT began a new round: every team is due again
@@ -414,6 +436,6 @@ class ManagerAgent(AgentHandler):
             if t.get("conflict"):
                 payload["conflict"] = t["conflict"]
             await self.rt.send(env.run, MsgType.REVIEW, env.to, leader_address(dept.id, t['child']),
-                               work_item=f"{wi}/{t['child']}", reply_to=env.id, usage=usage,
+                               work_item=child_item(wi, t['child']), reply_to=env.id, usage=usage,
                                summary=t["instructions"][:SUMMARY_CHARS], payload=payload)
             usage = None
