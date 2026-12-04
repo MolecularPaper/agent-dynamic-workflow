@@ -30,6 +30,7 @@ from discord import app_commands
 from adw.config import DiscordConfig
 from adw.domain.address import DIRECTOR, HR
 from adw.domain.envelope import Envelope, StoredMessage, is_run_id
+from adw.domain.work import child_item, department_of, is_root_item, root_item
 from adw.errors import SetupError
 from adw.messaging.base import CommandSink, MessageHandler, Messenger
 from adw.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
@@ -68,11 +69,11 @@ def resolve_destination(env: Envelope, cfg: DiscordConfig) -> Destination:
     wi = env.work_item
     if wi is None and HR in (env.sender, env.to) and DIRECTOR in (env.sender, env.to):
         return Destination(_KIND_ORG, cfg.org_channel, _thread_name(env.run, _ORG_THREAD))
-    if wi is None or "/" not in wi:
+    if wi is None or is_root_item(wi):
         return Destination(_KIND_RUN, cfg.runs_forum, env.run)
-    parts = wi.split("/")
-    return Destination(_KIND_DEPT, f"{cfg.dept_channel_prefix}{parts[1]}",
-                       _thread_name(env.run, f"{parts[0]}/{parts[1]}"))
+    dept = department_of(wi)
+    return Destination(_KIND_DEPT, f"{cfg.dept_channel_prefix}{dept}",
+                       _thread_name(env.run, child_item(root_item(wi), dept)))
 
 
 def is_trusted_origin(guild_id: int | None, webhook_id: int | None, expected_guild: int | None,
