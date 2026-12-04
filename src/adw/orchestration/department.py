@@ -12,6 +12,7 @@ from adw.gitops import naming
 from adw.orchestration.base import (
     APPROVED_COMMENTS,
     CONFLICT_REJECTED,
+    RESULT_SUMMARY_CHARS,
     AgentHandler,
     history_of,
     routing_check,
@@ -28,7 +29,6 @@ PLANNING_RULES = (
     "teams share: module and file names, the names and signatures of classes and functions, data formats. Every "
     "team gets the contracts verbatim and builds against them without seeing the other teams' work."
 )
-_RESULT_SUMMARY_CHARS = 4000  # characters of the teams' joined summaries kept in a department's SUBMISSION
 
 
 def round_start(view: RunView, wi: str, head: str) -> int:
@@ -379,7 +379,7 @@ class ManagerAgent(AgentHandler):
                      for e in [view.last(MsgType.SUBMISSION, work_item=t)] if e is not None]
         await self.rt.send(ctx.run, MsgType.SUBMISSION, me, head, work_item=wi,
                            branch=naming.dept_branch(ctx.run, wi), summary=f"Department result for {wi}",
-                           payload={"summary": "\n".join(summaries)[:_RESULT_SUMMARY_CHARS], "teams": teams})
+                           payload={"summary": "\n".join(summaries)[:RESULT_SUMMARY_CHARS], "teams": teams})
 
     # ------------------------------------------------------------------ feedback from the division
     async def on_superior_review(self, env: Envelope) -> None:
