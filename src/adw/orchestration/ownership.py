@@ -115,11 +115,8 @@ def task_paths(view: RunView, work_item: str) -> list[str]:
     reviewer or an arbiter has added since (``add_paths`` of a REVIEW). ``[]`` for a task without paths: nothing
     is enforced for it, and adding paths must not start to.
 
-    In the third test run a task named one file as its paths and, in its contracts, an assertion to add to
-    another. The Worker fixed the first and reported that it could not touch the second. Its Leader rejected
-    that, the Manager ruled twice with "binding instructions" to edit the second file ("there is no technical
-    restriction"), and each time the runtime refused the change the ruling demanded: a ruling could say what to
-    do and could not make it possible."""
+    The added paths are what makes a ruling that tells the Worker to edit another file possible: without them
+    the runtime refuses the change the ruling demands."""
     task = view.last(MsgType.TASK, work_item=work_item)
     if task is None or task_kind(task) != WORK_TASK:
         return []
