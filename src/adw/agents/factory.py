@@ -7,7 +7,8 @@ import shutil
 from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
-from adw.config import AdwConfig, SetupError
+from adw.config import AdwConfig
+from adw.errors import SetupError
 from adw.gitops.pr import HostedPullRequests
 from adw.gitops.service import GitService, require_git
 from adw.llm.base import AgentLoopProvider, LLMProvider
