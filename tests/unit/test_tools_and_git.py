@@ -11,7 +11,7 @@ from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.pr import parse_github_remote
 from adw.gitops.service import GitError, GitService, git_version, require_git
-from adw.tools.base import ToolAudit, ToolDenied
+from adw.tools.base import ToolAudit, ToolBox, ToolDenied
 from adw.tools.fs import Sandbox, fs_tools
 from adw.tools.permissions import toolbox_for
 from tests.conftest import sh
@@ -342,3 +342,38 @@ async def test_a_failing_merge_tree_says_what_git_said(git: GitService):
     head = await git.rev("main")
     with pytest.raises(GitError, match=r"merge-tree failed for a <- b \(exit code \d+\): .+"):
         await git._merge_tree("a", head, "b", "0" * 40)
+
+
+async def test_undoing_a_change_leaves_the_file_and_the_index_as_committed(git: GitService, repo: Path):
+    """A committed file returns to its committed version whether its change is staged or not, and a new file
+    goes whether it is staged or not: ``GitService.discard`` and the ``revert_file`` tool leave the same state."""
+    committed = ["edited.py", "staged.py", "deleted.py", "removed.py"]
+    for name in committed:
+        (repo / name).write_text("x = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "files", cwd=repo)
+
+    def change() -> list[str]:
+        (repo / "edited.py").write_text("x = 2\n")  # changed, not staged
+        (repo / "staged.py").write_text("x = 3\n")
+        sh("git", "add", "staged.py", cwd=repo)  # changed and staged
+        (repo / "deleted.py").unlink()  # deleted, not staged
+        sh("git", "rm", "-q", "removed.py", cwd=repo)  # deleted and staged
+        (repo / "new.py").write_text("n = 1\n")  # new, not staged
+        (repo / "added.py").write_text("a = 1\n")
+        sh("git", "add", "added.py", cwd=repo)  # new and staged
+        return [*committed, "new.py", "added.py"]
+
+    def as_committed() -> bool:
+        return (sh("git", "status", "--porcelain", cwd=repo) == ""
+                and all((repo / name).read_text() == "x = 1\n" for name in committed)
+                and not (repo / "new.py").exists() and not (repo / "added.py").exists())
+
+    await git.discard(repo, [*change(), "never.py"])  # a path that is neither committed nor there is passed over
+    assert as_committed()
+
+    box = ToolBox("wkr:x", fs_tools(repo, writable=True))
+    answers = [await box.call("revert_file", {"path": path}) for path in change()]
+    assert [answer.split()[0] for answer in answers] == ["reverted"] * 4 + ["removed"] * 2
+    assert as_committed()
+    assert "does not exist" in await box.call("revert_file", {"path": "never.py"})
