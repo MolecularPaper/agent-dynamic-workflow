@@ -38,17 +38,17 @@ import yaml
 from aiohttp import web
 from yarl import URL
 
-from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, SetupError, unknown_keys
+from adw.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, unknown_keys
 from adw.dashboard import data
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.service import GitError
 from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
-LOOPBACK = LOOPBACK_HOSTS
 WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
 SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # run ids also become git ref components
@@ -163,7 +163,7 @@ class DashboardServer:
             raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
                              "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
                              "header is refused), or keep the loopback address")
-        if self.host not in LOOPBACK:
+        if self.host not in LOOPBACK_HOSTS:
             log.warning("dashboard on %s is reachable from the network and has no authentication", self.host)
         self._runner = web.AppRunner(self.app, access_log=None)
         await self._runner.setup()
@@ -190,7 +190,7 @@ class DashboardServer:
     @web.middleware
     async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
         hostname = (request.url.host or "").lower()
-        if hostname not in LOOPBACK and hostname != self.host and hostname not in self.allowed_hosts:
+        if hostname not in LOOPBACK_HOSTS and hostname != self.host and hostname not in self.allowed_hosts:
             return web.json_response({"error": f"unexpected Host {request.host!r}: add {hostname!r} to "
                                                "dashboard.allowed_hosts"}, status=421)
         site = request.headers.get("Sec-Fetch-Site", "").lower()
@@ -225,7 +225,7 @@ class DashboardServer:
         cost money (each may spend ``budget_usd``), ``answer`` can raise a budget and ``cancel`` stops work, so
         an unauthenticated network client must not reach them. The loopback address and the desktop app are
         the operator's own machine and need nothing."""
-        if self.host in LOOPBACK:
+        if self.host in LOOPBACK_HOSTS:
             return None
         expected = os.environ.get(self.token_env, "")
         if not expected:
@@ -451,7 +451,7 @@ class DashboardServer:
         authentication, and the configuration is what bounds Worker commands, the sandbox and the final
         checks: rewriting it from the network would turn every run into command execution on the host, so not
         even the action token (``_network_action_denied``) opens it."""
-        if self.host not in LOOPBACK:  # the desktop app always binds the loopback address
+        if self.host not in LOOPBACK_HOSTS:  # the desktop app always binds the loopback address
             raise web.HTTPForbidden(text='{"error": "settings and secrets are read-only on a dashboard that is '
                                          'reachable from the network: edit .adw/config.yaml and the environment on '
                                          'the host, or use the desktop application"}', content_type="application/json")
