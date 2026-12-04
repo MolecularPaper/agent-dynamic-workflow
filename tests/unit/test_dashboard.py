@@ -242,7 +242,7 @@ async def test_the_server_reports_its_url(repo, host):
 
 
 async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
-    from adw.config import SetupError
+    from adw.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     with pytest.raises(SetupError, match="allowed_hosts"):
@@ -355,8 +355,8 @@ async def test_the_bind_host_is_compared_case_insensitively(repo):
 
 
 async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
-    from adw.config import SetupError
     from adw.dashboard.server import host_of
+    from adw.errors import SetupError
 
     assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
     assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
@@ -383,7 +383,7 @@ async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
 
 
 async def test_a_port_in_use_is_a_setup_error(repo):
-    from adw.config import SetupError
+    from adw.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     first = DashboardServer(rt, port=0)
