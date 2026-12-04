@@ -111,7 +111,6 @@ _BLOCKED_UNTIL_RESTART = "until restart"  # health(): a model or provider blocke
 _SWEEP_TASK = "sweep:"  # key prefix in ``_tasks`` of a run's background sweep of merged worktrees
 _CHECKS_DIR_PREFIX = "adw-checks-"  # name prefix of the temporary worktree the final checks run in
 _COMMIT_PREFIX = "chore(adw): "  # subject prefix of the registry commits the runtime makes
-_REMOTES_PREFIX = "refs/remotes/"  # a remote-tracking branch is this, the remote's name, "/" and the branch
 _DIRECTOR_NAME = "Director"  # display names of the two agents that are not in the registry
 _HR_NAME = "HR"
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
@@ -1110,12 +1109,11 @@ class Runtime:
         (``origin/feature``, no local branch) is recorded by its branch name, which is what the PR API wants;
         any other revision (HEAD, a SHA, a tag) is fine for a local run but cannot be a PR base."""
         full = await self.git.out("rev-parse", "--symbolic-full-name", base)
-        branch = naming.branch_of(full)
+        branch = naming.branch_of(full)  # `HEAD` on a checked-out branch means that branch
+        if branch is None:
+            branch = naming.tracked_branch_of(full, self.cfg.git.remote)
         if branch is not None:
-            return branch  # `HEAD` on a checked-out branch means that branch
-        prefix = f"{_REMOTES_PREFIX}{self.cfg.git.remote}/"
-        if full.startswith(prefix):
-            return full[len(prefix):]
+            return branch
         if self.cfg.git.push and self.cfg.git.create_pr:
             raise GitError(f"base {base!r} is not a branch: the PR base must be a branch (set git.create_pr to "
                            "false to run on a commit or tag without a PR)")
