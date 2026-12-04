@@ -240,7 +240,7 @@ class DirectorAgent(AgentHandler):
         issued = {k for k in orders if view.is_issued(k)}
         # Orders in progress hold their paths: a follow-up order on the same files (a fix for a defect an open
         # order is already working on, the same request written twice) is issued when the open one is
-        # approved, not next to it. The second test run had three orders editing the same files at once.
+        # approved, not next to it.
         enforce = self.rt.cfg.workflow.enforces_ownership
         open_now = issued - done
         for wo_id in ready(graph, done, issued):
