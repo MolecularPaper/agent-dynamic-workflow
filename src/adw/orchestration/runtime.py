@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import copy
 import logging
 import math
 import shlex
@@ -26,7 +25,7 @@ from pydantic import BaseModel
 
 from adw.agents.executor import AgentExecutor, Check, UsageLimitReached
 from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
-from adw.clock import utc_iso, utc_now
+from adw.clock import utc_iso
 from adw.config import AdwConfig
 from adw.domain.address import (
     DIRECTOR,
@@ -41,11 +40,9 @@ from adw.domain.address import (
     USER,
     is_kind,
     kind_of,
-    unit_path,
 )
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, StoredMessage, Usage
-from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
-from adw.domain.seed import REQUIRED_DEPARTMENTS, default_registry
+from adw.domain.org import AgentSpec, OrgRegistry, Role
 from adw.domain.work import (
     BUDGET_QUESTION,
     REDELIVER_STATUS,
@@ -69,6 +66,7 @@ from adw.orchestration.division import DivisionAgent
 from adw.orchestration.failures import FailurePolicy, retry_note
 from adw.orchestration.hr import HRAgent
 from adw.orchestration.mirror import LedgerMirror
+from adw.orchestration.orgops import OrgOperations
 from adw.orchestration.pauses import ProviderPause, ProviderPauses
 from adw.orchestration.team import LeaderAgent, WorkerAgent
 from adw.tools.base import ToolAudit, ToolBox
@@ -86,9 +84,6 @@ _IDLE_SETTLE_SECONDS = 0.05  # idle(): how long the mailboxes must stay empty
 _BLOCKED_UNTIL_RESTART = "until restart"  # health(): a model or provider blocked without an end time
 _SWEEP_TASK = "sweep:"  # key prefix in ``_tasks`` of a run's background sweep of merged worktrees
 _CHECKS_DIR_PREFIX = "adw-checks-"  # name prefix of the temporary worktree the final checks run in
-_COMMIT_PREFIX = "chore(adw): "  # subject prefix of the registry commits the runtime makes
-_DIRECTOR_NAME = "Director"  # display names of the two agents that are not in the registry
-_HR_NAME = "HR"
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
 _CURRENT: contextvars.ContextVar[Envelope | None] = contextvars.ContextVar("adw_current_envelope", default=None)
@@ -144,6 +139,7 @@ class Runtime:
             mirror.errors = self.errors
         self.provider_pauses = ProviderPauses(self)
         self._failures = FailurePolicy(self)
+        self._orgs = OrgOperations(config=config, git=git, router=router)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, *, auto_resume: bool | None = None) -> None:
@@ -426,72 +422,17 @@ class Runtime:
             return ctx
 
     async def _build_context(self, run: str) -> RunContext:
-        view = await self.view(run)
-        directive = view.directive
-        if directive is None:
-            raise RuntimeError(f"run {run} has no DIRECTIVE")
-        base = str(directive.payload["base_branch"])
-        work_branch = naming.base_branch(run)
-        await self.git.create_branch(work_branch, base)
-        text = await self.git.read_file(work_branch, REGISTRY_PATH)
-        org = OrgRegistry.from_yaml(text) if text else default_registry()
-        org.normalize()
-        changes = self.router.assign(org)
-        ctx = RunContext(run=run, base_branch=base, work_branch=work_branch, org=org,
-                         remote_url=directive.payload.get("remote_url"), pr_base=directive.payload.get("pr_base"))
-        if text is None or changes:
-            note = "initialize organization registry" if text is None else "assign agent models"
-            await self.commit_registry(work_branch, org, f"{_COMMIT_PREFIX}{note}")
-        return ctx
+        return await self._orgs.build_context(run, await self.view(run))
 
     async def commit_registry(self, work_branch: str, org: OrgRegistry, message: str) -> str:
-        return await self.git.commit_file(work_branch, REGISTRY_PATH, org.to_yaml(), message)
+        return await self._orgs.commit_registry(work_branch, org, message)
 
     async def apply_org(self, ctx: RunContext, mutate, note: str) -> OrgRegistry:
-        """Apply an approved organization change atomically (validated on a copy)."""
-        async with ctx.lock:
-            candidate = copy.deepcopy(ctx.org)
-            mutate(candidate)
-            candidate.normalize()
-            missing = [d for d in REQUIRED_DEPARTMENTS if not candidate.has_department(d)]
-            if missing:
-                raise ValueError(f"required departments would be removed: {missing}")
-            self.router.assign(candidate)
-            problems = self.router.validate_hierarchy(candidate)
-            if problems:
-                raise ValueError("model hierarchy violated: " + "; ".join(problems))
-            candidate.history.append(f"{utc_now()} {ctx.run}: {note}")
-            # Commit first: a failed commit leaves the in-memory organization equal to the committed one, so a
-            # retry of the same message (it stays unacked) starts from a consistent state.
-            await self.commit_registry(ctx.work_branch, candidate, f"{_COMMIT_PREFIX}{note}")
-            ctx.org = candidate
-            return candidate
+        return await self._orgs.apply_org(ctx, mutate, note)
 
     # ------------------------------------------------------------------ agents
     def spec_for(self, ctx: RunContext, address: str) -> AgentSpec:
-        mgmt = self.cfg.models.management_model
-        if address == DIRECTOR:
-            return AgentSpec(id=DIRECTOR, role=Role.DIRECTOR, name=_DIRECTOR_NAME, model=mgmt)
-        if address == HR:
-            return AgentSpec(id=HR, role=Role.HR, name=_HR_NAME, model=mgmt)
-        kind, parts = kind_of(address), unit_path(address)
-        org = ctx.org
-        if kind == KIND_DIVISION:
-            agent = org.division(parts[0]).agent
-            if agent is None:
-                raise KeyError(f"division {parts[0]} has no division agent")
-            return agent
-        dept = org.department(parts[0])
-        if kind == KIND_MANAGER:
-            return dept.manager
-        if kind == KIND_PLANNER:
-            return dept.planner
-        team = dept.team(parts[1])
-        if kind == KIND_LEADER:
-            return team.leader
-        if kind == KIND_WORKER:
-            return team.worker(parts[2])
-        raise KeyError(address)
+        return self._orgs.spec_for(ctx, address)
 
     async def rules_text(self, ctx: RunContext) -> str:
         """The rule files of the run branch for the prompt. Read once per change: the tree/blob ids of the
