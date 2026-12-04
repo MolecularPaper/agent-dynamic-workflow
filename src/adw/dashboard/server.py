@@ -29,10 +29,10 @@ from adw.config import (
     AdwConfig,
     unknown_keys,
 )
-from adw.dashboard import data
 from adw.dashboard.context import DashboardContext
 from adw.dashboard.guard import AccessGuard, host_of
 from adw.dashboard.jsonapi import errors_as_json, json_object
+from adw.dashboard.routes_actions import ActionRoutes
 from adw.dashboard.routes_pages import PageRoutes
 from adw.dashboard.run_list import RunList
 from adw.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
@@ -89,6 +89,7 @@ class DashboardServer:
         self.url: str | None = None
         self.run_list = RunList(self._context)
         self._pages = PageRoutes(self._context, self.run_list)
+        actions = ActionRoutes(self._context, self.run_list)
         self._runner: web.AppRunner | None = None
         guard = AccessGuard(self._context, needs_runtime=_NEEDS_RUNTIME)
         self.app = web.Application(middlewares=[guard.middleware, errors_as_json])
@@ -98,12 +99,12 @@ class DashboardServer:
             web.get("/api/runs/{run}", self._pages.run),
             web.get("/api/org", self._pages.org),
             web.get("/api/models", self._pages.models),
-            web.post("/api/runs", self.start_run),
-            web.post("/api/runs/refresh", self.refresh_runs),
-            web.post("/api/runs/{run}/answer", self.answer),
-            web.post("/api/runs/{run}/cancel", self.cancel),
-            web.post("/api/runs/{run}/resume", self.resume),
-            web.post("/api/runs/{run}/redeliver", self.redeliver),
+            web.post("/api/runs", actions.start_run),
+            web.post("/api/runs/refresh", actions.refresh_runs),
+            web.post("/api/runs/{run}/answer", actions.answer),
+            web.post("/api/runs/{run}/cancel", actions.cancel),
+            web.post("/api/runs/{run}/resume", actions.resume),
+            web.post("/api/runs/{run}/redeliver", actions.redeliver),
             web.get("/api/settings", self.settings),
             web.post("/api/settings", self.save_settings),
             web.get("/api/secrets", self.secrets_status),
@@ -159,64 +160,6 @@ class DashboardServer:
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
-
-    # ------------------------------------------------------------------ actions
-    async def refresh_runs(self, request: web.Request) -> web.Response:
-        """Rescan the messenger for runs now (an action, so a foreign page cannot trigger it with a GET)."""
-        runs = await self.run_list.run_ids(force=True)
-        return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
-
-    async def start_run(self, request: web.Request) -> web.Response:
-        body = await json_object(request)
-        instruction = str(body.get("instruction", "")).strip()
-        base = str(body.get("base_branch", "main")).strip() or "main"
-        if not instruction:
-            return web.json_response({"error": "instruction is required"}, status=400)
-        run = await self.rt.start_run(base, instruction, "dashboard")
-        self.run_list.remember_run(run)
-        return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
-
-    async def answer(self, request: web.Request) -> web.Response:
-        body = await json_object(request)
-        text = str(body.get("text", "")).strip()
-        if not text:
-            return web.json_response({"error": "text is required"}, status=400)
-        budget = body.get("budget_usd")
-        run = await self.run_list.existing(request)
-        # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
-        # Discord) the answer would be dropped silently, and if another question opened since, it would
-        # be recorded against that one: refuse both and keep the operator's draft.
-        questions = data.open_questions(await self.rt.loaded_view(run))
-        if not questions:
-            return web.json_response({"error": f"run {run} has no open question (answered elsewhere?)"}, status=409)
-        asked = body.get("question_id")
-        if asked and asked != questions[-1].id:
-            return web.json_response({"error": f"question {asked} is no longer the open question of run {run} "
-                                               "(answered elsewhere, and another question is open now)"}, status=409)
-        return web.json_response({"result": await self.rt.answer(run, text, float(budget) if budget else None)})
-
-    async def cancel(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": await self.rt.cancel(await self.run_list.existing(request))})
-
-    async def resume(self, request: web.Request) -> web.Response:
-        if not self.live:
-            return web.json_response({"error": "resume needs the process that runs the agents: use "
-                                               "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
-                                     status=409)
-        # {"lift_usage_limit": true}: the operator knows that the plan's limit is gone before the time the provider
-        # gave; without it a usage-limit pause stays (its reset time is the provider's)
-        body = await json_object(request) if request.can_read_body else {}
-        return web.json_response({"result": await self.rt.resume_command(
-            await self.run_list.existing(request), lift_limit=body.get("lift_usage_limit") is True)})
-
-    async def redeliver(self, request: web.Request) -> web.Response:
-        """Give the run's undeliverable messages (or the one named by ``message_id``) a new set of attempts."""
-        if not self.live:
-            return web.json_response({"error": "redelivery needs the process that runs the agents (`adw serve`)"},
-                                     status=409)
-        body = await json_object(request) if request.can_read_body else {}
-        message_id = str(body.get("message_id") or "").strip() or None
-        return web.json_response({"result": await self.rt.redeliver_command(await self.run_list.existing(request), message_id)})
 
     # ------------------------------------------------------------------ settings and secrets
     def _root(self) -> Path:
