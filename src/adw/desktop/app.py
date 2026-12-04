@@ -16,8 +16,8 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from adw.config import SetupError
 from adw.desktop.controller import AppController
+from adw.errors import SetupError
 from adw.logging_setup import configure_stderr
 from adw.project import init_project
 
