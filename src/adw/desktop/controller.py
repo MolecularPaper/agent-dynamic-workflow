@@ -26,7 +26,7 @@ from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
-MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
+_MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
 
 
 class AppController:
@@ -70,7 +70,7 @@ class AppController:
             if isinstance(project, str) and is_git_root(Path(project)):
                 self.project = Path(project)
             self.auto_start = bool(data.get("auto_start", True))
-            if data.get("mode") in MODES:
+            if data.get("mode") in _MODES:
                 self.mode = data["mode"]
 
     def save_state(self) -> None:
@@ -151,8 +151,8 @@ class AppController:
         """Start the runtime in the background; the page polls ``status()`` until it is running or
         failed (the Discord login alone can take many seconds)."""
         if mode is not None:
-            if mode not in MODES:
-                raise ValueError(f"mode must be one of {MODES}")
+            if mode not in _MODES:
+                raise ValueError(f"mode must be one of {_MODES}")
             self.mode = mode
         if self.project is None:
             raise ValueError("choose a project first")
