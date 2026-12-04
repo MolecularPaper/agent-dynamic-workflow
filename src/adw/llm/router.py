@@ -23,11 +23,11 @@ from adw.domain.address import (
 )
 from adw.domain.org import Department, ModelRequirement, OrgRegistry
 from adw.errors import SetupError
+from adw.llm.base import ANTHROPIC_PROVIDER, KIND_ANTHROPIC, KIND_CLAUDE_CODE
 from adw.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FAKE_PROVIDER
 
-_ANTHROPIC = "anthropic"  # the kind of the Anthropic API provider, and the name the packaged catalog gives it
-CLAUDE_KINDS = frozenset({_ANTHROPIC, "claude_code"})
+CLAUDE_KINDS = frozenset({KIND_ANTHROPIC, KIND_CLAUDE_CODE})
 QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 # Exponent of the score in the balanced ranking, by required quality (1.0 where none is listed): "high" weighs
 # the score more than the price.
@@ -65,7 +65,7 @@ class ModelRouter:
         except KeyError as exc:
             raise SetupError(f"models.management_model: {exc.args[0]}") from exc
         kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
-            _ANTHROPIC if info.provider == _ANTHROPIC else None)
+            KIND_ANTHROPIC if info.provider == ANTHROPIC_PROVIDER else None)
         if kind not in CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
             raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
                              f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
