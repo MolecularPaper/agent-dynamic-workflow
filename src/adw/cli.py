@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING
 import typer
 import yaml
 
-from adw.config import AdwConfig, SetupError
+from adw.config import AdwConfig
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.errors import SetupError
 from adw.project import init_project
 from adw.secrets import SecretStore
 
