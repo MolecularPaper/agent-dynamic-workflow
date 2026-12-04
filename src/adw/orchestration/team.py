@@ -7,7 +7,7 @@ from pathlib import Path
 
 from adw.agents.prompting import render
 from adw.agents.schemas import ReviewDecision, RevisedWorkerProposal, TeamPlan, WorkerResult
-from adw.domain.address import LOG, manager_address, unit_path, worker_address
+from adw.domain.address import LOG, manager_address, team_unit, unit_path, worker_address
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Usage, Verdict
 from adw.domain.org import slugify
 from adw.domain.work import (
@@ -17,6 +17,9 @@ from adw.domain.work import (
     WORK_SCOPE,
     WORK_TASK,
     RunView,
+    child_item,
+    leaf_id,
+    parent_item,
     scope_of,
     task_kind,
 )
@@ -181,13 +184,13 @@ class LeaderAgent(AgentHandler):
                 await self.rt.send(env.run, MsgType.WORKER_PROPOSAL, env.to, manager_address(dept_id),
                                    work_item=twi, summary=created[:SUMMARY_CHARS],
                                    payload={"worker": t["worker"], "spec": t["new_worker"],
-                                            "team_path": f"{dept_id}/{team_id}"})
+                                            "team_path": team_unit(dept_id, team_id)})
         if not proposed:
             await self.dispatch_tasks(ctx, env.to, twi)
 
     @staticmethod
     def _task_numbers(view: RunView, twi: str) -> list[int]:
-        ids = {c.rsplit("/", 1)[1] for c in view.children(twi)}
+        ids = {leaf_id(c) for c in view.children(twi)}
         ids |= {str(t.get("id", "")) for p in view.of_type(MsgType.TEAM_PLAN) if p.work_item == twi
                 for t in p.payload.get("tasks", [])}
         return [int(i[1:]) for i in ids if i.startswith(_TASK_PREFIX) and i[1:].isdigit()]
@@ -212,7 +215,7 @@ class LeaderAgent(AgentHandler):
             await self.rt.send(env.run, MsgType.WORKER_PROPOSAL, env.to, manager_address(dept_id),
                                work_item=twi, reply_to=env.id, usage=usage, summary=revision[:SUMMARY_CHARS],
                                payload={"worker": proposal.payload["worker"], "spec": revised.spec.model_dump(mode="json"),
-                                        "team_path": f"{dept_id}/{team_id}"})
+                                        "team_path": team_unit(dept_id, team_id)})
         else:
             order = view.last(MsgType.WORK_ORDER, work_item=twi)
             await self.decompose(order or env, note=f"Worker {env.payload.get('worker')} was rejected: "
@@ -234,10 +237,10 @@ class LeaderAgent(AgentHandler):
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         contracts = join_contracts(order.payload.get("contracts") if order else None, plan.payload.get("contracts"))
         for t in tasks:
-            kwi = f"{twi}/{t['id']}"
+            kwi = child_item(twi, t['id'])
             if view.is_issued(kwi):
                 continue
-            if any(not view.is_approved(f"{twi}/{dep}") for dep in t.get("depends_on", [])):
+            if any(not view.is_approved(child_item(twi, dep)) for dep in t.get("depends_on", [])):
                 continue  # issued when what it depends on is merged: its branch then starts from that result
             branch = naming.worker_branch(ctx.run, kwi, t["worker"])
             await self.rt.git.create_branch(branch, team_branch)
@@ -252,7 +255,7 @@ class LeaderAgent(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         kwi = env.work_item or ""
-        twi = kwi.rsplit("/", 1)[0]
+        twi = parent_item(kwi)
         team_branch = naming.team_branch(ctx.run, twi)
         worker_branch = env.branch or ""
         task = view.last(MsgType.TASK, work_item=kwi)
@@ -368,7 +371,7 @@ class LeaderAgent(AgentHandler):
         if not tasks or not all(view.is_approved(t) for t in tasks) or not view.open_for_submission(twi):
             return
         plan = view.last(MsgType.TEAM_PLAN, work_item=twi)
-        if plan is not None and any(not view.is_issued(f"{twi}/{t['id']}") for t in plan.payload.get("tasks", [])):
+        if plan is not None and any(not view.is_issued(child_item(twi, t['id'])) for t in plan.payload.get("tasks", [])):
             return  # a task of the plan still waits for the one it depends on
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         summaries = [f"{t}: {e.payload.get('summary', '')}" for t in tasks
@@ -391,9 +394,9 @@ class LeaderAgent(AgentHandler):
         dept_id, team_id = team_path(env.to)
         team = ctx.org.department(dept_id).team(team_id)
         worker = team.workers[0].id
-        synced = sum(1 for c in view.children(twi) if c.rsplit("/", 1)[1].startswith(_SYNC_PREFIX))
+        synced = sum(1 for c in view.children(twi) if leaf_id(c).startswith(_SYNC_PREFIX))
         sid = f"{_SYNC_PREFIX}{synced + 1}"
-        kwi = f"{twi}/{sid}"
+        kwi = child_item(twi, sid)
         branch = naming.worker_branch(ctx.run, kwi, worker)
         await self.rt.git.create_branch(branch, naming.team_branch(ctx.run, twi))
         worktree = await self.rt.git.ensure_worktree(branch)
