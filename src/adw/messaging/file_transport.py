@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - Windows: no advisory lock (documented)
 log = logging.getLogger(__name__)
 
 LOCK_NAME = ".lock"
-LEDGER_VERSION = 1
+_LEDGER_VERSION = 1
 LEDGER_SUFFIX = ".jsonl"  # a run's ledger file is <ledger_dir>/<run> plus this suffix
 _KIND_MESSAGE = "msg"  # "k" of a record that carries an envelope
 _KIND_ACK = "ack"  # "k" of a record that acks one
@@ -267,7 +267,7 @@ class FileMessenger(InMemoryMessenger):
                 self._take(run, await asyncio.to_thread(read_ledger, path, repair=True))
             seq = self._seq.get(run, 0) + 1
             msg.message_id = str(seq)
-            record = {"v": LEDGER_VERSION, "k": _KIND_MESSAGE, "seq": seq, "ts": utc_now(),
+            record = {"v": _LEDGER_VERSION, "k": _KIND_MESSAGE, "seq": seq, "ts": utc_now(),
                       "env": msg.envelope.model_dump(mode="json")}
             await asyncio.to_thread(self._append, self._path(run), record)
             self._seq[run] = seq
@@ -281,7 +281,7 @@ class FileMessenger(InMemoryMessenger):
             if not msg.acked:
                 async with self._io:
                     if not msg.acked:  # the record first: a failed write leaves the message unacked
-                        record = {"v": LEDGER_VERSION, "k": _KIND_ACK, "ts": utc_now(), "env_id": env_id}
+                        record = {"v": _LEDGER_VERSION, "k": _KIND_ACK, "ts": utc_now(), "env_id": env_id}
                         await asyncio.to_thread(self._append, self._path(run), record)
                         msg.acked = True
             return
