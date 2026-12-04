@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from adw.agents.prompting import render
 from adw.agents.schemas import NewTeamSpec, NewWorkerSpec, OrgAssessment, ReviewDecision
-from adw.domain.address import DIRECTOR, HR, unit_of
+from adw.domain.address import DIRECTOR, HR, team_of, unit_of
 from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Usage, Verdict
 from adw.domain.work import PROPOSAL_SCOPE
 from adw.orchestration.base import AgentHandler
@@ -114,7 +114,7 @@ class HRAgent(AgentHandler):
 
     async def on_worker_proposal(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
-        dept_id, team_id = env.payload["team_path"].split("/")
+        dept_id, team_id = team_of(env.payload["team_path"])
         worker_id = env.payload["worker"]
         spec = NewWorkerSpec.model_validate(env.payload["spec"])
         team = ctx.org.department(dept_id).team(team_id)
