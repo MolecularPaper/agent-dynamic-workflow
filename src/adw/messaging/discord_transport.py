@@ -37,7 +37,7 @@ from adw.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, 
 from adw.messaging.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
-ACK_EMOJI = "✅"
+_ACK_EMOJI = "✅"
 _WEBHOOK_NAME = "adw"  # the webhook this bot creates in a channel and posts through
 _THREAD_SEPARATOR = " · "  # between the run id and the rest of a thread name
 _ORG_THREAD = "org"  # follows the run id in the name of a run's organization thread
@@ -240,7 +240,7 @@ class DiscordMessenger(Messenger):
         env = decode(message.content, attachments)
         if env is None:
             return None
-        acked = any(str(r.emoji) == ACK_EMOJI and r.me for r in message.reactions)
+        acked = any(str(r.emoji) == _ACK_EMOJI and r.me for r in message.reactions)
         stored = StoredMessage(envelope=env, message_id=str(message.id), acked=acked)
         self._channel_of[env.id] = message.channel.id
         if env.id not in self._seen:
@@ -292,7 +292,7 @@ class DiscordMessenger(Messenger):
                 channel = self.client.get_channel(channel_id) or await self.client.fetch_channel(channel_id)
                 partial = channel.get_partial_message(int(msg.message_id))  # type: ignore[union-attr]
                 await self._limiter.acquire(f"ack:{channel_id}")
-                await partial.add_reaction(ACK_EMOJI)
+                await partial.add_reaction(_ACK_EMOJI)
                 msg.acked = True
 
     async def history(self, run: str) -> list[StoredMessage]:
