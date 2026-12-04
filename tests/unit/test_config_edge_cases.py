@@ -3,14 +3,35 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
-from adw.config import AdwConfig, unknown_keys
+from adw.config import (
+    MESSENGER_DISCORD,
+    MESSENGER_FILE,
+    MESSENGER_MEMORY,
+    SANDBOX_DOCKER,
+    SANDBOX_NONE,
+    AdwConfig,
+    MessengerConfig,
+    ProviderConfig,
+    SandboxConfig,
+    default_providers,
+    unknown_keys,
+)
 from adw.dashboard.settings import json_safe
 from adw.errors import SetupError
+from adw.llm.base import (
+    ANTHROPIC_PROVIDER,
+    KIND_ANTHROPIC,
+    KIND_CLAUDE_CODE,
+    KIND_FAKE,
+    KIND_GEMINI,
+    KIND_OPENAI_COMPAT,
+)
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.secrets import SecretStore
@@ -125,6 +146,19 @@ def test_the_workflow_modes_are_read_through_one_property_each():
     assert defaults.enforces_ownership and not defaults.accepts_at_review_limit
     relaxed = AdwConfig.model_validate({"workflow": {"ownership": "off", "review_limit_action": "accept"}}).workflow
     assert not relaxed.enforces_ownership and relaxed.accepts_at_review_limit
+
+
+def test_the_named_kinds_are_the_values_the_configuration_accepts():
+    """The constants the code compares a kind with are the values the configuration models allow."""
+    def allowed(model: type, field: str) -> set[str]:
+        return set(get_args(model.model_fields[field].annotation))
+
+    assert allowed(ProviderConfig, "kind") == {KIND_ANTHROPIC, KIND_CLAUDE_CODE, KIND_OPENAI_COMPAT, KIND_GEMINI,
+                                               KIND_FAKE}
+    assert allowed(SandboxConfig, "kind") == {SANDBOX_NONE, SANDBOX_DOCKER}
+    assert allowed(MessengerConfig, "type") == {MESSENGER_DISCORD, MESSENGER_MEMORY, MESSENGER_FILE}
+    assert SandboxConfig().kind == SANDBOX_NONE and MessengerConfig().type == MESSENGER_DISCORD
+    assert default_providers()[ANTHROPIC_PROVIDER].kind == KIND_ANTHROPIC
 
 
 def test_operator_paths_default_under_adw_home_and_resolve_relative_to_the_project(tmp_path, monkeypatch, caplog):
