@@ -23,12 +23,12 @@ if TYPE_CHECKING:
     from adw.messaging.base import Messenger
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
-org_app = typer.Typer(help="Organization registry")
-models_app = typer.Typer(help="Model catalog")
-app.add_typer(org_app, name="org")
-app.add_typer(models_app, name="models")
+_org_app = typer.Typer(help="Organization registry")
+_models_app = typer.Typer(help="Model catalog")
+app.add_typer(_org_app, name="org")
+app.add_typer(_models_app, name="models")
 
-ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
+_ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
 
 
 def _config(root: Path) -> AdwConfig:
@@ -143,7 +143,7 @@ def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 
 
 @app.command()
-def init(project: Path = ProjectOpt) -> None:
+def init(project: Path = _ProjectOpt) -> None:
     """Create .adw/config.yaml and the default organization registry in the project."""
     root = _root(project)
     for created in init_project(root):
@@ -152,7 +152,7 @@ def init(project: Path = ProjectOpt) -> None:
 
 
 @app.command()
-def serve(project: Path = ProjectOpt,
+def serve(project: Path = _ProjectOpt,
           dashboard: bool = typer.Option(False, "--dashboard", help="Also serve the admin page (dashboard.enabled)")) -> None:
     """Connect to Discord and process runs started with /adw run."""
     root = _root(project)
@@ -175,7 +175,7 @@ def serve(project: Path = ProjectOpt,
 @app.command()
 def dashboard(host: str | None = typer.Option(None, help=f"Bind address (default: dashboard.host, {DASHBOARD_HOST})"),
               port: int | None = typer.Option(None, help=f"Port (default: dashboard.port, {DASHBOARD_PORT})"),
-              project: Path = ProjectOpt) -> None:
+              project: Path = _ProjectOpt) -> None:
     """Serve the admin page from the Discord history and git without running agents.
 
     Works next to a running `adw serve` (which processes the runs) and needs no LLM key. Runs
@@ -218,7 +218,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
         local: bool = typer.Option(False, help="Use an in-process console messenger (development only)"),
         timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
         dashboard: bool = typer.Option(False, "--dashboard", help="Serve the admin page while the run executes"),
-        project: Path = ProjectOpt) -> None:
+        project: Path = _ProjectOpt) -> None:
     """Start a run from the command line; the directive is still posted to the messenger."""
     root = _root(project)
 
@@ -255,7 +255,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
 @app.command()
 def resume(run_id: str,
            timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
-           project: Path = ProjectOpt) -> None:
+           project: Path = _ProjectOpt) -> None:
     """Continue a run from its Discord history while `adw serve` is NOT running
     (with `adw serve` running use `/adw resume` so a single process handles the run)."""
     from adw.orchestration.context import resume_wait_reason
@@ -286,7 +286,7 @@ def resume(run_id: str,
 
 @app.command()
 def status(run_id: str, export: Path | None = typer.Option(None, help="Write the status document here"),
-           project: Path = ProjectOpt) -> None:
+           project: Path = _ProjectOpt) -> None:
     """Render the status document of a run from the messenger history."""
     root = _root(project)
 
@@ -306,7 +306,7 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
 
 
 @app.command()
-def cancel(run_id: str, project: Path = ProjectOpt) -> None:
+def cancel(run_id: str, project: Path = _ProjectOpt) -> None:
     """Cancel a run (posts a CANCEL message)."""
     root = _root(project)
 
@@ -322,9 +322,9 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
     _run(go())
 
 
-@org_app.command("show")
+@_org_app.command("show")
 def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry from"),
-             project: Path = ProjectOpt) -> None:
+             project: Path = _ProjectOpt) -> None:
     """Print the organization chart stored in the registry."""
     root = _root(project)
     from adw.gitops.service import GitService
@@ -337,9 +337,9 @@ def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry 
     _run(go())
 
 
-@models_app.command("list")
+@_models_app.command("list")
 @_reports_setup_errors
-def models_list(project: Path = ProjectOpt) -> None:
+def models_list(project: Path = _ProjectOpt) -> None:
     """List catalog models and whether their provider is available."""
     from adw.agents.factory import load_catalog
 
@@ -353,9 +353,9 @@ def models_list(project: Path = ProjectOpt) -> None:
                    f"${m.price_in}/{m.price_out} per MTok  {flag}")
 
 
-@models_app.command("sync")
+@_models_app.command("sync")
 @_reports_setup_errors
-def models_sync(project: Path = ProjectOpt) -> None:
+def models_sync(project: Path = _ProjectOpt) -> None:
     """Discover model ids from every available provider and add unknown ones (unscored) to .adw/models.yaml."""
     from adw.agents.factory import build_providers, catalog_file, load_catalog
 
@@ -390,9 +390,9 @@ def models_sync(project: Path = ProjectOpt) -> None:
     typer.echo(f"added {added} models to {path} (set performance_score, prices and context before use)")
 
 
-@models_app.command("check")
+@_models_app.command("check")
 @_reports_setup_errors
-def models_check(project: Path = ProjectOpt) -> None:
+def models_check(project: Path = _ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
     from adw.agents.factory import build_providers, build_router, load_catalog
     from adw.llm.router import NoEligibleModel
