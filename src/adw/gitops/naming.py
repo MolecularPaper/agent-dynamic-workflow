@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from adw.domain.work import item_path
+
 HEADS_PREFIX = "refs/heads/"  # the full ref name of a local branch is this followed by the branch name
 _REMOTES_PREFIX = "refs/remotes/"  # a remote-tracking branch is this, the remote's name, "/" and the branch name
 BRANCH_NAMESPACE = "adw/"  # every branch the runtime creates lives under it
@@ -58,19 +60,19 @@ def base_branch(run: str) -> str:
 
 def dept_branch(run: str, work_item: str) -> str:
     """``W1/develop`` → ``adw/<run>/develop.W1/_dept``."""
-    wo, dept = work_item.split("/")[:2]
+    wo, dept = item_path(work_item)[:2]
     prefix = run_prefix(run)
     _check(dept, wo.lower())
     return f"{prefix}{dept}.{wo.lower()}/{_DEPT_LEAF}"
 
 
 def team_branch(run: str, work_item: str) -> str:
-    wo, dept, team = work_item.split("/")[:3]
+    _, _, team = item_path(work_item)[:3]
     _check(team)
-    return f"{dept_branch(run, f'{wo}/{dept}').rsplit('/', 1)[0]}/{team}/{_TEAM_LEAF}"
+    return f"{dept_branch(run, work_item).rsplit('/', 1)[0]}/{team}/{_TEAM_LEAF}"
 
 
 def worker_branch(run: str, work_item: str, worker_id: str) -> str:
-    wo, dept, team, task = work_item.split("/")[:4]
+    _, _, _, task = item_path(work_item)[:4]
     _check(worker_id, task.lower())
-    return f"{team_branch(run, f'{wo}/{dept}/{team}').rsplit('/', 1)[0]}/{worker_id}.{task.lower()}"
+    return f"{team_branch(run, work_item).rsplit('/', 1)[0]}/{worker_id}.{task.lower()}"
