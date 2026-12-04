@@ -18,6 +18,8 @@ from typing import Any
 from adw.domain.address import RUNTIME
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage, Verdict
 
+_ITEM_SEPARATOR = "/"  # between the ids of a work item id
+_DEPARTMENT_LEVEL = 1  # index of the department's id in ``item_path``
 STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, MsgType.REVIEW})
 
 # REVIEW envelopes carry payload["scope"]: "work" (default) reviews a submission and changes the
@@ -72,8 +74,48 @@ def is_state_event(env: Envelope) -> bool:
     return env.type in STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
 
 
+def item_path(work_item: str) -> list[str]:
+    """``["W1", "develop", "backend", "K1"]`` for ``W1/develop/backend/K1``: the ids from the root item down."""
+    return work_item.split(_ITEM_SEPARATOR)
+
+
+def child_item(work_item: str, child_id: str) -> str:
+    """``W1/develop/backend`` for ``W1/develop`` and ``backend``."""
+    return f"{work_item}{_ITEM_SEPARATOR}{child_id}"
+
+
+def parent_item(work_item: str) -> str:
+    """``W1/develop`` for ``W1/develop/backend``; a root item is returned as it is."""
+    return work_item.rsplit(_ITEM_SEPARATOR, 1)[0]
+
+
+def root_item(work_item: str) -> str:
+    """``W1`` for ``W1/develop/backend``: the division work order the item belongs to."""
+    return item_path(work_item)[0]
+
+
+def department_of(work_item: str) -> str:
+    """``develop`` for ``W1/develop/backend``: the department the item is issued to. IndexError for a root item."""
+    return item_path(work_item)[_DEPARTMENT_LEVEL]
+
+
+def leaf_id(work_item: str) -> str:
+    """``backend`` for ``W1/develop/backend``: the id of the item within its parent."""
+    return item_path(work_item)[-1]
+
+
+def is_root_item(work_item: str) -> bool:
+    return _ITEM_SEPARATOR not in work_item
+
+
+def is_below(work_item: str, ancestor: str) -> bool:
+    """True for an item under ``ancestor`` at any depth; an item is not below itself."""
+    return work_item.startswith(ancestor + _ITEM_SEPARATOR)
+
+
 def depth(work_item: str) -> int:
-    return work_item.count("/") + 1
+    """1 for a root item, one more for each level below it."""
+    return len(item_path(work_item))
 
 
 class RunView:
@@ -151,13 +193,12 @@ class RunView:
 
     def children(self, work_item: str) -> list[str]:
         """Issued direct children of ``work_item`` in issue order."""
-        prefix = work_item + "/"
         seen: list[str] = []
         for env in self.envelopes:
             wi = env.work_item
             if (
                 wi
-                and wi.startswith(prefix)
+                and is_below(wi, work_item)
                 and depth(wi) == depth(work_item) + 1
                 and env.type in (MsgType.WORK_ORDER, MsgType.TASK)
                 and wi not in seen
