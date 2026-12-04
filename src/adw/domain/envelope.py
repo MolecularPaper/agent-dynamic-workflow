@@ -107,7 +107,14 @@ class StoredMessage(BaseModel):
 
 # Run ids: rYYYYMMDD-HHMMSS, since 2026-09-30 with a 4-hex suffix (orchestration/context.py::new_run_id). Forum thread names,
 # git ref components and the dashboard all carry them; anything else in the runs forum is not a run.
-RUN_ID_PATTERN = re.compile(r"r\d{8}-\d{6}(-[0-9a-f]{4})?")
+RUN_ID_STEM = r"r\d{8}-\d{6}"  # rYYYYMMDD-HHMMSS
+RUN_ID_PATTERN = re.compile(RUN_ID_STEM + r"(-[0-9a-f]{4})?")
+# Wider than RUN_ID_PATTERN on purpose (a hex suffix of any length): a name of this shape is refused where it
+# could be taken for a run, such as the branch of the ledger mirror, also if the suffix grows one day.
+RUN_ID_LIKE = re.compile(RUN_ID_STEM + r"(-[0-9a-f]+)?")
+# What a run id may be where it becomes a file name or a git ref component (the file ledger, the traces, the
+# dashboard): wider again, because those places also serve runs that an older version or a test named.
+SAFE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def is_run_id(name: str) -> bool:
