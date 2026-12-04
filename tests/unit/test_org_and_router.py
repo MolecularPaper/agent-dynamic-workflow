@@ -4,7 +4,7 @@ import pytest
 
 from adw.agents.schemas import OrgChange
 from adw.domain.org import ModelRequirement, OrgRegistry
-from adw.domain.seed import default_registry
+from adw.domain.seed import DEVELOP_DEPARTMENT, REQUIRED_DEPARTMENTS, default_registry
 from adw.errors import SetupError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.router import ModelRouter, NoEligibleModel
@@ -19,6 +19,8 @@ def catalog() -> ModelCatalog:
 def test_default_org_has_required_departments_and_heads():
     org = default_registry()
     assert {d.id for d in org.departments} == {"hr", "develop", "qa", "document", "rule"}
+    assert REQUIRED_DEPARTMENTS == ("hr", "develop", "qa", "document", "rule") and DEVELOP_DEPARTMENT == "develop"
+    assert all(org.has_department(dept) for dept in REQUIRED_DEPARTMENTS)
     assert org.division_head("hr") == "hr"
     assert org.division_head("engineering") == "div:engineering"
     assert org.division("engineering").agent is not None
