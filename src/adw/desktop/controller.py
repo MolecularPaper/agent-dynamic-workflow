@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from adw.config import AdwConfig, adw_home
+from adw.config import CONFIG_PATH, AdwConfig, adw_home
 from adw.errors import SetupError
 from adw.llm.optional import installed_sdks
 from adw.project import init_project, is_git_root
@@ -84,7 +84,7 @@ class AppController:
             self.export_secrets()
         cfg_ok, cfg_error, config_exists = True, None, False
         if self.project is not None:
-            config_exists = (self.project / ".adw/config.yaml").exists()
+            config_exists = (self.project / CONFIG_PATH).exists()
             try:
                 AdwConfig.load(self.project)
             except SetupError as exc:
