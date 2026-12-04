@@ -20,7 +20,7 @@ from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage, Verdict
 
 _ITEM_SEPARATOR = "/"  # between the ids of a work item id
 _DEPARTMENT_LEVEL = 1  # index of the department's id in ``item_path``
-STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, MsgType.REVIEW})
+_STATE_TYPES = frozenset({MsgType.WORK_ORDER, MsgType.TASK, MsgType.SUBMISSION, MsgType.REVIEW})
 
 # REVIEW envelopes carry payload["scope"]: "work" (default) reviews a submission and changes the
 # work item's state; "plan", "proposal" and "org" reviews do not.
@@ -71,7 +71,7 @@ def proposal_subject(env: Envelope) -> str | None:
 
 
 def is_state_event(env: Envelope) -> bool:
-    return env.type in STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
+    return env.type in _STATE_TYPES and (env.type != MsgType.REVIEW or scope_of(env) == WORK_SCOPE)
 
 
 def item_path(work_item: str) -> list[str]:
