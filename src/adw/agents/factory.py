@@ -7,11 +7,19 @@ import shutil
 from pathlib import Path
 
 from adw.agents.executor import AgentExecutor
-from adw.config import MODELS_PATH, AdwConfig
+from adw.config import MODELS_PATH, SANDBOX_DOCKER, SANDBOX_NONE, AdwConfig
 from adw.errors import SetupError
 from adw.gitops.pr import HostedPullRequests
 from adw.gitops.service import GitService, require_git
-from adw.llm.base import AgentLoopProvider, LLMProvider
+from adw.llm.base import (
+    ANTHROPIC_PROVIDER,
+    KIND_ANTHROPIC,
+    KIND_CLAUDE_CODE,
+    KIND_GEMINI,
+    KIND_OPENAI_COMPAT,
+    AgentLoopProvider,
+    LLMProvider,
+)
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
@@ -42,19 +50,19 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
     for name, pc in cfg.models.providers.items():
         if not pc.available():
             continue
-        if pc.kind == "anthropic":
+        if pc.kind == KIND_ANTHROPIC:
             from adw.llm.anthropic_provider import AnthropicProvider
 
             providers[name] = AnthropicProvider(api_key=pc.api_key(), fallback_models=fallback_models)
-        elif pc.kind == "claude_code":
+        elif pc.kind == KIND_CLAUDE_CODE:
             from adw.llm.claude_code_provider import ClaudeCodeProvider
 
             providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
-        elif pc.kind == "openai_compat":
+        elif pc.kind == KIND_OPENAI_COMPAT:
             from adw.llm.openai_compat_provider import OpenAICompatProvider
 
             providers[name] = OpenAICompatProvider(name, pc.api_key(), pc.base_url, pc.max_tokens_param)
-        elif pc.kind == "gemini":
+        elif pc.kind == KIND_GEMINI:
             try:
                 from adw.llm.gemini_provider import GeminiProvider
 
@@ -76,16 +84,16 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     providers = build_providers(cfg, catalog)
     if require_providers:
         require_git()  # before the first run, not at the first merge an hour into it
-    if require_providers and "anthropic" not in providers:
+    if require_providers and ANTHROPIC_PROVIDER not in providers:
         raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
                          "models.providers.anthropic.kind to claude_code to use the Claude Code login "
                          "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
     sandbox = cfg.tools.sandbox
-    if sandbox.kind == "none":
+    if sandbox.kind == SANDBOX_NONE:
         log.warning("tools.sandbox.kind is none: Worker commands and the final checks run on this host as this user, "
                     "outside the file sandbox, and code they run can read this process's environment (secrets "
                     "included). Set tools.sandbox.kind to docker for repositories you do not fully trust")
-    if require_providers and sandbox.kind == "docker" and shutil.which(sandbox.docker_path) is None:
+    if require_providers and sandbox.kind == SANDBOX_DOCKER and shutil.which(sandbox.docker_path) is None:
         raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
                          "or set tools.sandbox.kind to none")
     router = build_router(cfg, catalog, set(providers))
@@ -103,7 +111,7 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     if trace is not None:
         def audit_sink(agent: str, tool: str, target: str, run: str | None, trace: TraceWriter = trace) -> None:
             if run:
-                trace.write(run, agent, {"k": "audit", "tool": tool, "target": target})
+                trace.audit(run, agent, tool, target)
         audit.sink = audit_sink
     git = GitService(project_root, cfg.worktree_root(project_root))
     mirror = None
