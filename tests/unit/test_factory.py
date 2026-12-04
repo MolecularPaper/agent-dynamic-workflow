@@ -4,7 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from adw.agents.factory import build_providers, build_router, build_runtime, catalog_file, load_catalog
+from adw.agents.factory import (
+    build_app,
+    build_providers,
+    build_router,
+    build_runtime,
+    catalog_file,
+    load_catalog,
+)
 from adw.config import MODELS_PATH, AdwConfig, ProviderConfig
 from adw.errors import SetupError
 from adw.llm.anthropic_provider import AnthropicProvider
@@ -87,3 +94,18 @@ def test_running_commands_on_the_host_is_warned_about_at_start_up(tmp_path, capl
     with caplog.at_level("WARNING", logger="adw.agents.factory"):
         build_runtime(tmp_path, InMemoryMessenger(), cfg)
     assert "tools.sandbox.kind is none" not in caplog.text
+
+
+def test_only_a_serving_runtime_receives_the_commands_of_its_messenger(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    cfg = _config(tmp_path)
+    messenger = InMemoryMessenger()
+
+    serving = build_app(tmp_path, messenger, cfg, serve=True)
+    assert messenger.commands is serving and serving.messenger is messenger
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    observer = build_app(tmp_path, messenger, cfg, serve=False)  # needs no key; the transport is reused
+    assert messenger.commands is None and observer.messenger is messenger
+    with pytest.raises(SetupError, match="Management agents require Claude"):
+        build_app(tmp_path, messenger, cfg, serve=True)
