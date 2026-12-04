@@ -32,12 +32,12 @@ from adw.config import (
     GITHUB_TOKEN_ENV,
     GITLAB_TOKEN_ENV,
     MESSENGER_DISCORD,
-    SECRET_HINTS,
     AdwConfig,
 )
 from adw.errors import SetupError
 from adw.llm.base import KIND_CLAUDE_CODE
 from adw.paths import adw_home
+from adw.secret_names import SECRET_HINTS, is_scrubbed
 
 __all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
 
@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
 
 SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# A name must look like a secret (SECRET_HINTS, defined in adw.config): these are the words tools/shell.py::
+# A name must look like a secret (adw.secret_names.SECRET_HINTS): these are the words tools/shell.py::
 # scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
 # them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
 MAX_VALUE_CHARS = 4096
@@ -66,8 +66,6 @@ def redact(text: str, environ: MutableMapping[str, str] | None = None) -> str:
     """``text`` with the value of every secret-named environment variable (the names ``tools/shell.py``
     strips from Worker commands) replaced by ``[redacted]``: for files that keep provider errors or tool
     output (the trace, the log file), where a URL or a message can carry a key."""
-    from adw.tools.shell import is_scrubbed
-
     env = os.environ if environ is None else environ
     values = sorted({v for k, v in env.items() if v and len(v) >= REDACT_MIN_CHARS and is_scrubbed(k)},
                     key=len, reverse=True)

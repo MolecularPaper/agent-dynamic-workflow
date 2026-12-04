@@ -16,18 +16,12 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from adw.config import SANDBOX_NONE, SECRET_HINTS, SandboxConfig
+from adw.config import SANDBOX_NONE, SandboxConfig
+from adw.secret_names import is_scrubbed
 from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
-# Variables removed from the environment of Worker commands, the final checks and the docker CLI. The first words
-# are the ones a dashboard-stored secret must contain (adw.config.SECRET_HINTS, so every stored value is removed);
-# the others catch credentials commonly found in a developer's shell (GOOGLE_APPLICATION_CREDENTIALS, *_PASSWD,
-# *_PRIVATE_*, SSH_AUTH_SOCK, *_AUTH*). With tools.sandbox.kind: none this is a courtesy filter only: a command
-# runs as the same user and can read this process's environment from /proc (docs/design/07-security-cost.md).
-SCRUB_WORDS = SECRET_HINTS + ("CREDENTIAL", "PASSWD", "PRIVATE", "AUTH")
-SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
 CONTAINER_WORKDIR = "/work"
 # Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
 # head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
@@ -52,12 +46,8 @@ def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
     return False
 
 
-def is_scrubbed(name: str) -> bool:
-    upper = name.upper()
-    return upper in SCRUB_NAMES or any(word in upper for word in SCRUB_WORDS)
-
-
 def scrubbed_env() -> dict[str, str]:
+    """This process's environment without the variables that hold credentials (``adw.secret_names``)."""
     return {k: v for k, v in os.environ.items() if not is_scrubbed(k)}
 
 

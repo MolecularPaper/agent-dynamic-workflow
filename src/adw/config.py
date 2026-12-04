@@ -260,10 +260,6 @@ class LoggingConfig(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"  # level of the log file
 
 
-# Words a secret variable name must contain (the dashboard store accepts such names only) and that the shell tool
-# removes from the environment of every command it runs (tools/shell.py extends the list).
-SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
-
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 # Defaults of the dashboard settings, shared with the command line options and the server that take the same values.
 DASHBOARD_HOST = "127.0.0.1"
