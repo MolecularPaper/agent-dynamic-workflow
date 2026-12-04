@@ -182,7 +182,7 @@ async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line
         async def broken():
             raise KeyError("W1/develop")  # a read of the run data that fails
 
-        monkeypatch.setattr(s.server, "run_ids", broken)
+        monkeypatch.setattr(s.server.run_list, "run_ids", broken)
         with caplog.at_level("WARNING", logger="adw.dashboard.jsonapi"):
             res = await s.client.get("/api/overview")
         assert res.status_code == 400 and res.json() == {"error": "'W1/develop'"}
@@ -211,7 +211,7 @@ async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch
         monkeypatch.setattr(s.messenger, "load_run", load_run)
         # A run the messenger lists but whose history this process has not fetched (a restart): the
         # first detail request for it is the one that fetches.
-        s.server._runs, s.server._runs_at = ["r20260926-101500"], time.monotonic()
+        s.server.run_list._runs, s.server.run_list._runs_at = ["r20260926-101500"], time.monotonic()
         for site in ("cross-site", "same-site", "Cross-Site"):
             res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": site})
             assert res.status_code == 403 and "cross-site" in res.json()["error"], site
@@ -285,7 +285,7 @@ async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, 
             return await original()
 
         monkeypatch.setattr(s.messenger, "list_runs", counted)
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         for i in range(5):
             assert (await s.client.get(f"/api/runs/r20260926-99999{i}")).status_code == 404
         assert scans == 0  # unknown ids never force a rescan either (the cache is younger than its TTL)
@@ -311,7 +311,7 @@ async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
         assert calls == 1  # a GET can never force a scan (a foreign page could repeat it)
         assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
         assert calls == 1  # the refresh action still respects the minimum interval
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
         assert calls == 2
         res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
@@ -330,7 +330,7 @@ async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
             return snapshot
 
         monkeypatch.setattr(s.messenger, "list_runs", slow_scan)
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         scan = asyncio.create_task(s.client.post("/api/runs/refresh", json={}))
         await asyncio.sleep(0.05)  # the scan has read the messenger and is still in flight
         run = (await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})).json()["run"]

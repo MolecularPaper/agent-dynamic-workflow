@@ -13,10 +13,8 @@ The checks a request passes before it reaches one of these endpoints are in ``gu
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
-import time
 from pathlib import Path
 from typing import Any
 
@@ -37,8 +35,8 @@ from adw.dashboard import data
 from adw.dashboard.context import DashboardContext
 from adw.dashboard.guard import AccessGuard, host_of
 from adw.dashboard.jsonapi import errors_as_json, json_object
+from adw.dashboard.run_list import RunList
 from adw.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
-from adw.domain.envelope import SAFE_RUN_ID
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
 from adw.domain.work import USAGE_LIMIT_PAUSE
@@ -96,13 +94,7 @@ class DashboardServer:
         self.port = port
         self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
         self.url: str | None = None
-        # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
-        # polls every few seconds, so the list is cached and refreshed at most once per runs_min_refresh.
-        self.runs_ttl, self.runs_min_refresh = 30.0, 5.0
-        self._runs: list[str] = []
-        self._runs_at: float | None = None
-        self._runs_lock = asyncio.Lock()
-        self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
+        self.run_list = RunList(self._context)
         # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
         self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
         self._runner: web.AppRunner | None = None
@@ -137,12 +129,12 @@ class DashboardServer:
         """Serve ``runtime`` from now on (desktop app: the runtime was started after the server)."""
         self.rt, self.live = runtime, live
         self.project_root = Path(runtime.git.repo)
-        self._runs, self._runs_at, self._started_here = [], None, set()
+        self.run_list.reset()
         self._summaries.clear()  # rows cached from a previous runtime (another project or messenger)
 
     def detach(self) -> None:
         self.rt = None
-        self._runs, self._runs_at, self._started_here = [], None, set()
+        self.run_list.reset()
         self._summaries.clear()
 
     # ------------------------------------------------------------------ lifecycle
@@ -176,39 +168,6 @@ class DashboardServer:
             await self._runner.cleanup()
             self._runner = None
 
-    # ------------------------------------------------------------------ run list
-    async def run_ids(self, force: bool = False) -> list[str]:
-        async with self._runs_lock:
-            age = None if self._runs_at is None else time.monotonic() - self._runs_at
-            if age is not None and (age < self.runs_min_refresh or (not force and age < self.runs_ttl)):
-                return self._runs
-            scanned = set(await self.rt.messenger.list_runs())
-            self._started_here -= scanned  # a run the messenger lists no longer needs the local memory
-            self._runs = sorted(scanned | self._started_here)
-            self._runs_at = time.monotonic()
-            return self._runs
-
-    def _remember_run(self, run: str) -> None:
-        """A scan that was already in flight read the messenger before this run existed; keeping the id
-        aside makes the union above list the run whichever finishes first."""
-        self._started_here.add(run)
-        if run not in self._runs:
-            self._runs = sorted([*self._runs, run])
-
-    async def _known_run(self, run: str) -> bool:
-        """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
-        if not SAFE_RUN_ID.fullmatch(run):
-            raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
-        # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
-        # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
-        return run in await self.run_ids() or (await self.rt.view(run)).directive is not None
-
-    async def _existing(self, request: web.Request) -> str:
-        run = request.match_info["run"]
-        if not await self._known_run(run):
-            raise web.HTTPNotFound(text=f'{{"error": "unknown run {run}"}}', content_type="application/json")
-        return run
-
     # ------------------------------------------------------------------ pages
     async def index(self, request: web.Request) -> web.Response:
         html = packaged_text(DASHBOARD_PAGE)
@@ -239,7 +198,7 @@ class DashboardServer:
         health = self._health()
         paused = self._paused_providers(health)
         runs = []
-        for run in await self.run_ids():
+        for run in await self.run_list.run_ids():
             view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
             # The ledger is append-only: the same message count and last id give the same summary, so a run
             # that did not change since the last poll (every finished one) is not rebuilt.
@@ -257,7 +216,7 @@ class DashboardServer:
             runs.append(cached[1])
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
         cfg = self.rt.cfg
-        age = 0.0 if self._runs_at is None else time.monotonic() - self._runs_at
+        age = self.run_list.age()
         return web.json_response({
             "generated_at": utc_now(),
             "runs_age_seconds": round(age, 1),
@@ -272,7 +231,7 @@ class DashboardServer:
         })
 
     async def run(self, request: web.Request) -> web.Response:
-        run = await self._existing(request)
+        run = await self.run_list.existing(request)
         view = await self.rt.loaded_view(run)
         git = self.rt.git
         with_worktree = set(await git.worktrees_snapshot())  # read-only: never waits for a checkout in progress
@@ -308,7 +267,7 @@ class DashboardServer:
     # ------------------------------------------------------------------ actions
     async def refresh_runs(self, request: web.Request) -> web.Response:
         """Rescan the messenger for runs now (an action, so a foreign page cannot trigger it with a GET)."""
-        runs = await self.run_ids(force=True)
+        runs = await self.run_list.run_ids(force=True)
         return web.json_response({"result": f"{len(runs)} runs listed", "runs": runs})
 
     async def start_run(self, request: web.Request) -> web.Response:
@@ -318,7 +277,7 @@ class DashboardServer:
         if not instruction:
             return web.json_response({"error": "instruction is required"}, status=400)
         run = await self.rt.start_run(base, instruction, "dashboard")
-        self._remember_run(run)
+        self.run_list.remember_run(run)
         return web.json_response({"run": run, "result": f"run `{run}` started on base `{base}`"})
 
     async def answer(self, request: web.Request) -> web.Response:
@@ -327,7 +286,7 @@ class DashboardServer:
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
         budget = body.get("budget_usd")
-        run = await self._existing(request)
+        run = await self.run_list.existing(request)
         # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
         # Discord) the answer would be dropped silently, and if another question opened since, it would
         # be recorded against that one: refuse both and keep the operator's draft.
@@ -341,7 +300,7 @@ class DashboardServer:
         return web.json_response({"result": await self.rt.answer(run, text, float(budget) if budget else None)})
 
     async def cancel(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": await self.rt.cancel(await self._existing(request))})
+        return web.json_response({"result": await self.rt.cancel(await self.run_list.existing(request))})
 
     async def resume(self, request: web.Request) -> web.Response:
         if not self.live:
@@ -352,7 +311,7 @@ class DashboardServer:
         # gave; without it a usage-limit pause stays (its reset time is the provider's)
         body = await json_object(request) if request.can_read_body else {}
         return web.json_response({"result": await self.rt.resume_command(
-            await self._existing(request), lift_limit=body.get("lift_usage_limit") is True)})
+            await self.run_list.existing(request), lift_limit=body.get("lift_usage_limit") is True)})
 
     async def redeliver(self, request: web.Request) -> web.Response:
         """Give the run's undeliverable messages (or the one named by ``message_id``) a new set of attempts."""
@@ -361,7 +320,7 @@ class DashboardServer:
                                      status=409)
         body = await json_object(request) if request.can_read_body else {}
         message_id = str(body.get("message_id") or "").strip() or None
-        return web.json_response({"result": await self.rt.redeliver_command(await self._existing(request), message_id)})
+        return web.json_response({"result": await self.rt.redeliver_command(await self.run_list.existing(request), message_id)})
 
     # ------------------------------------------------------------------ settings and secrets
     def _root(self) -> Path:
