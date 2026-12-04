@@ -1,11 +1,9 @@
 """Pictures for agents: what an image file shows, as text and as the picture itself.
 
-An organization that builds something with a screen has to look at it, and its agents read text. In the third
-test run the organization's test of its renderer was "the picture is not blank"; the renderer drew triangles
-across the frame where a tile map belonged, the test passed, and so did every review, because nobody in the
-organization could see the frame. ``view`` reads an image file and returns a description any model can read
-(size, colours, a coarse map of where the colours are) with the picture attached for the providers that can
-show it to their model.
+An organization that builds something with a screen has to look at it, and its agents read text: when nobody
+can see a frame, a test such as "the picture is not blank" passes for a wrong picture, and so does every
+review. ``view`` reads an image file and returns a description any model can read (size, colours, a coarse map
+of where the colours are) with the picture attached for the providers that can show it to their model.
 
 Formats: PPM (P6, what a program writes in ten lines) and PNG are decoded here, described, and sent as PNG;
 JPEG, GIF and WebP are passed on as they are, without a description. No imaging library is needed.
@@ -52,7 +50,7 @@ _COMPRESSION_LEVEL = 6  # zlib level of the pixels of a PNG written here
 _SAMPLE_COLUMNS, _SAMPLE_ROWS = 256, 144  # at most this many pixels a row and a column are counted
 _CELL_SAMPLES = 4  # pixels along each side of a cell of the map that vote for its colour
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-# A Worker that was shown the broken frame reported "rendering verified: 6564 distinct colours".
+# Added to every description: a count of distinct colours reads like a verification and is none.
 JUDGE = ("Say what it shows (which shapes, where) and compare that with what was to be drawn: the number of colours "
          "says nothing about whether it is the right picture.")
 
