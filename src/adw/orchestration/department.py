@@ -54,7 +54,7 @@ PLANNING_RULES = (
 )
 
 
-def round_start(view: RunView, wi: str, head: str) -> int:
+def _round_start(view: RunView, wi: str, head: str) -> int:
     """Where the current round of the department item ``wi`` begins in the transcript: after the last REJECT
     its Manager ``head`` received for the department result (0: the first round). A REJECT resets the
     department branch, so what teams delivered before it no longer counts as issued or approved."""
@@ -66,11 +66,11 @@ def round_start(view: RunView, wi: str, head: str) -> int:
     return start
 
 
-def issued_since(view: RunView, twi: str, start: int) -> bool:
+def _issued_since(view: RunView, twi: str, start: int) -> bool:
     return any(e.work_item == twi and e.type == MsgType.WORK_ORDER for e in view.envelopes[start:])
 
 
-def approved_since(view: RunView, twi: str, start: int) -> bool:
+def _approved_since(view: RunView, twi: str, start: int) -> bool:
     for e in reversed(view.envelopes[start:]):
         if e.work_item == twi and is_state_event(e):
             return e.type == MsgType.REVIEW and e.verdict == Verdict.APPROVE
@@ -242,7 +242,7 @@ class ManagerAgent(AgentHandler):
 
     async def dispatch_teams(self, ctx: RunContext, me: str, wi: str) -> None:
         """Issue the team work orders of the approved plan that are due: not yet issued in the current round
-        (``round_start``: a REJECT of the department result begins a new one, on the reset department branch)
+        (``_round_start``: a REJECT of the department result begins a new one, on the reset department branch)
         and with every team they depend on approved in it. Called when the plan is approved and staffed, after
         each team approval (the teams that waited for it), and after a REJECT of the department result."""
         view = await self.rt.view(ctx.run)
@@ -254,16 +254,16 @@ class ManagerAgent(AgentHandler):
         if any(not dept.has_team(a.team) for a in plan.assignments):
             return  # still waiting for HR
         dept_branch = naming.dept_branch(ctx.run, wi)
-        start = round_start(view, wi, me)
+        start = _round_start(view, wi, me)
         rejected = view.envelopes[start - 1] if start else None
         note = f"The department result was rejected: {rejected.payload.get('comments', '')}" if rejected else None
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         contracts = join_contracts(order.payload.get("contracts") if order else None, plan.contracts)
         for a in plan.assignments:
             twi = child_item(wi, a.team)
-            if issued_since(view, twi, start):
+            if _issued_since(view, twi, start):
                 continue
-            if any(not approved_since(view, child_item(wi, dep), start) for dep in a.depends_on):
+            if any(not _approved_since(view, child_item(wi, dep), start) for dep in a.depends_on):
                 continue  # issued when the teams it depends on are merged: its branch then starts from them
             branch = naming.team_branch(ctx.run, twi)
             await self.rt.git.create_branch(branch, dept_branch)
@@ -392,9 +392,9 @@ class ManagerAgent(AgentHandler):
         plan = view.latest_approved(MsgType.PLAN, wi)
         planned = [child_item(wi, a["team"]) for a in plan.payload.get("assignments", [])] if plan else []
         teams = planned or view.children(wi)
-        start = round_start(view, wi, me)
+        start = _round_start(view, wi, me)
         # every team of the plan delivered in the current round (one that waits for another is not issued yet)
-        if not teams or not all(approved_since(view, t, start) for t in teams) or not view.open_for_submission(wi):
+        if not teams or not all(_approved_since(view, t, start) for t in teams) or not view.open_for_submission(wi):
             return
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         head = order.sender if order else me
