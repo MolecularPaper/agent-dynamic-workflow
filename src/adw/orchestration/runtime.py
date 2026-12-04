@@ -38,7 +38,7 @@ from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHAR
 from adw.config import AdwConfig
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
-from adw.domain.seed import default_registry
+from adw.domain.seed import REQUIRED_DEPARTMENTS, default_registry
 from adw.domain.work import RunView
 from adw.gitops import naming
 from adw.gitops.pr import PullRequestCreator
@@ -47,7 +47,6 @@ from adw.llm.base import TransientLLMError
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
 from adw.orchestration.context import (
-    REQUIRED_DEPARTMENTS,
     BudgetPaused,
     RunCancelled,
     RunContext,
