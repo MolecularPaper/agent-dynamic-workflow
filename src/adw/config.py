@@ -22,6 +22,7 @@ from adw.errors import SetupError
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
+MODELS_PATH = ".adw/models.yaml"  # the operator's model catalog unless models.catalog_path names another file
 
 
 def adw_home() -> Path:
@@ -253,6 +254,10 @@ class LoggingConfig(BaseModel):
 SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+# Defaults of the dashboard settings, shared with the command line options and the server that take the same values.
+DASHBOARD_HOST = "127.0.0.1"
+DASHBOARD_PORT = 8765
+DASHBOARD_TOKEN_ENV = "ADW_DASHBOARD_TOKEN"
 
 
 class DashboardConfig(BaseModel):
@@ -262,14 +267,14 @@ class DashboardConfig(BaseModel):
     settings and secrets pages cannot write at all."""
 
     enabled: bool = False  # also serve it from `adw serve`
-    host: str = "127.0.0.1"
-    port: int = Field(default=8765, ge=0, le=65535)  # 0 = any free port
+    host: str = DASHBOARD_HOST
+    port: int = Field(default=DASHBOARD_PORT, ge=0, le=65535)  # 0 = any free port
     # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
     # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
     allowed_hosts: list[str] = Field(default_factory=list)
     # Environment variable holding the token network clients must send in X-ADW-Token for actions. Unset
     # variable = no actions from the network (the messenger remains the control plane).
-    token_env: str = "ADW_DASHBOARD_TOKEN"
+    token_env: str = DASHBOARD_TOKEN_ENV
 
     def on_loopback(self) -> bool:
         return self.host.strip().lower() in LOOPBACK_HOSTS
