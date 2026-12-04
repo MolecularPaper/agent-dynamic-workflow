@@ -8,10 +8,14 @@ import os
 import re
 from pathlib import Path
 
-from adw.domain.org import RUNTIME_OWNED_PATHS
+from adw.project import RUNTIME_OWNED_PATHS
 from adw.tools import pictures
 from adw.tools.base import MAX_LISTED_FILES, NO_FILES, NO_MATCHES, Tool, ToolDenied, schema
 
+WRITE_FILE = "write_file"  # names of the tools that change a file of the worktree
+EDIT_FILE = "edit_file"
+DELETE_FILE = "delete_file"
+REVERT_FILE = "revert_file"
 _GIT_DIR = ".git"
 _GIT_SHORT_NAME = "git~"  # start of the 8.3 name Windows gives the directory (``GIT~1``)
 _READ_LIMIT = 400  # lines ``read_file`` returns unless the caller asks for another number
@@ -177,13 +181,13 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
     ]
     if writable:
         tools += [
-            Tool("write_file", "Create or overwrite a file with the full new content.",
+            Tool(WRITE_FILE, "Create or overwrite a file with the full new content.",
                  schema({"path": {"type": "string"}, "content": {"type": "string"}}), write_file, writes=True),
-            Tool("edit_file", "Replace exactly one occurrence of `old` with `new` in a file.",
+            Tool(EDIT_FILE, "Replace exactly one occurrence of `old` with `new` in a file.",
                  schema({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}),
                  edit_file, writes=True),
-            Tool("delete_file", "Delete a file.", schema({"path": {"type": "string"}}), delete_file, writes=True),
-            Tool("revert_file", "Undo your change to one file: restore the committed version, or remove the file "
+            Tool(DELETE_FILE, "Delete a file.", schema({"path": {"type": "string"}}), delete_file, writes=True),
+            Tool(REVERT_FILE, "Undo your change to one file: restore the committed version, or remove the file "
                                 "when you created it. Use it for files outside the paths of your task.",
                  schema({"path": {"type": "string"}}), revert_file, writes=True),
         ]
