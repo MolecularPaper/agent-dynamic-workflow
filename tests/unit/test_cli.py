@@ -179,6 +179,35 @@ def test_models_sync_accepts_an_emptied_operator_catalog(tmp_path, monkeypatch):
         assert added == [{"id": "new-model", "provider": "local", "performance_score": None}]
 
 
+def test_models_commands_read_the_operator_files_as_utf8(tmp_path, monkeypatch):
+    """The catalog and the registry are UTF-8 files whatever the locale encoding is (cp949 on a Korean Windows)."""
+    from types import SimpleNamespace
+
+    import yaml
+
+    from adw.domain.org import REGISTRY_PATH
+
+    root = _project(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    registry = root / REGISTRY_PATH
+    registry.write_text(registry.read_text(encoding="utf-8") + "# 한글로 적은 메모\n", encoding="utf-8")
+    result = runner.invoke(app, ["models", "check", "--project", str(root)])
+    assert result.exit_code == 0 and "hierarchy OK" in result.output, result.output
+
+    catalog = root / ".adw/models.yaml"
+    catalog.write_text("note: 한글로 적은 메모\nmodels: []\n", encoding="utf-8")
+
+    async def list_models():
+        return ["new-model"]
+
+    monkeypatch.setattr("adw.agents.factory.build_providers",
+                        lambda cfg, catalog: {"local": SimpleNamespace(list_models=list_models)})
+    result = runner.invoke(app, ["models", "sync", "--project", str(root)])
+    assert result.exit_code == 0, result.output
+    saved = yaml.safe_load(catalog.read_text(encoding="utf-8"))
+    assert saved["note"] == "한글로 적은 메모" and [m["id"] for m in saved["models"]] == ["new-model"]
+
+
 def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tools(tmp_path):
     from adw.config import AdwConfig
 

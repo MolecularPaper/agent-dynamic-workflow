@@ -361,7 +361,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
     catalog = load_catalog(cfg, root)
     providers = build_providers(cfg, catalog)
     path = root / (cfg.models.catalog_path or ".adw/models.yaml")
-    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = data if isinstance(data, dict) else {}  # load_catalog above already rejected other shapes
     data["models"] = data.get("models") or []  # the operator may have emptied or dropped the list
     known = {m["id"] for m in data["models"]} | {m.id for m in catalog.all()}
@@ -383,7 +383,7 @@ def models_sync(project: Path = ProjectOpt) -> None:
 
     added = asyncio.run(go())
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     typer.echo(f"added {added} models to {path} (set performance_score, prices and context before use)")
 
 
@@ -401,7 +401,7 @@ def models_check(project: Path = ProjectOpt) -> None:
     router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy,
                          provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
     reg = root / REGISTRY_PATH
-    org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
+    org = OrgRegistry.from_yaml(reg.read_text(encoding="utf-8")) if reg.exists() else default_registry()
     if not available:
         typer.echo("no LLM provider is available: set the API key environment variable of at least one "
                    "provider (Anthropic is required for the Management agents)", err=True)
