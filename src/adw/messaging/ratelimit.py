@@ -10,6 +10,12 @@ from __future__ import annotations
 import asyncio
 import time
 
+# Defaults of RateLimiter, below the Discord limits named in the module docstring.
+_GLOBAL_RATE = 45.0  # requests per second over all keys
+_GLOBAL_BURST = 45
+_PER_KEY_RATE = 0.5  # requests per second for one key
+_PER_KEY_BURST = 5
+
 
 class TokenBucket:
     def __init__(self, rate_per_sec: float, burst: int, clock=time.monotonic, sleep=asyncio.sleep):
@@ -45,8 +51,8 @@ class TokenBucket:
 class RateLimiter:
     """Global bucket plus one bucket per destination key (webhook/channel)."""
 
-    def __init__(self, global_rate: float = 45.0, global_burst: int = 45,
-                 per_key_rate: float = 0.5, per_key_burst: int = 5):
+    def __init__(self, global_rate: float = _GLOBAL_RATE, global_burst: int = _GLOBAL_BURST,
+                 per_key_rate: float = _PER_KEY_RATE, per_key_burst: int = _PER_KEY_BURST):
         self.global_bucket = TokenBucket(global_rate, global_burst)
         self._per_key_rate = per_key_rate
         self._per_key_burst = per_key_burst
