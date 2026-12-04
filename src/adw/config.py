@@ -17,7 +17,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from adw.errors import SetupError  # re-exported: most callers import it from here
+from adw.errors import SetupError
 
 log = logging.getLogger(__name__)
 
