@@ -13,7 +13,7 @@ from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import Role
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, history_of, routing_check
+from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import normalize_path, ownership_problem, ready, validate_dag
 
@@ -125,10 +125,8 @@ class DivisionLogic(AgentHandler):
         dept_branch = naming.dept_branch(ctx.run, wi)
         # Approved before and only failed to merge (another department landed first): merged at once after
         # its synchronization, without a second review turn in which the next merge would land.
-        mine = view.last(MsgType.REVIEW, work_item=wi, sender=head)
-        approved = (mine.payload.get("approved_comments") if mine is not None and "conflict" in mine.payload
-                    and mine.verdict == Verdict.FEEDBACK else None)
-        keep = {"approved_comments": approved} if approved else {}
+        approved = self.approved_before_conflict(view, wi, head)
+        keep = {APPROVED_COMMENTS: approved} if approved else {}
         probe = await self.rt.git.can_merge(ctx.work_branch, dept_branch)
         if not probe.merged:
             verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, probe.conflicts,
@@ -163,7 +161,7 @@ class DivisionLogic(AgentHandler):
                 verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
                                                      escalate_to="director", usage=usage,
-                                                     extra={"approved_comments": comments, **extra})
+                                                     extra={APPROVED_COMMENTS: comments, **extra})
                 if verdict == Verdict.REJECT:
                     await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
                 return
