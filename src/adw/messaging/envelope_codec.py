@@ -15,7 +15,12 @@ from adw.domain.envelope import Envelope
 
 DISCORD_CONTENT_LIMIT = 2000
 ATTACHMENT_NAME = "envelope.json"
-_BLOCK_RE = re.compile(r"```adw\n(?P<json>.*?)\n```", re.DOTALL)
+_FENCE = "```"
+ENVELOPE_FENCE = _FENCE + "adw"  # opens the fenced block that carries the envelope JSON
+_FENCE_SUBSTITUTE = "'''"  # stands in for a fence inside a summary
+_ATTACHMENT_RESERVE = 64  # characters of the limit kept free of the summary when the envelope is attached
+_ELLIPSIS = "…"
+_BLOCK_RE = re.compile(rf"{re.escape(ENVELOPE_FENCE)}\n(?P<json>.*?)\n{re.escape(_FENCE)}", re.DOTALL)
 
 
 @dataclass
@@ -39,16 +44,21 @@ def header(env: Envelope) -> str:
     return f"[{display_name(env.sender)} → {display_name(env.to)}] {env.type.value}{verdict}{wi}"
 
 
+def _block(data: str) -> str:
+    """The fenced block ``decode`` reads the envelope from."""
+    return f"{ENVELOPE_FENCE}\n{data}\n{_FENCE}"
+
+
 def encode(env: Envelope, limit: int = DISCORD_CONTENT_LIMIT) -> EncodedPost:
     head = header(env)
     # Model-written summaries must not open a fence that could be mistaken for the envelope block.
-    summary = env.summary.strip().replace("```", "'''")
+    summary = env.summary.strip().replace(_FENCE, _FENCE_SUBSTITUTE)
     data = env.model_dump_json(exclude_none=True)
-    inline = f"{head}\n{summary}\n```adw\n{data}\n```" if summary else f"{head}\n```adw\n{data}\n```"
+    inline = f"{head}\n{summary}\n{_block(data)}" if summary else f"{head}\n{_block(data)}"
     if len(inline) <= limit:
         return EncodedPost(content=inline)
-    budget = limit - len(head) - 64
-    short = summary if len(summary) <= budget else summary[: max(budget - 1, 0)] + "…"
+    budget = limit - len(head) - _ATTACHMENT_RESERVE
+    short = summary if len(summary) <= budget else summary[: max(budget - 1, 0)] + _ELLIPSIS
     content = f"{head}\n{short}\n(envelope attached: {ATTACHMENT_NAME})"
     return EncodedPost(content=content[:limit], attachments={ATTACHMENT_NAME: data.encode("utf-8")})
 
