@@ -231,7 +231,7 @@ def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
 
 
 async def test_commit_discards_worker_changes_to_the_configuration(git: GitService, repo: Path):
-    from adw.domain.org import RUNTIME_OWNED_PATHS
+    from adw.project import RUNTIME_OWNED_PATHS
 
     await git.commit_file("main", ".adw/config.yaml", "project: demo\n", "config")
     await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
