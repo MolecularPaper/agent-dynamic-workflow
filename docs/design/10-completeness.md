@@ -38,7 +38,7 @@
 | Claude 구독(Claude Code) 실행, 사용량 한도 정지·재개 | `llm/claude_code_provider.py`, `Runtime._pause_for_usage_limit` | `tests/unit/test_claude_code_provider.py` |
 | 모델 카탈로그·자동 선택 | `llm/catalog.py`, `llm/router.py`, `adw models sync` | `test_org_and_router.py`, `test_cli.py` |
 | 허용목록 명령, 프로세스 그룹 종료, Docker 격리 | `tools/shell.py` | `tests/unit/test_sandbox.py` |
-| 설정 오류 한 줄 보고 | `errors.SetupError`(`config`가 재수출) | `test_cli.py`, `test_factory.py` |
+| 설정 오류 한 줄 보고 | `errors.SetupError` | `test_cli.py`, `test_factory.py` |
 | CLI | `adw init/serve/dashboard/desktop/run/status/resume/cancel/org show/models list·sync·check`(옵션은 `adw <cmd> --help`) | `test_cli.py` |
 | CI·코드 리뷰 | `.github/workflows/ci.yml`(`test` 작업 하나: Python 3.11 에서 ruff·pytest, 이어서 Playwright 페이지 테스트), `desktop-build.yml`(Windows·macOS·Linux 단일 실행 파일, 수동·태그), `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml` | PR #1~#4 |
 | 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`, `adw dashboard`, `adw serve --dashboard` | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run`; 페이지 JavaScript는 `tests/browser/test_run_page.py`(headless Chromium) |
