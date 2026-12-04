@@ -14,6 +14,13 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from adw.domain.address import (
+    division_address,
+    leader_address,
+    manager_address,
+    planner_address,
+    worker_address,
+)
 from adw.domain.org import Department, ModelRequirement, OrgRegistry
 from adw.errors import SetupError
 from adw.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
@@ -111,13 +118,13 @@ class ModelRouter:
                 # the new Manager model must still rank above every agent of its teams
                 scores = [self.catalog.score(a.model) for t in dept.teams for a in [t.leader, *t.workers]
                           if a.model and self.catalog.has(a.model)]
-                move(f"mgr:{dept.id}", dept.manager, mgmt_score, above=max(scores) if scores else None)
-            move(f"pln:{dept.id}", dept.planner, mgmt_score)
+                move(manager_address(dept.id), dept.manager, mgmt_score, above=max(scores) if scores else None)
+            move(planner_address(dept.id), dept.planner, mgmt_score)
             ceiling = self._team_ceiling(dept, acting)  # read after the Manager may have moved
             for team in dept.teams:
-                move(f"ldr:{dept.id}/{team.id}", team.leader, ceiling)
+                move(leader_address(dept.id, team.id), team.leader, ceiling)
                 for w in team.workers:
-                    move(f"wkr:{dept.id}/{team.id}/{w.id}", w, ceiling)
+                    move(worker_address(dept.id, team.id, w.id), w, ceiling)
         return changes
 
     # ------------------------------------------------------------------ selection
@@ -168,23 +175,23 @@ class ModelRouter:
         for div in org.divisions:
             if div.agent is not None and div.agent.model != self.management_model:
                 div.agent.model = self.management_model
-                changes.append(f"div:{div.id} -> {self.management_model}")
+                changes.append(f"{division_address(div.id)} -> {self.management_model}")
         for dept in org.departments:
             acting_division = org.is_single_department_division(dept.division)
             if acting_division:
                 if dept.manager.model != self.management_model:
                     dept.manager.model = self.management_model
-                    changes.append(f"mgr:{dept.id} -> {self.management_model} (acts as division)")
+                    changes.append(f"{manager_address(dept.id)} -> {self.management_model} (acts as division)")
             elif not self._valid(dept.manager.model, mgmt_score):
                 dept.manager.model = self.select(dept.manager.requirement, mgmt_score).model
-                changes.append(f"mgr:{dept.id} -> {dept.manager.model}")
+                changes.append(f"{manager_address(dept.id)} -> {dept.manager.model}")
             if not self._valid(dept.planner.model, mgmt_score):
                 dept.planner.model = self.select(dept.planner.requirement, mgmt_score).model
-                changes.append(f"pln:{dept.id} -> {dept.planner.model}")
+                changes.append(f"{planner_address(dept.id)} -> {dept.planner.model}")
             dept_ceiling = self._team_ceiling(dept, acting_division)
             for team in dept.teams:
-                for addr, spec in [(f"ldr:{dept.id}/{team.id}", team.leader)] + [
-                    (f"wkr:{dept.id}/{team.id}/{w.id}", w) for w in team.workers
+                for addr, spec in [(leader_address(dept.id, team.id), team.leader)] + [
+                    (worker_address(dept.id, team.id, w.id), w) for w in team.workers
                 ]:
                     if not self._valid(spec.model, dept_ceiling):
                         spec.model = self.select(spec.requirement, dept_ceiling).model
