@@ -307,7 +307,7 @@ async def test_live_claude_code_turn():
 
 
 async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
-    from adw.orchestration.runtime import ProviderPause
+    from adw.orchestration.pauses import ProviderPause
 
     rt, messenger, provider, pr = build_runtime(repo, Scenario())
     rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time() + 3600)

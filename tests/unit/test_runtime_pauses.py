@@ -7,7 +7,7 @@ import asyncio
 import time
 from datetime import UTC, datetime
 
-import adw.orchestration.runtime as runtime_module
+import adw.orchestration.pauses as pauses_module
 from adw.agents.executor import ProviderUnavailable, UsageLimitReached
 from adw.domain.envelope import MsgType
 from adw.domain.work import RunView
@@ -15,7 +15,7 @@ from adw.llm.base import TransientLLMError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FakeProvider
 from adw.messaging.memory_transport import InMemoryMessenger
-from adw.orchestration.runtime import ProviderPause
+from adw.orchestration.pauses import ProviderPause
 from tests.conftest import ColdCacheMessenger, build_runtime
 
 
@@ -325,7 +325,7 @@ async def test_a_spent_retry_record_is_not_re_armed_but_a_live_one_is(repo):
 
 
 async def test_a_failed_re_dispatch_is_retried_by_a_new_timer(repo, monkeypatch):
-    monkeypatch.setattr(runtime_module, "RESUME_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(pauses_module, "RESUME_RETRY_SECONDS", 0.1)
     rt, messenger, _, _ = two_providers(repo)
     stub = Stub()
     rt.handlers["pln"] = stub
