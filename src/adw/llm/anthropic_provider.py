@@ -11,11 +11,14 @@
 from __future__ import annotations
 
 import base64
+from http import HTTPStatus
 from typing import Any
 
 import anthropic
 
 from adw.llm.base import (
+    EMPTY_TURN_TEXT,
+    STOP_REFUSAL,
     ChatMessage,
     Completion,
     CompletionRequest,
@@ -25,11 +28,23 @@ from adw.llm.base import (
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    is_retryable_status,
     pictures_of,
     retry_after_from_headers,
 )
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Retried besides the statuses every provider retries: a rate limit the SDK did not raise as ``RateLimitError``.
+_ALSO_RETRYABLE = frozenset({HTTPStatus.TOO_MANY_REQUESTS})
+_NO_CREDIT_TEXT = "credit balance is too low"  # in the message of the 400 that only a payment clears
+# Content block types.
+_TEXT = "text"
+_TOOL_USE = "tool_use"
+_FALLBACK = "fallback"
+
+
+def _is(block: Any, block_type: str) -> bool:
+    return getattr(block, "type", "") == block_type
 
 
 def _to_wire(messages: list[ChatMessage]) -> list[dict[str, Any]]:
@@ -46,14 +61,14 @@ def _to_wire(messages: list[ChatMessage]) -> list[dict[str, Any]]:
             shown = [{"type": "image", "source": {"type": "base64", "media_type": p.media_type,
                                                   "data": base64.b64encode(p.data).decode("ascii")}}
                      for p in pictures_of(msg.content)]
-            content: Any = [{"type": "text", "text": str(msg.content)}, *shown] if shown else msg.content
+            content: Any = [{"type": _TEXT, "text": str(msg.content)}, *shown] if shown else msg.content
             pending_results.append(
                 {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": content, "is_error": msg.is_error}
             )
             continue
         flush()
         if msg.role == "assistant":
-            content = msg.raw if msg.raw is not None else [{"type": "text", "text": msg.content or "(no text)"}]
+            content = msg.raw if msg.raw is not None else [{"type": _TEXT, "text": msg.content or EMPTY_TURN_TEXT}]
             wire.append({"role": "assistant", "content": content})
         else:
             wire.append({"role": "user", "content": msg.content})
@@ -63,10 +78,10 @@ def _to_wire(messages: list[ChatMessage]) -> list[dict[str, Any]]:
 
 def _strip_fallback_prefix(blocks: list[Any]) -> list[Any]:
     """After a mid-output fallback only text blocks before the last boundary are echoed back."""
-    last = max((i for i, b in enumerate(blocks) if getattr(b, "type", "") == "fallback"), default=None)
+    last = max((i for i, b in enumerate(blocks) if _is(b, _FALLBACK)), default=None)
     if last is None:
         return blocks
-    before = [b for b in blocks[:last] if getattr(b, "type", "") == "text"]
+    before = [b for b in blocks[:last] if _is(b, _TEXT)]
     return before + blocks[last + 1 :]
 
 
@@ -111,22 +126,22 @@ class AnthropicProvider(LLMProvider):
         except anthropic.NotFoundError as exc:
             raise ProviderExhaustedError(str(exc), scope="model") from exc
         except anthropic.APIStatusError as exc:
-            if exc.status_code in (408, 409, 429, 529) or exc.status_code >= 500:
+            if is_retryable_status(exc.status_code, _ALSO_RETRYABLE):
                 raise TransientLLMError(str(exc)) from exc
-            if "credit balance is too low" in str(exc).lower():  # a 400 that only a payment clears
+            if _NO_CREDIT_TEXT in str(exc).lower():
                 raise ProviderExhaustedError(str(exc)) from exc
             raise
 
-        if message.stop_reason == "refusal":
+        if message.stop_reason == STOP_REFUSAL:
             category = getattr(getattr(message, "stop_details", None), "category", None)
             raise RefusalError(f"request declined (category={category})")
 
         blocks = _strip_fallback_prefix(list(message.content))
-        text = "".join(b.text for b in blocks if getattr(b, "type", "") == "text")
+        text = "".join(b.text for b in blocks if _is(b, _TEXT))
         calls = [
             ToolCall(id=b.id, name=b.name, arguments=dict(b.input or {}))
             for b in blocks
-            if getattr(b, "type", "") == "tool_use"
+            if _is(b, _TOOL_USE)
         ]
         return Completion(
             text=text,
@@ -137,7 +152,7 @@ class AnthropicProvider(LLMProvider):
                 getattr(message.usage, "cache_creation_input_tokens", 0) or 0,
                 getattr(message.usage, "cache_read_input_tokens", 0) or 0,
             ),
-            raw=[b for b in blocks if getattr(b, "type", "") != "fallback"],
+            raw=[b for b in blocks if not _is(b, _FALLBACK)],
             model=message.model,
         )
 
