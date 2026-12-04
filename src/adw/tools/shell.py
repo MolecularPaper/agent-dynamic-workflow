@@ -22,11 +22,11 @@ from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
-CONTAINER_WORKDIR = "/work"
+_CONTAINER_WORKDIR = "/work"
 # Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
 # head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
 OUTPUT_KEEP = 512 * 1024
-TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
+_TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
 _READ_CHUNK = 64 * 1024  # bytes read from a command's output at a time
 _PIPE_GRACE = 5  # seconds the output pipe of a finished command gets to reach EOF, and again to close
 _CONTAINER_HOME = "/tmp"  # HOME inside the container
@@ -92,7 +92,7 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
             reader.cancel()
             _abort(on_abort)
             raise
-        return TIMEOUT_EXIT_CODE, f"timed out after {timeout}s"
+        return _TIMEOUT_EXIT_CODE, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
         reader.cancel()
         try:
@@ -161,7 +161,7 @@ def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> li
     """``docker run`` for one command: only ``cwd`` is mounted, no host environment is passed."""
     uid = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else None
     args = [cfg.docker_path, "run", "--rm", "--name", name, "--network", cfg.network, *_CONTAINER_HARDENING,
-            "-v", f"{cwd.resolve()}:{CONTAINER_WORKDIR}", "-w", CONTAINER_WORKDIR, "-e", f"HOME={_CONTAINER_HOME}"]
+            "-v", f"{cwd.resolve()}:{_CONTAINER_WORKDIR}", "-w", _CONTAINER_WORKDIR, "-e", f"HOME={_CONTAINER_HOME}"]
     if uid:
         args += ["--user", uid]
     if cfg.memory:
