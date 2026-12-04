@@ -12,6 +12,7 @@ ROLE_PROMPT = {
     Role.DIRECTOR: "director.md", Role.HR: "hr.md", Role.DIVISION: "division.md", Role.MANAGER: "manager.md",
     Role.PLANNER: "planner.md", Role.LEADER: "leader.md", Role.WORKER: "worker.md",
 }
+COMMON_PROMPT = "common.md"  # the prompt file every role gets before its own
 RULES_FILE_CHARS = 6000  # per rule file quoted in the prompt
 RULES_TOTAL_CHARS = 24000  # all rule files together (~6k tokens); the rest is listed by name
 _PROMPTS_PACKAGE = "adw.agents.prompts"  # package that holds the prompt files
