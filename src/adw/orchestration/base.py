@@ -9,8 +9,8 @@ from adw.agents.executor import Check
 from adw.agents.prompting import render
 from adw.agents.schemas import ArbitrationDecision
 from adw.domain.envelope import Envelope, MsgType, Usage, Verdict
-from adw.domain.org import RUNTIME_OWNED_PATHS
 from adw.domain.work import WORK_SCOPE, RunView, proposal_subject
+from adw.project import RUNTIME_OWNED_PATHS
 
 if TYPE_CHECKING:
     from adw.orchestration.context import RunContext
