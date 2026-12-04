@@ -26,7 +26,7 @@ def toolbox_for(role: Role, agent: str, *, git: GitService, run: str, base_branc
     elif role == Role.WORKER:
         if worktree is None:
             raise ValueError("workers need a worktree")
-        tools += fs_tools(worktree, writable=True)
+        tools += fs_tools(worktree, writable=True, git=git)
         tools += shell_tools(worktree, allowed_commands or [], command_timeout, command_runner)
     else:  # pragma: no cover - exhaustive
         raise ValueError(f"unknown role {role}")
