@@ -139,9 +139,9 @@ class AgentHandler:
 
         - a review of work with a ``superior``: the superior rules in one turn (``_arbitrate``): accept the
           submission as it is, send binding instructions and one more set of rounds (``revise``, once per
-          attempt), or restart the work (``redo``, while rejects are left). The second test run accepted 277
-          submissions at this point on its own, among them reviews that said "Do not merge"; the superior
-          then rejected the merged result and the same work order went out again, round after round.
+          attempt), or restart the work (``redo``, while rejects are left). Nothing is accepted here without
+          that ruling: a submission its reviewer refused would be merged, and the superior would reject the
+          merged result.
         - a review of work without a superior (the Director), or when neither revise nor redo is left: accepted
           with the open issues, marked ``forced`` so the final report lists the item as unresolved.
         - a plan: taken as it is (the result is reviewed again when it is delivered).
