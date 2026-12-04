@@ -14,12 +14,19 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from adw.domain.org import ModelRequirement, OrgRegistry
+from adw.domain.org import Department, ModelRequirement, OrgRegistry
 from adw.errors import SetupError
-from adw.llm.catalog import ModelCatalog, ModelInfo
+from adw.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
+from adw.llm.fake_provider import FAKE_PROVIDER
 
-CLAUDE_KINDS = frozenset({"anthropic", "claude_code"})
+_ANTHROPIC = "anthropic"  # the kind of the Anthropic API provider, and the name the packaged catalog gives it
+CLAUDE_KINDS = frozenset({_ANTHROPIC, "claude_code"})
 QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
+# Exponent of the score in the balanced ranking, by required quality (1.0 where none is listed): "high" weighs
+# the score more than the price.
+_BALANCED_EXPONENT = {"high": 2.0}
+_CHAIN_LENGTH = 3  # models a selection keeps: the chosen one and its fallbacks
+_PROVIDER_BLOCK = "provider:"  # prefix of the ``blocked`` key that takes a whole provider out of the routing
 
 
 class NoEligibleModel(ValueError):
@@ -51,8 +58,8 @@ class ModelRouter:
         except KeyError as exc:
             raise SetupError(f"models.management_model: {exc.args[0]}") from exc
         kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
-            "anthropic" if info.provider == "anthropic" else None)
-        if kind not in CLAUDE_KINDS and "fake" not in available_providers:
+            _ANTHROPIC if info.provider == _ANTHROPIC else None)
+        if kind not in CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
             raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
                              f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
                              "(a provider of kind anthropic or claude_code)")
@@ -63,7 +70,7 @@ class ModelRouter:
     # ------------------------------------------------------------------ blocks
     def block(self, *, model: str | None = None, provider: str | None = None, until: float = math.inf) -> None:
         """Take ``model`` or every model of ``provider`` out of the routing until ``until`` (epoch seconds)."""
-        key = model if model is not None else f"provider:{provider}"
+        key = model if model is not None else f"{_PROVIDER_BLOCK}{provider}"
         self.blocked[key] = max(self.blocked.get(key, 0.0), until)
 
     def blocked_until(self, model: str) -> float | None:
@@ -72,7 +79,8 @@ class ModelRouter:
         now = time.time()
         for key in [k for k, until in self.blocked.items() if until <= now]:
             del self.blocked[key]
-        keys = [model] + ([f"provider:{self.catalog.get(model).provider}"] if self.catalog.has(model) else [])
+        of_provider = [f"{_PROVIDER_BLOCK}{self.catalog.get(model).provider}"] if self.catalog.has(model) else []
+        keys = [model, *of_provider]
         found = [self.blocked[k] for k in keys if k in self.blocked]
         return max(found) if found else None
 
@@ -105,10 +113,7 @@ class ModelRouter:
                           if a.model and self.catalog.has(a.model)]
                 move(f"mgr:{dept.id}", dept.manager, mgmt_score, above=max(scores) if scores else None)
             move(f"pln:{dept.id}", dept.planner, mgmt_score)
-            # a Manager whose model has left the catalog (and that found no replacement above) bounds its
-            # teams like the management model does: there is no score to compare against
-            listed = bool(dept.manager.model) and self.catalog.has(dept.manager.model)
-            ceiling = self.catalog.score(dept.manager.model) if listed and not acting else mgmt_score
+            ceiling = self._team_ceiling(dept, acting)  # read after the Manager may have moved
             for team in dept.teams:
                 move(f"ldr:{dept.id}/{team.id}", team.leader, ceiling)
                 for w in team.workers:
@@ -125,7 +130,7 @@ class ModelRouter:
                 continue
             if m.context < req.min_context or (req.needs_vision and not m.vision):
                 continue
-            if req.domain not in m.domains and "general" not in m.domains:
+            if req.domain not in m.domains and GENERAL_DOMAIN not in m.domains:
                 continue
             if req.max_output_price is not None and m.price_out > req.max_output_price:
                 continue
@@ -140,7 +145,7 @@ class ModelRouter:
         if self.strategy == "cost_efficient":
             return sorted(good, key=lambda m: (m.price_in + m.price_out, -(m.performance_score or 0)))
         # balanced: score per blended dollar, but prefer quality for "high"
-        weight = 2.0 if req.quality == "high" else 1.0
+        weight = _BALANCED_EXPONENT.get(req.quality, 1.0)
         return sorted(good, key=lambda m: -((m.performance_score or 0) ** weight) / (1 + m.price_in + m.price_out))
 
     def select(self, req: ModelRequirement, ceiling: float, *, above: float | None = None,
@@ -152,7 +157,7 @@ class ModelRouter:
         ranked = self._rank(usable or ([] if usable_only else pool), req)
         if not ranked:
             raise NoEligibleModel(f"no available model below score {ceiling} satisfies {req.model_dump()}")
-        chain = [m.id for m in ranked[:3]]
+        chain = [m.id for m in ranked[:_CHAIN_LENGTH]]
         return Selection(model=chain[0], candidates=chain)
 
     # ------------------------------------------------------------------ org level
@@ -176,8 +181,7 @@ class ModelRouter:
             if not self._valid(dept.planner.model, mgmt_score):
                 dept.planner.model = self.select(dept.planner.requirement, mgmt_score).model
                 changes.append(f"pln:{dept.id} -> {dept.planner.model}")
-            # Team agents must rank below the department head (its Manager).
-            dept_ceiling = mgmt_score if acting_division else self.catalog.score(dept.manager.model or "")
+            dept_ceiling = self._team_ceiling(dept, acting_division)
             for team in dept.teams:
                 for addr, spec in [(f"ldr:{dept.id}/{team.id}", team.leader)] + [
                     (f"wkr:{dept.id}/{team.id}/{w.id}", w) for w in team.workers
@@ -186,6 +190,15 @@ class ModelRouter:
                         spec.model = self.select(spec.requirement, dept_ceiling).model
                         changes.append(f"{addr} -> {spec.model}")
         return changes
+
+    def _team_ceiling(self, dept: Department, acting: bool) -> float:
+        """The score every Team agent of ``dept`` must stay below: that of its Manager's model. The management
+        model bounds the teams instead when the Manager acts as the Division (it runs on that model), and when
+        the Manager has no model or one that has left the catalog (there is no score to compare against)."""
+        model = dept.manager.model
+        if acting or not model or not self.catalog.has(model):
+            return self.catalog.score(self.management_model)
+        return self.catalog.score(model)
 
     def _valid(self, model: str | None, ceiling: float) -> bool:
         if not model or not self.catalog.has(model):
