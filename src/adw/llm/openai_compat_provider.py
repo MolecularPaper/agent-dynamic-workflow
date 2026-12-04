@@ -30,7 +30,7 @@ from adw.llm.base import (
 )
 
 # Error codes of a 429 that no retry can clear: the account has no credit (OpenAI ``insufficient_quota``).
-NO_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+_NO_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
 _NO_API_KEY = "not-needed"  # sent when no key is configured: the SDK requires one, a local server ignores it
 
 
@@ -88,7 +88,7 @@ class OpenAICompatProvider(LLMProvider):
         try:
             resp = await self.client.chat.completions.create(**params)
         except openai.RateLimitError as exc:
-            if _error_code(exc) in NO_CREDIT_CODES:  # a 429 that is not a rate limit: retrying cannot help
+            if _error_code(exc) in _NO_CREDIT_CODES:  # a 429 that is not a rate limit: retrying cannot help
                 raise ProviderExhaustedError(str(exc)) from exc
             hint = retry_after_from_headers(getattr(getattr(exc, "response", None), "headers", None))
             raise TransientLLMError(str(exc), retry_after=hint or retry_after_from_text(str(exc))) from exc
