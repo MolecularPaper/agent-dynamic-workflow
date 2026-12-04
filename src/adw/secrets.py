@@ -39,7 +39,7 @@ from adw.llm.base import KIND_CLAUDE_CODE
 from adw.paths import adw_home
 from adw.secret_names import SECRET_HINTS, is_scrubbed
 
-__all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
+__all__ = ["SecretStore", "hint_of", "load_config", "redact", "secret_names"]
 
 log = logging.getLogger(__name__)
 REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
@@ -275,3 +275,10 @@ class SecretStore:
             rows.append({"name": name, "used_by": used_by, "set": bool(value), "source": source,
                          "hint": hint_of(value) if value else None})
         return rows
+
+
+def load_config(project_root: Path, store: SecretStore) -> AdwConfig:
+    """The project configuration for a process that starts: the values ``store`` holds are put into the
+    environment first, since every key and token the configuration names is read from there."""
+    store.export()
+    return AdwConfig.load(project_root)
