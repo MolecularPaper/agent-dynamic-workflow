@@ -24,7 +24,7 @@ def normalize_path(path: str) -> str:
     return value.strip("/")
 
 
-def path_problem(path: str) -> str | None:
+def _path_problem(path: str) -> str | None:
     """Why ``path`` cannot be a declared path (None: it can)."""
     value = normalize_path(path)
     if not value or value in _WHOLE_REPOSITORY:
@@ -58,7 +58,7 @@ def ownership_problem(parts: dict[str, tuple[list[str], list[str]]], kind: str) 
     if len(parts) < 2:
         for key, (paths, _) in parts.items():
             for path in paths:
-                problem = path_problem(path)
+                problem = _path_problem(path)
                 if problem:
                     return f"{kind} {key}: {problem}"
         return None
@@ -67,7 +67,7 @@ def ownership_problem(parts: dict[str, tuple[list[str], list[str]]], kind: str) 
             return (f"{kind} {key} declares no paths: with several {kind}s in one plan each must list the files "
                     "or directories it creates or changes")
         for path in paths:
-            problem = path_problem(path)
+            problem = _path_problem(path)
             if problem:
                 return f"{kind} {key}: {problem}"
     after: dict[str, set[str]] = {}
