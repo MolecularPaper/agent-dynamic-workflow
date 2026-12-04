@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from adw.config import SECRET_HINTS, AdwConfig, adw_home
+from adw.config import GITHUB_TOKEN_ENV, GITLAB_TOKEN_ENV, SECRET_HINTS, AdwConfig, adw_home
 from adw.errors import SetupError
 
 __all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
@@ -84,9 +84,9 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
     uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
         if cfg.git.hosting in ("auto", "github"):
-            uses.setdefault("GITHUB_TOKEN", []).append("git.create_pr (GitHub)")
+            uses.setdefault(GITHUB_TOKEN_ENV, []).append("git.create_pr (GitHub)")
         if cfg.git.hosting in ("auto", "gitlab"):
-            uses.setdefault("GITLAB_TOKEN", []).append("git.create_pr (GitLab)")
+            uses.setdefault(GITLAB_TOKEN_ENV, []).append("git.create_pr (GitLab)")
     return uses
 
 
