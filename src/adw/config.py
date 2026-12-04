@@ -17,6 +17,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from adw.domain.envelope import RUN_ID_LIKE
 from adw.errors import SetupError
 
 log = logging.getLogger(__name__)
@@ -149,6 +150,10 @@ class WorkflowConfig(BaseModel):
         return self.review_limit_action == "accept"
 
 
+GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
+GITLAB_TOKEN_ENV = "GITLAB_TOKEN"  # environment variable that holds the token for the GitLab API
+
+
 class GitConfig(BaseModel):
     remote: str = "origin"
     push: bool = True
@@ -215,7 +220,6 @@ class DiscordConfig(BaseModel):
 
 
 MIRROR_BRANCH = re.compile(r"adw/[A-Za-z0-9][A-Za-z0-9._-]*")
-RUN_ID_LIKE = re.compile(r"r\d{8}-\d{6}(-[0-9a-f]+)?")  # the shape of new_run_id(): never a mirror branch name
 
 
 class LedgerMirrorConfig(BaseModel):
