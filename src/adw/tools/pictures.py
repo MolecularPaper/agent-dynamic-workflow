@@ -12,7 +12,7 @@ JPEG, GIF and WebP are passed on as they are, without a description. No imaging 
 
 Limits: the Claude Agent SDK reads the messages of its CLI into a buffer of 1 MB and a tool result comes back
 through it in base64, so a picture is attached with at most ``MAX_BYTES`` encoded; a larger one is reduced
-(every n-th pixel) until it fits. Beyond ``MAX_SIDE`` pixels on a side the API reduces a picture itself.
+(every n-th pixel) until it fits. Beyond ``_MAX_SIDE`` pixels on a side the API reduces a picture itself.
 """
 
 from __future__ import annotations
@@ -25,12 +25,12 @@ from pathlib import Path
 from adw.llm.base import Picture, ToolOutput
 
 MAX_BYTES = 600_000
-MAX_SIDE = 1568
-MAX_PIXELS = 8192 * 8192
+_MAX_SIDE = 1568
+_MAX_PIXELS = 8192 * 8192
 MAX_FILE = 64 * 1024 * 1024  # a file larger than this is not read at all
-MAX_REDUCTION = 8
+_MAX_REDUCTION = 8
 COLUMNS, ROWS = 32, 18
-LETTERS = "abcdefghijkl"
+_LETTERS = "abcdefghijkl"
 _PPM = "ppm"  # the kinds ``kind_of`` names that are decoded here; every other kind is a media type
 _PNG = "png"
 _PNG_MEDIA_TYPE = "image/png"
@@ -76,7 +76,7 @@ def kind_of(data: bytes) -> str | None:
     return None
 
 
-def read_ppm(data: bytes) -> tuple[int, int, bytes]:
+def _read_ppm(data: bytes) -> tuple[int, int, bytes]:
     """Width, height and RGB bytes of a binary PPM (P6, 8 bits a channel; comments are allowed in the header)."""
     fields: list[bytes] = []
     pos = 0
@@ -101,7 +101,7 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
     if fields[0] != _PPM_MAGIC or top != _CHANNEL_MAX:
         raise PictureError(f"only binary PPM with 8 bits a channel is read (P6 with maximum 255), not {fields[0].decode('ascii', 'replace')} with {top}")
     size = width * height * 3
-    if width <= 0 or height <= 0 or width * height > MAX_PIXELS or len(data) - pos < size:
+    if width <= 0 or height <= 0 or width * height > _MAX_PIXELS or len(data) - pos < size:
         raise PictureError(f"the PPM says {width}x{height} pixels and holds {max(len(data) - pos, 0)} of the {max(size, 0)} bytes that needs")
     return width, height, data[pos:pos + size]
 
@@ -159,7 +159,7 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
     channels = _CHANNELS.get(colour)
     if depth != _BIT_DEPTH or channels is None or interlace:
         raise PictureError(f"a PNG of this kind is not decoded here (bit depth {depth}, colour type {colour}, interlace {interlace})")
-    if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
+    if width <= 0 or height <= 0 or width * height > _MAX_PIXELS:
         raise PictureError(f"the PNG says {width}x{height} pixels")
     try:
         raw = zlib.decompress(b"".join(packed))
@@ -227,7 +227,7 @@ def describe(name: str, width: int, height: int, rgb: bytes) -> str:
     for colour, count in seen.most_common():  # commonest first: a group is named after its commonest colour
         area[_group(colour)] += count
         typical.setdefault(_group(colour), colour)
-    letters = {group: LETTERS[i] for i, (group, _) in enumerate(area.most_common(len(LETTERS)))}
+    letters = {group: _LETTERS[i] for i, (group, _) in enumerate(area.most_common(len(_LETTERS)))}
     columns, rows = min(COLUMNS, width), min(ROWS, height)
     lines = []
     for row in range(rows):
@@ -267,7 +267,7 @@ def view(file: Path, name: str) -> str:
         return ToolOutput(f"{name}: a {kind} file of {len(data):,} bytes. It is attached; this format is not described in "
                           "text here.", [Picture(kind, data)])
     try:
-        width, height, rgb = read_ppm(data) if kind == _PPM else read_png(data)
+        width, height, rgb = _read_ppm(data) if kind == _PPM else read_png(data)
     except PictureError as exc:
         if kind == _PNG and len(data) <= MAX_BYTES:  # a PNG of a rarer kind: the model can still look at it
             return ToolOutput(f"{name}: a PNG of {len(data):,} bytes. It is attached; it is not described in text here "
@@ -275,12 +275,12 @@ def view(file: Path, name: str) -> str:
         return f"error: {name}: {exc}"
     text = describe(name, width, height, rgb)
     factor = 1
-    while max(width, height) > MAX_SIDE * factor:
+    while max(width, height) > _MAX_SIDE * factor:
         factor += 1
     while True:
         w, h, pixels = reduce(width, height, rgb, factor)
         encoded = data if kind == _PNG and factor == 1 else encode_png(w, h, pixels)
-        if len(encoded) <= MAX_BYTES or factor >= MAX_REDUCTION:
+        if len(encoded) <= MAX_BYTES or factor >= _MAX_REDUCTION:
             break
         factor += 1
     if len(encoded) > MAX_BYTES:
