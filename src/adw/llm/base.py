@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 
 @dataclass
@@ -54,6 +54,14 @@ def keep_pictures(source: str, text: str) -> str:
     return ToolOutput(text, pictures_of(source)) if pictures_of(source) else text
 
 
+# ``models.providers.<name>.kind`` of the configuration: which adapter serves the provider entry.
+KIND_ANTHROPIC: Final = "anthropic"
+KIND_CLAUDE_CODE: Final = "claude_code"  # Claude through the login of the Claude Code CLI
+KIND_OPENAI_COMPAT: Final = "openai_compat"
+KIND_GEMINI: Final = "gemini"
+KIND_FAKE: Final = "fake"  # the test double
+# The provider entry the packaged catalog lists the Claude models under.
+ANTHROPIC_PROVIDER: Final = "anthropic"
 # Key a provider puts in ``ToolCall.arguments`` (with the raw text as value) when the model's arguments were
 # not valid JSON; the executor turns it into a tool error the model can correct (I-10).
 INVALID_JSON = "__invalid_json__"
