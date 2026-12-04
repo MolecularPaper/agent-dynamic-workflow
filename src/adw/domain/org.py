@@ -13,6 +13,15 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from adw.domain.address import (
+    HR,
+    division_address,
+    leader_address,
+    manager_address,
+    planner_address,
+    worker_address,
+)
+
 REGISTRY_PATH = ".adw/org/registry.yaml"
 HR_DIVISION = "hr"
 HR_DEPARTMENT = "hr"
@@ -45,6 +54,7 @@ ROLE_TIER: dict[Role, Tier] = {
 }
 
 _SLUG_RE = re.compile(r"[^a-z0-9-]+")
+_SLUG_MAX = 40  # characters of an id built by ``slugify``
 
 
 def slugify(value: str) -> str:
@@ -52,7 +62,7 @@ def slugify(value: str) -> str:
     slug = re.sub(r"-{2,}", "-", slug)
     if not slug:
         raise ValueError(f"cannot build an id from {value!r}")
-    return slug[:40]
+    return slug[:_SLUG_MAX]
 
 
 class ModelRequirement(BaseModel):
@@ -148,25 +158,25 @@ class OrgRegistry(BaseModel):
     def division_head(self, division_id: str) -> str:
         """Messenger address of the agent that plays the Division role."""
         if division_id == HR_DIVISION:
-            return "hr"
+            return HR
         depts = self.departments_of(division_id)
         if len(depts) == 1:
-            return f"mgr:{depts[0].id}"
-        return f"div:{division_id}"
+            return manager_address(depts[0].id)
+        return division_address(division_id)
 
     def all_agents(self) -> list[tuple[str, AgentSpec]]:
         """(address, spec) for every agent defined in the registry."""
         out: list[tuple[str, AgentSpec]] = []
         for div in self.divisions:
             if div.agent is not None:
-                out.append((f"div:{div.id}", div.agent))
+                out.append((division_address(div.id), div.agent))
         for dept in self.departments:
-            out.append((f"mgr:{dept.id}", dept.manager))
-            out.append((f"pln:{dept.id}", dept.planner))
+            out.append((manager_address(dept.id), dept.manager))
+            out.append((planner_address(dept.id), dept.planner))
             for team in dept.teams:
-                out.append((f"ldr:{dept.id}/{team.id}", team.leader))
+                out.append((leader_address(dept.id, team.id), team.leader))
                 for w in team.workers:
-                    out.append((f"wkr:{dept.id}/{team.id}/{w.id}", w))
+                    out.append((worker_address(dept.id, team.id, w.id), w))
         return out
 
     # ----- mutation ---------------------------------------------------------------
