@@ -61,17 +61,20 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 영역 | 경로 |
 |---|---|
 | 공통 예외 | `src/adw/errors.py` (`SetupError`; 사용하는 모듈이 `adw.errors`에서 직접 import한다) |
-| 도메인 모델 | `src/adw/domain/` (`envelope.py`, `org.py`, `work.py`, `seed.py`) |
+| 시각 표기 | `src/adw/clock.py` (`utc_now`, `utc_iso`: 원장, trace, 대시보드에 기록하는 UTC ISO 8601 문자열) |
+| 설정 모델 | `src/adw/config.py` (pydantic 설정 모델, 설정 파일의 경로 상수, `tools.sandbox.kind`와 `messenger.type`의 값 상수) |
+| 도메인 모델 | `src/adw/domain/` (`address.py`: 주소와 팀 unit의 상수·조립·파싱 함수, `envelope.py`, `org.py`, `work.py`: `RunView`, payload 값의 상수, work item id의 조립·파싱 함수, `seed.py`) |
 | 메신저 | `src/adw/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
 | 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
 | 에이전트 실행 | `src/adw/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, 프롬프트: `agents/prompts/*.md`) |
 | 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
 | 에이전트 스키마 | `src/adw/agents/schemas.py`(판정·계획·제안의 pydantic 모델. `submit` 도구의 입력 스키마) |
-| LLM | `src/adw/llm/` (`base.py`: 프로바이더 프로토콜과 오류, `catalog.py`·`router.py`, 어댑터 `anthropic_provider.py`·`claude_code_provider.py`·`openai_compat_provider.py`·`gemini_provider.py`·`fake_provider.py`; 카탈로그: `resources/models.yaml`) |
+| LLM | `src/adw/llm/` (`base.py`: 프로바이더 프로토콜과 오류, 프로바이더 kind 상수 `KIND_*`, 재시도할 API 상태의 판정 `is_retryable_status`, `catalog.py`·`router.py`, 어댑터 `anthropic_provider.py`·`claude_code_provider.py`·`openai_compat_provider.py`·`gemini_provider.py`·`fake_provider.py`; 카탈로그: `resources/models.yaml`) |
 | 도구 | `src/adw/tools/` (`base.py`: `Tool`·`ToolBox`·감사, `permissions.py`: 역할별 도구 세트, `fs.py`, `gitread.py`, `shell.py`) |
 | Git | `src/adw/gitops/` (`naming.py`, `service.py`, `pr.py`) |
 | CLI | `src/adw/cli.py` |
 | 프로젝트 초기화·비밀값 | `src/adw/project.py`(`adw init`), `src/adw/secrets.py`(`$ADW_HOME/secrets.yaml`) |
+| 패키지 리소스 | `src/adw/resources/` (`__init__.py`: 패키지에 포함된 파일을 읽는 `packaged_text`와 파일 이름 상수, `adw.example.yaml`, `models.yaml`, `dashboard.html`) |
 | 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: HTTP, `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/adw/resources/dashboard.html` |
 | 데스크톱 프로그램 | `src/adw/desktop/` (`app.py`: 진입점, `controller.py`: 프로젝트·런타임 제어), `scripts/build_desktop.py` |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
