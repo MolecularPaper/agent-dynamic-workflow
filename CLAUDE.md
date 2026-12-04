@@ -198,8 +198,7 @@ from adw.config import SetupError
 from adw.errors import SetupError
 ```
 
-`src/adw/config.py`가 `SetupError`를 다시 내보내는 것은 이 규칙을 정하기 전에 작성된 코드다.
-새 코드는 정의된 모듈에서 직접 import한다.
+`tests/integration/test_architecture_regressions.py`의 `test_names_are_imported_from_the_module_that_defines_them`이 `src/adw`와 `tests`의 import 문과 `src/adw`의 `__all__`에서 이 규칙을 검사한다.
 
 모듈 안에서만 사용하는 이름은 밑줄(`_`)로 시작하여 공개하지 않는다.
 
