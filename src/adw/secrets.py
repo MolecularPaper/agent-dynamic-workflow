@@ -34,10 +34,10 @@ from adw.config import (
     MESSENGER_DISCORD,
     SECRET_HINTS,
     AdwConfig,
-    adw_home,
 )
 from adw.errors import SetupError
 from adw.llm.base import KIND_CLAUDE_CODE
+from adw.paths import adw_home
 
 __all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
 

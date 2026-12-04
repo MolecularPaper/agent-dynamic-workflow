@@ -18,9 +18,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from adw.config import CONFIG_PATH, AdwConfig, adw_home
+from adw.config import CONFIG_PATH, AdwConfig
 from adw.errors import SetupError
 from adw.llm.optional import installed_sdks
+from adw.paths import adw_home
 from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore
 

@@ -28,17 +28,12 @@ from adw.llm.base import (
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
+from adw.paths import CLAUDE_COMMAND, adw_home, bundled_claude_cli
 
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 MODELS_PATH = ".adw/models.yaml"  # the operator's model catalog unless models.catalog_path names another file
-
-
-def adw_home() -> Path:
-    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): worktrees, secrets, ledger, traces."""
-    return Path(os.environ.get("ADW_HOME", "~/.adw")).expanduser()
-
 
 
 class ProviderConfig(BaseModel):
@@ -63,28 +58,10 @@ class ProviderConfig(BaseModel):
             return True
         if self.kind == KIND_CLAUDE_CODE:
             # claude-agent-sdk runs the CLI it ships before one on PATH (a service's PATH often lacks ~/.local/bin)
-            return bool(self.cli_path or bundled_claude_cli() or shutil.which("claude"))
+            return bool(self.cli_path or bundled_claude_cli() or shutil.which(CLAUDE_COMMAND))
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())
-
-
-def bundled_claude_cli() -> str | None:
-    """The Claude Code CLI that ships inside claude-agent-sdk (the 'claude-code' extra), or None."""
-    try:
-        import importlib.util
-
-        spec = importlib.util.find_spec("claude_agent_sdk")
-    except (ImportError, ValueError):
-        return None
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    for root in spec.submodule_search_locations:
-        for name in ("claude", "claude.exe"):
-            path = Path(root) / "_bundled" / name
-            if path.is_file():
-                return str(path)
-    return None
 
 
 def default_providers() -> dict[str, ProviderConfig]:
