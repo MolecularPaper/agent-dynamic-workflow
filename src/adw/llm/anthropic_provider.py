@@ -18,6 +18,7 @@ import anthropic
 
 from adw.llm.base import (
     EMPTY_TURN_TEXT,
+    SCOPE_MODEL,
     STOP_REFUSAL,
     ChatMessage,
     Completion,
@@ -124,7 +125,7 @@ class AnthropicProvider(LLMProvider):
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
             raise ProviderExhaustedError(str(exc)) from exc
         except anthropic.NotFoundError as exc:
-            raise ProviderExhaustedError(str(exc), scope="model") from exc
+            raise ProviderExhaustedError(str(exc), scope=SCOPE_MODEL) from exc
         except anthropic.APIStatusError as exc:
             if is_retryable_status(exc.status_code, _ALSO_RETRYABLE):
                 raise TransientLLMError(str(exc)) from exc
