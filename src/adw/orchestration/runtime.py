@@ -54,11 +54,22 @@ from adw.domain.address import (
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
 from adw.domain.seed import REQUIRED_DEPARTMENTS, default_registry
-from adw.domain.work import RunView
+from adw.domain.work import (
+    BUDGET_QUESTION,
+    HANDLER_ERROR,
+    LIMIT_LIFTED,
+    PAUSE_KINDS,
+    PROVIDER_ERROR,
+    REASSIGN_STATUS,
+    REDELIVER_STATUS,
+    RETRY_PAUSE,
+    USAGE_LIMIT_PAUSE,
+    RunView,
+)
 from adw.gitops import naming
 from adw.gitops.pr import PullRequestCreator
 from adw.gitops.service import GitError, GitService
-from adw.llm.base import TransientLLMError
+from adw.llm.base import SCOPE_MODEL, TransientLLMError
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
 from adw.orchestration.context import (
@@ -83,8 +94,6 @@ T = TypeVar("T", bound=BaseModel)
 CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
 AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
 RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
-PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
-LIMIT_LIFTED = "usage_limit_lifted"  # STATUS payload kind: the operator ended a usage-limit pause before its time
 SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
@@ -226,7 +235,7 @@ class Runtime:
     def health(self) -> dict[str, Any]:
         """Snapshot of this process for the admin dashboard (no secrets)."""
         pauses = sorted(self._pauses.values(), key=lambda p: p.provider)
-        limits = [p for p in pauses if p.kind == "usage_limit"]
+        limits = [p for p in pauses if p.kind == USAGE_LIMIT_PAUSE]
         active = set(self._queued.values()) | set(self._inflight.values())
         return {
             "live": True,
@@ -318,7 +327,7 @@ class Runtime:
         cancelled before their next turn (`_check_budget`)."""
         for provider, pause in list(self._pauses.items()):
             pause.runs.discard(run)
-            if not pause.runs and pause.kind == "retry":  # a cooldown nobody waits for: a new run starts fresh
+            if not pause.runs and pause.kind == RETRY_PAUSE:  # a cooldown nobody waits for: a new run starts fresh
                 if pause.timer is not None:
                     pause.timer.cancel()
                 del self._pauses[provider]
@@ -356,7 +365,7 @@ class Runtime:
         except UsageLimitReached as exc:
             provider = exc.provider or await self._provider_of(env) or self._management_provider() or "unknown"
             reset = exc.resets_at if exc.resets_at and exc.resets_at > time.time() else time.time() + 300
-            await self._pause_provider(env, provider, reset + self.limit_resume_margin, kind="usage_limit",
+            await self._pause_provider(env, provider, reset + self.limit_resume_margin, kind=USAGE_LIMIT_PAUSE,
                                        usage=exc.usage)
             if self.cfg.workflow.failover_on_usage_limit:
                 before = await self._model_of(env)
@@ -438,7 +447,7 @@ class Runtime:
             return []
         await self.send(run, MsgType.STATUS, RUNTIME, LOG,
                         summary=f"Agents moved to other models ({reason}): " + "; ".join(changes),
-                        payload={"kind": "reassign", "reason": reason, "changes": changes})
+                        payload={"kind": REASSIGN_STATUS, "reason": reason, "changes": changes})
         return changes
 
     async def _on_failure(self, stored: StoredMessage, exc: Exception) -> bool:
@@ -469,8 +478,8 @@ class Runtime:
                    if wf.retry_backoff_minutes else " (the message stays pending: /adw resume retries it)")
         if isinstance(exc, ProviderExhausted):
             before = await self._model_of(env)
-            what = f"model {exc.model}" if exc.scope == "model" else f"provider {exc.provider}"
-            if exc.scope == "model":
+            what = f"model {exc.model}" if exc.scope == SCOPE_MODEL else f"provider {exc.provider}"
+            if exc.scope == SCOPE_MODEL:
                 self.router.block(model=exc.model)
             else:
                 self.router.block(provider=exc.provider)
@@ -478,11 +487,11 @@ class Runtime:
             after = await self._model_of(env)
             if after != before:
                 await report(f" ({what} was taken out of the routing; {env.to} now runs on {after} and the "
-                             "message is retried)", kind="provider", retryable=True, moved_to=after)
+                             "message is retried)", kind=PROVIDER_ERROR, retryable=True, moved_to=after)
                 self._redispatch(stored, 0.0)
                 return True
             await report(f" ({what} cannot be used and {env.to} has no other eligible model: fix the provider's "
-                         f"credentials or enable another provider){waiting}", kind="provider", retryable=True)
+                         f"credentials or enable another provider){waiting}", kind=PROVIDER_ERROR, retryable=True)
             await self._cooldown(env, exc)
             return True
         if isinstance(exc, ProviderUnavailable) or (isinstance(exc, AgentError)
@@ -499,11 +508,11 @@ class Runtime:
                 await self._move_agents(env.run, f"{model or provider} asked to wait {hint / 60:.0f} minutes")
                 after = await self._model_of(env)
                 if after != before:
-                    await report(f" ({env.to} now runs on {after} and the message is retried)", kind="provider",
+                    await report(f" ({env.to} now runs on {after} and the message is retried)", kind=PROVIDER_ERROR,
                                  retryable=True, moved_to=after)
                     self._redispatch(stored, 0.0)
                     return True
-            await report(waiting, kind="provider", retryable=True)
+            await report(waiting, kind=PROVIDER_ERROR, retryable=True)
             # The provider kept failing (429/5xx): the message is left unacked and the provider parked for the
             # wait it named or for a cooldown step (workflow.retry_backoff_minutes), after which it is
             # re-dispatched; with an empty schedule it waits for `resume`. The run does not stop for good.
@@ -513,7 +522,7 @@ class Runtime:
         limit = wf.max_handler_attempts
         if attempt < limit:
             await report(f" (attempt {attempt} of {limit}; the message stays pending and is retried)",
-                         kind="handler", retryable=True, attempt=attempt)
+                         kind=HANDLER_ERROR, retryable=True, attempt=attempt)
             self._redispatch(stored, wf.handler_retry_seconds)
             return True
         if is_kind(env.to, KIND_WORKER) and env.type in (MsgType.TASK, MsgType.REVIEW):
@@ -526,11 +535,11 @@ class Runtime:
                 log.exception("partial submission of %s for %s failed", env.to, env.id)
             else:
                 await report(f" (attempt {attempt} of {limit}; the unfinished work was submitted to the Leader)",
-                             kind="handler", retryable=False, attempt=attempt, partial=True)
+                             kind=HANDLER_ERROR, retryable=False, attempt=attempt, partial=True)
                 return False
         await report(f" (attempt {attempt} of {limit}; it is not retried again: the message stays pending as "
                      "undeliverable until it is redelivered from the dashboard or with `adw resume`)",
-                     kind="handler", retryable=False, attempt=attempt, dead_letter=True)
+                     kind=HANDLER_ERROR, retryable=False, attempt=attempt, dead_letter=True)
         return True
 
     # ------------------------------------------------------------------ provider pauses
@@ -558,7 +567,7 @@ class Runtime:
         else:
             pause.until = max(pause.until, until)
             pause.attempt = max(pause.attempt, attempt)
-            if kind == "usage_limit":
+            if kind == USAGE_LIMIT_PAUSE:
                 pause.kind = kind  # a plan limit outranks a cooldown in what the dashboard shows
         pause.runs.add(run)
         if pause.timer is not None:
@@ -576,18 +585,18 @@ class Runtime:
         pause = self._pause_at(provider, until, kind, attempt, env.run)
         resume_at = datetime.fromtimestamp(pause.until, UTC)
         log.warning("%s: provider %s paused until %s (%s)", env.run, provider, resume_at.isoformat(), kind)
-        if kind == "usage_limit":
+        if kind == USAGE_LIMIT_PAUSE:
             if first_for_run or (usage is not None and usage.usd > 0):  # notify once; keep any spend
                 await self.send(env.run, MsgType.STATUS, RUNTIME, USER, work_item=env.work_item, usage=usage,
                                 summary=f"Model usage limit reached on provider {provider}; its agents resume "
                                         f"automatically at {resume_at:%Y-%m-%d %H:%M} UTC.",
-                                payload={"kind": "usage_limit", "provider": provider,
+                                payload={"kind": USAGE_LIMIT_PAUSE, "provider": provider,
                                          "resumes_at": resume_at.isoformat()})
             return
         # a cooldown: bookkeeping for the restart path, not a user notice (the ERROR already went to the user)
         await self.send(env.run, MsgType.STATUS, RUNTIME, LOG, work_item=env.work_item,
                         summary=f"Provider {provider} keeps failing; retry {attempt} at {resume_at:%Y-%m-%d %H:%M} UTC.",
-                        payload={"kind": "retry", "provider": provider, "attempt": attempt,
+                        payload={"kind": RETRY_PAUSE, "provider": provider, "attempt": attempt,
                                  "resumes_at": resume_at.isoformat(), "message_id": env.id,
                                  "error": (error or "")[:500]})
 
@@ -604,7 +613,7 @@ class Runtime:
         hint = getattr(exc, "retry_after", None)
         if hint:  # the provider said when it will answer again: never earlier than that
             delay = max(delay, float(hint))
-        await self._pause_provider(env, provider, time.time() + delay, kind="retry", attempt=attempt, error=str(exc))
+        await self._pause_provider(env, provider, time.time() + delay, kind=RETRY_PAUSE, attempt=attempt, error=str(exc))
 
     def _start_provider_resume(self, provider: str) -> None:
         pause = self._pauses.get(provider)
@@ -669,9 +678,9 @@ class Runtime:
         for i, env in enumerate(records):
             if env.payload.get("kind") not in PAUSE_KINDS:
                 continue
-            if env.payload["kind"] == "retry" and str(env.payload.get("message_id")) in acked:
+            if env.payload["kind"] == RETRY_PAUSE and str(env.payload.get("message_id")) in acked:
                 continue
-            if env.payload["kind"] == "usage_limit" and \
+            if env.payload["kind"] == USAGE_LIMIT_PAUSE and \
                     i < lifted.get(str(env.payload.get("provider") or self._management_provider()), -1):
                 continue
             try:
@@ -902,11 +911,11 @@ class Runtime:
             spent = view.total_usage().usd
             if spent < limit:
                 return
-            if not view.open_questions(kind="budget"):
+            if not view.open_questions(kind=BUDGET_QUESTION):
                 await self.send(ctx.run, MsgType.QUESTION, DIRECTOR, USER,
                                 summary=f"Budget reached: ${spent:.2f} of ${limit:.2f}. Answer with "
                                         f"`/adw answer` and budget_usd to continue.",
-                                payload={"kind": "budget", "spent_usd": spent, "limit_usd": limit})
+                                payload={"kind": BUDGET_QUESTION, "spent_usd": spent, "limit_usd": limit})
         raise BudgetPaused()
 
     # ------------------------------------------------------------------ checks / delivery
@@ -1002,12 +1011,12 @@ class Runtime:
         limit still holds, the next turn meets it and the provider is paused until the time it gives then."""
         await self._ensure_loaded(run)
         for provider, pause in list(self._pauses.items()):
-            if run not in pause.runs or not (pause.kind == "retry" or lift_limit):
+            if run not in pause.runs or not (pause.kind == RETRY_PAUSE or lift_limit):
                 continue
             if pause.timer is not None:
                 pause.timer.cancel()
             del self._pauses[provider]
-            if pause.kind == "usage_limit":
+            if pause.kind == USAGE_LIMIT_PAUSE:
                 was = datetime.fromtimestamp(pause.until, UTC)
                 log.warning("%s: the usage-limit pause of provider %s (until %s) was lifted by the operator",
                             run, provider, was.isoformat())
@@ -1030,7 +1039,7 @@ class Runtime:
             env = stored.envelope
             await self.send(run, MsgType.STATUS, RUNTIME, LOG, work_item=env.work_item, reply_to=env.id,
                             summary=f"Redelivering {env.type} to {env.to} (it had failed on every attempt).",
-                            payload={"kind": "redeliver", "message_id": env.id})
+                            payload={"kind": REDELIVER_STATUS, "message_id": env.id})
             if env.id not in self._inflight:
                 self._enqueue(stored)
         return len(dead)
@@ -1123,10 +1132,10 @@ class Runtime:
                     payload["approve_budget_usd"] = budget_usd
                 await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=q.id,
                                 summary=text[:1500], payload=payload)
-                if budget_usd and q.payload.get("kind") == "budget":
+                if budget_usd and q.payload.get("kind") == BUDGET_QUESTION:
                     # Older ledgers hold duplicate budget questions (asked by two mailboxes at once): one
                     # approval answers them all, or the run stays "paused on budget" behind the other.
-                    for other in view.open_questions(kind="budget"):
+                    for other in view.open_questions(kind=BUDGET_QUESTION):
                         if other.id != q.id:
                             await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=other.id,
                                             summary=f"covered by the budget approval of question {q.id}",
