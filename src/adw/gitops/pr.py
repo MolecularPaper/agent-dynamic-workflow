@@ -18,8 +18,30 @@ import httpx
 
 from adw.config import GitConfig
 
+GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
+GITLAB_TOKEN_ENV = "GITLAB_TOKEN"  # environment variable that holds the token for the GitLab API
+
 _REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
 _SCP_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$")  # git@host:group/project.git
+_WEB_SCHEMES = ("http", "https")
+_DEFAULT_SCHEME = "https"  # of the API behind an ssh or scp-style remote
+_GIT_SUFFIX = ".git"
+_HTTP_TIMEOUT = 30  # seconds for each request to a hosting API
+_ERROR_BODY_MAX = 500  # characters of a rejected request's answer quoted in the error
+
+_GITHUB_API = "https://api.github.com"
+_GITHUB_PULLS = "{api}/repos/{owner}/{repo}/pulls"
+_GITHUB_ACCEPT = "application/vnd.github+json"
+_GITHUB_API_VERSION = "2022-11-28"
+_GITHUB_DUPLICATE = (httpx.codes.UNPROCESSABLE_ENTITY,)  # status of a pull request that may exist already
+_GITHUB_OPEN = "open"
+_GITHUB_URL_FIELD = "html_url"
+
+_GITLAB_MERGE_REQUESTS = "{base}/api/v4/projects/{project}/merge_requests"
+_GITLAB_DUPLICATE = (httpx.codes.CONFLICT, httpx.codes.UNPROCESSABLE_ENTITY)  # an open merge request exists
+_GITLAB_OPEN = "opened"
+_GITLAB_URL_FIELD = "web_url"
+_GITLAB_HOST_HINT = "gitlab"  # a host whose name contains it is taken for GitLab unless the operator says so
 
 
 def parse_github_remote(url: str) -> tuple[str, str] | None:
@@ -34,15 +56,15 @@ def remote_host_and_path(url: str) -> tuple[str, str, str] | None:
         parts = urlsplit(url)
         if not parts.hostname:
             return None
-        host = parts.hostname + (f":{parts.port}" if parts.port and parts.scheme in ("http", "https") else "")
-        scheme = parts.scheme if parts.scheme in ("http", "https") else "https"
+        host = parts.hostname + (f":{parts.port}" if parts.port and parts.scheme in _WEB_SCHEMES else "")
+        scheme = parts.scheme if parts.scheme in _WEB_SCHEMES else _DEFAULT_SCHEME
         path = parts.path
     else:
         m = _SCP_RE.match(url)
         if not m:
             return None
-        scheme, host, path = "https", m.group("host"), m.group("path")
-    path = path.strip("/").removesuffix(".git")
+        scheme, host, path = _DEFAULT_SCHEME, m.group("host"), m.group("path")
+    path = path.strip("/").removesuffix(_GIT_SUFFIX)
     return (scheme, host, path) if path else None
 
 
@@ -58,7 +80,7 @@ def parse_gitlab_remote(url: str, gitlab_url: str | None = None, assume_gitlab: 
         base = gitlab_url.rstrip("/")
         if urlsplit(base).hostname == host.split(":")[0]:
             return base, path
-    if not assume_gitlab and "gitlab" not in host.split(":")[0]:
+    if not assume_gitlab and _GITLAB_HOST_HINT not in host.split(":")[0]:
         return None
     return f"{scheme}://{host}", path
 
@@ -68,9 +90,9 @@ class PullRequestCreator(Protocol):
 
 
 class GitHubPullRequests:
-    def __init__(self, token: str | None = None, api: str = "https://api.github.com",
+    def __init__(self, token: str | None = None, api: str = _GITHUB_API,
                  transport: httpx.AsyncBaseTransport | None = None):
-        self.token = token or os.environ.get("GITHUB_TOKEN")
+        self.token = token or os.environ.get(GITHUB_TOKEN_ENV)
         self.api = api
         self.transport = transport
 
@@ -78,29 +100,31 @@ class GitHubPullRequests:
         """Open the pull request, or return the open one for the same head and base (a resumed run
         may deliver again after a crash that happened between creating the PR and reporting it)."""
         if not self.token:
-            raise RuntimeError("GITHUB_TOKEN is not set; cannot create the pull request")
+            raise RuntimeError(f"{GITHUB_TOKEN_ENV} is not set; cannot create the pull request")
         parsed = parse_github_remote(remote_url)
         if parsed is None:
             raise RuntimeError(f"remote {remote_url!r} is not a GitHub repository")
         owner, repo = parsed
-        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-                   "X-GitHub-Api-Version": "2022-11-28"}
-        url = f"{self.api}/repos/{owner}/{repo}/pulls"
-        async with httpx.AsyncClient(timeout=30, headers=headers, transport=self.transport) as client:
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": _GITHUB_ACCEPT,
+                   "X-GitHub-Api-Version": _GITHUB_API_VERSION}
+        url = _GITHUB_PULLS.format(api=self.api, owner=owner, repo=repo)
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, headers=headers, transport=self.transport) as client:
             resp = await client.post(url, json={"title": title, "head": head, "base": base, "body": body})
-            if resp.status_code == 422:
-                existing = await client.get(url, params={"head": f"{owner}:{head}", "base": base, "state": "open"})
+            if resp.status_code in _GITHUB_DUPLICATE:
+                existing = await client.get(url, params={"head": f"{owner}:{head}", "base": base,
+                                                         "state": _GITHUB_OPEN})
                 if existing.is_success and existing.json():
-                    return existing.json()[0]["html_url"]
+                    return existing.json()[0][_GITHUB_URL_FIELD]
             if resp.is_error:
-                raise RuntimeError(f"GitHub rejected the pull request ({resp.status_code}): {resp.text[:500]}")
-            return resp.json()["html_url"]
+                raise RuntimeError(f"GitHub rejected the pull request ({resp.status_code}): "
+                                   f"{resp.text[:_ERROR_BODY_MAX]}")
+            return resp.json()[_GITHUB_URL_FIELD]
 
 
 class GitLabMergeRequests:
     def __init__(self, token: str | None = None, gitlab_url: str | None = None,
                  transport: httpx.AsyncBaseTransport | None = None, assume_gitlab: bool = False):
-        self.token = token or os.environ.get("GITLAB_TOKEN")
+        self.token = token or os.environ.get(GITLAB_TOKEN_ENV)
         self.gitlab_url = gitlab_url
         self.transport = transport
         self.assume_gitlab = assume_gitlab
@@ -108,25 +132,26 @@ class GitLabMergeRequests:
     async def create(self, remote_url: str, head: str, base: str, title: str, body: str) -> str:
         """Open the merge request, or return the open one for the same source and target branch."""
         if not self.token:
-            raise RuntimeError("GITLAB_TOKEN is not set; cannot create the merge request")
+            raise RuntimeError(f"{GITLAB_TOKEN_ENV} is not set; cannot create the merge request")
         parsed = parse_gitlab_remote(remote_url, self.gitlab_url, self.assume_gitlab)
         if parsed is None:
             raise RuntimeError(f"remote {remote_url!r} is not a GitLab repository; set git.gitlab_url "
                                "for a self-hosted GitLab")
         base_url, path = parsed
-        url = f"{base_url}/api/v4/projects/{quote(path, safe='')}/merge_requests"
-        async with httpx.AsyncClient(timeout=30, headers={"PRIVATE-TOKEN": self.token},
+        url = _GITLAB_MERGE_REQUESTS.format(base=base_url, project=quote(path, safe=""))
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, headers={"PRIVATE-TOKEN": self.token},
                                      transport=self.transport) as client:
             resp = await client.post(url, json={"source_branch": head, "target_branch": base, "title": title,
                                                 "description": body, "remove_source_branch": False})
-            if resp.status_code in (409, 422):  # an open merge request already exists for this branch
+            if resp.status_code in _GITLAB_DUPLICATE:
                 existing = await client.get(url, params={"source_branch": head, "target_branch": base,
-                                                         "state": "opened"})
+                                                         "state": _GITLAB_OPEN})
                 if existing.is_success and existing.json():
-                    return existing.json()[0]["web_url"]
+                    return existing.json()[0][_GITLAB_URL_FIELD]
             if resp.is_error:
-                raise RuntimeError(f"GitLab rejected the merge request ({resp.status_code}): {resp.text[:500]}")
-            return resp.json()["web_url"]
+                raise RuntimeError(f"GitLab rejected the merge request ({resp.status_code}): "
+                                   f"{resp.text[:_ERROR_BODY_MAX]}")
+            return resp.json()[_GITLAB_URL_FIELD]
 
 
 class HostedPullRequests:
