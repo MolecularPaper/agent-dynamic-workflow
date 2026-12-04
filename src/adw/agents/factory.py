@@ -23,6 +23,7 @@ from adw.llm.base import (
 from adw.llm.catalog import ModelCatalog
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
+from adw.secrets import redact
 from adw.tools.base import ToolAudit
 
 log = logging.getLogger(__name__)
@@ -101,7 +102,6 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     trace_dir = cfg.trace_dir(project_root)
     if trace_dir is not None:
         from adw.agents.trace import TraceWriter
-        from adw.secrets import redact
 
         trace = TraceWriter(trace_dir, redact=redact)
     executor = AgentExecutor(providers, catalog, cfg.workflow.max_agent_turns, cfg.workflow.max_parallel_llm,
@@ -129,3 +129,13 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
                                   errors=[])
     return Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router,
                    pr_creator=HostedPullRequests(cfg.git), audit=audit, mirror=mirror)
+
+
+def build_app(project_root: Path, messenger: Messenger, cfg: AdwConfig, *, serve: bool):
+    """The runtime of a process, bound to its messenger. With ``serve`` it runs agents and receives the
+    commands the messenger takes from the user. Without it the runtime only reads and posts messages (the
+    standalone dashboard, the observe mode of the desktop application): no command reaches it and its
+    handlers must not be started."""
+    runtime = build_runtime(project_root, messenger, cfg, require_providers=serve)
+    messenger.commands = runtime if serve else None
+    return runtime
