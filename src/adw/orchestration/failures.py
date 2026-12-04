@@ -168,7 +168,7 @@ class FailurePolicy:
         if is_kind(env.to, KIND_WORKER) and env.type in (MsgType.TASK, MsgType.REVIEW):
             # A Worker that delivered nothing acceptable in every attempt (out of turns, a submission refused each
             # time, a session that ended without one) hands what it has to its Leader, who decides. A dead letter
-            # here stopped the whole third test run for fourteen hours on one task.
+            # here would stop the whole run on this one task until the operator redelivers the message.
             try:
                 await self.rt.handlers[KIND_WORKER].submit_partial(env, str(exc))
             except Exception:  # noqa: BLE001 - fall through to the dead letter
