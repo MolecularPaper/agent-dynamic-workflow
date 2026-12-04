@@ -20,7 +20,7 @@ from adw.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
 from adw.secrets import SecretStore
 
 # Korean labels and help texts by dotted path (the schema carries the English field names only).
-LABELS: dict[str, tuple[str, str]] = {
+_LABELS: dict[str, tuple[str, str]] = {
     "project": ("프로젝트 이름", "브랜치·worktree 이름과 화면에 표시되는 이름"),
     "messenger": ("메신저", ""),
     "messenger.type": ("메신저 종류", "운영에서는 discord. memory는 테스트 전용"),
@@ -120,7 +120,7 @@ def _field(schema: dict[str, Any], path: str, node: dict[str, Any], value: Any) 
         typed = [o for o in options if o.get("type") != "null"]
         nullable = len(typed) < len(options)
         node = typed[0] if len(typed) == 1 else {"type": "string"}
-    label, help_text = LABELS.get(path, (path.rsplit(".", 1)[-1], ""))
+    label, help_text = _LABELS.get(path, (path.rsplit(".", 1)[-1], ""))
     field: dict[str, Any] = {"path": path, "label": label, "help": help_text, "nullable": nullable,
                              "default": node.get("default"), "value": value}
     if "enum" in node:
@@ -141,7 +141,7 @@ def _provider_field(schema: dict[str, Any], sub: str, key: str, prop: dict[str, 
     return field
 
 
-MAX_SAFE_INTEGER = 2**53 - 1  # JavaScript's Number.MAX_SAFE_INTEGER
+_MAX_SAFE_INTEGER = 2**53 - 1  # JavaScript's Number.MAX_SAFE_INTEGER
 
 
 def json_safe(value: Any) -> Any:
@@ -149,7 +149,7 @@ def json_safe(value: Any) -> Any:
     strings, since JSON.parse would round them. Pydantic reads a numeric string back into an int field."""
     if isinstance(value, bool):
         return value
-    if isinstance(value, int) and abs(value) > MAX_SAFE_INTEGER:
+    if isinstance(value, int) and abs(value) > _MAX_SAFE_INTEGER:
         return str(value)
     if isinstance(value, dict):
         return {k: json_safe(v) for k, v in value.items()}
@@ -166,10 +166,10 @@ def config_json(cfg: AdwConfig) -> dict[str, Any]:
     return json_safe(cfg.model_dump(mode="json"))
 
 
-def deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+def _deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     out = dict(base)
     for key, value in over.items():
-        out[key] = deep_merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+        out[key] = _deep_merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
     return out
 
 
@@ -181,7 +181,7 @@ def unvalidated_config(root: Path, fallback: AdwConfig) -> dict[str, Any]:
         raw = yaml.safe_load((root / CONFIG_PATH).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return defaults
-    return deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
+    return _deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
 
 
 def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -194,7 +194,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
 
     def walk(path: str, node: dict[str, Any], value: dict[str, Any]) -> None:
         node = _resolve(schema, node)
-        label, help_text = LABELS.get(path, (path or "일반", ""))
+        label, help_text = _LABELS.get(path, (path or "일반", ""))
         section = {"path": path, "label": label if path else "일반", "help": help_text, "fields": []}
         sections.append(section)
         nested: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
@@ -203,7 +203,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
             resolved = _resolve(schema, prop)
             if resolved.get("type") == "object" and "additionalProperties" in resolved:
                 item = _resolve(schema, resolved["additionalProperties"])
-                plabel, phelp = LABELS.get(sub, (key, ""))
+                plabel, phelp = _LABELS.get(sub, (key, ""))
                 raw = value.get(key)
                 providers = {n: p for n, p in raw.items() if isinstance(p, dict)} if isinstance(raw, dict) else {}
                 section["fields"].append({
@@ -223,7 +223,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
     return [s for s in sections if s["fields"]]
 
 
-def config_to_yaml(cfg: AdwConfig) -> str:
+def _config_to_yaml(cfg: AdwConfig) -> str:
     return yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
 
 
@@ -270,6 +270,6 @@ def save_config(root: Path, data: dict[str, Any]) -> AdwConfig:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".yaml.tmp")
     tmp.write_text("# ADW project configuration (edited from the dashboard). Secrets are environment variables only.\n"
-                   + config_to_yaml(cfg), encoding="utf-8")
+                   + _config_to_yaml(cfg), encoding="utf-8")
     tmp.replace(path)
     return cfg
