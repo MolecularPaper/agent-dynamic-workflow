@@ -32,7 +32,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from adw.agents.executor import AgentExecutor, Check, UsageLimitReached
-from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
+from adw.agents.prompting import COMMON_PROMPT, ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
 from adw.clock import utc_iso
 from adw.config import AdwConfig
 from adw.domain.address import (
@@ -483,7 +483,7 @@ class Runtime:
         spec = self.spec_for(ctx, address)
         if not spec.model:
             raise RuntimeError(f"{address} has no model assigned")
-        system_parts = [prompt_text("common.md"), prompt_text(ROLE_PROMPT[spec.role])]
+        system_parts = [prompt_text(COMMON_PROMPT), prompt_text(ROLE_PROMPT[spec.role])]
         if extra_role is not None:
             system_parts.append(prompt_text(ROLE_PROMPT[extra_role]))
         if spec.persona:
