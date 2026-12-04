@@ -22,7 +22,7 @@ from adw.errors import SetupError
 from adw.logging_setup import configure_stderr
 from adw.project import init_project, is_git_root
 
-TITLE = "ADW 관리자 대시보드"
+_TITLE = "ADW 관리자 대시보드"
 _WINDOW_SIZE = (1360, 900)  # width and height of the window when it opens, in pixels
 _WINDOW_MIN_SIZE = (900, 600)
 _START_TIMEOUT = 60  # seconds the server and the controller may take to start
@@ -44,7 +44,7 @@ def _webview():
     return webview
 
 
-def build_server(controller: AppController, port: int):
+def _build_server(controller: AppController, port: int):
     from adw.dashboard.server import DashboardServer
 
     # The remembered (or --project) project is known before any runtime exists: settings and secrets must
@@ -58,13 +58,13 @@ def build_server(controller: AppController, port: int):
 async def start_all(controller: AppController, port: int) -> str:
     """Start the HTTP server (falling back to a free port when the configured one is taken) and, when a
     project is remembered, the runtime."""
-    server = build_server(controller, port)
+    server = _build_server(controller, port)
     try:
         url = await server.start()
     except SetupError:
         if port == 0:
             raise
-        server = build_server(controller, 0)
+        server = _build_server(controller, 0)
         url = await server.start()
     controller.export_secrets()
     if controller.project is not None:
@@ -96,7 +96,7 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
         print(f"error: {exc}", file=sys.stderr)
         loop.call_soon_threadsafe(loop.stop)
         return 1
-    window = webview.create_window(TITLE, url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
+    window = webview.create_window(_TITLE, url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
     controller.window = window
     webview.start()  # blocks until the window is closed
     controller.window = None
