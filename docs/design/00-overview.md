@@ -60,7 +60,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 ## 5. 구현 위치
 | 영역 | 경로 |
 |---|---|
-| 공통 예외 | `src/adw/errors.py` (`SetupError`; `config.py`가 재수출한다) |
+| 공통 예외 | `src/adw/errors.py` (`SetupError`; 사용하는 모듈이 `adw.errors`에서 직접 import한다) |
 | 도메인 모델 | `src/adw/domain/` (`envelope.py`, `org.py`, `work.py`, `seed.py`) |
 | 메신저 | `src/adw/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
 | 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
