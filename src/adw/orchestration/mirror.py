@@ -20,13 +20,13 @@ import asyncio
 import logging
 import os
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from adw.clock import utc_now
 from adw.gitops import naming
 from adw.gitops.service import RUNTIME_AUTHOR, GitService
-from adw.messaging.file_transport import LOCK_NAME
+from adw.messaging.file_transport import LEDGER_DIR_MODE, LEDGER_SUFFIX, LOCK_NAME
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +38,6 @@ _LEASE_NAMESPACE = "refs/adw-mirror/"  # refs that keep what was pushed last, by
 _INDEX_PREFIX = "adw-ledger-index-"  # name prefix of the temporary index of a ledger commit
 _SYNC_MESSAGE = "adw: ledger sync {at}"
 _SHORT_ID = 12  # characters of a commit id quoted in logs and reports
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class LedgerMirror:
@@ -72,7 +68,7 @@ class LedgerMirror:
         """Before the messenger starts: when the ledger directory holds no run, fetch the mirror branch and
         write its files back, and fetch the run branches the remote has. Returns whether files were restored."""
         try:
-            if self.ledger_dir.is_dir() and any(self.ledger_dir.glob("*.jsonl")):
+            if self.ledger_dir.is_dir() and any(self.ledger_dir.glob(f"*{LEDGER_SUFFIX}")):
                 return False
             await self.git.run("fetch", "--quiet", self.remote, f"+{self._mirror_ref}:{self._mirror_ref}",
                                check=False)
@@ -85,9 +81,9 @@ class LedgerMirror:
                 log.debug("ledger mirror: no %s on %s; nothing to restore", self.branch, self.remote)
                 return False
             restored = 0
-            self.ledger_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.ledger_dir.mkdir(parents=True, exist_ok=True, mode=LEDGER_DIR_MODE)
             for name in await self.git.list_files(self.branch):
-                if "/" in name or not name.endswith(".jsonl"):
+                if "/" in name or not name.endswith(LEDGER_SUFFIX):
                     continue  # the ledger is flat: one file per run
                 content = await self.git.read_file(self.branch, name)
                 if content is None:
@@ -140,7 +136,7 @@ class LedgerMirror:
             if commit:
                 self.last_commit = commit
             await self._push()
-            self.last_sync_at = _now()
+            self.last_sync_at = utc_now()
             self.last_error = None
         except asyncio.CancelledError:
             raise
@@ -170,7 +166,7 @@ class LedgerMirror:
                 if head is not None and tree == await self.git.out("rev-parse", f"{head}^{{tree}}"):
                     return None
                 parents = ["-p", head] if head is not None else []
-                commit = (await self.git.run("commit-tree", tree, *parents, "-m", _SYNC_MESSAGE.format(at=_now()),
+                commit = (await self.git.run("commit-tree", tree, *parents, "-m", _SYNC_MESSAGE.format(at=utc_now()),
                                              cwd=self.ledger_dir, env=env))[1].strip()
                 await self.git.run("update-ref", self._mirror_ref, commit, *([head] if head else []))
                 return commit
