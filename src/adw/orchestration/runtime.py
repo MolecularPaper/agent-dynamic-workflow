@@ -459,10 +459,9 @@ class Runtime:
         return text
 
     def worker_limits(self) -> str:
-        """What every role is told about the Workers' commands. In the third test run a Leader asked a Worker
-        for the output of `git status` and `git rev-parse HEAD`, was told that they are not allowed, answered
-        "there is no allow-list that blocks these commands", and got both outputs in the next submission, made
-        up. It approved them, and so did its Manager: neither knew what a Worker can run."""
+        """What every role is told about the Workers' commands. A Leader or a Manager that does not know what a
+        Worker can run asks for the output of a command the Worker cannot run, and approves output that was
+        written down for it without running anything."""
         allowed = ", ".join(f"`{c}`" for c in self.cfg.tools.allowed_commands) or "none"
         return ("What a Worker can run: its `run_command` tool accepts only commands that begin with one of "
                 f"{allowed}. Nothing else: no `git`, no shell operators (`&&`, `|`, `>`), no other program. A task, "
@@ -573,10 +572,9 @@ class Runtime:
         usage limit stays, its reset time being the provider's, not ours.
 
         ``lift_limit`` ends a usage-limit pause as well: the operator knows that the limit is gone before the
-        time the provider gave (the plan was changed, the limit was reset by hand). In the third test run the
-        provider said "in 55 hours", the limit was reset after eight, and nothing short of editing the ledger
-        could tell the runtime. The lift is recorded, so a restart does not arm the old pause again. If the
-        limit still holds, the next turn meets it and the provider is paused until the time it gives then."""
+        time the provider gave (the plan was changed, the limit was reset by hand), which the runtime cannot
+        learn by itself. The lift is recorded, so a restart does not arm the old pause again. If the limit
+        still holds, the next turn meets it and the provider is paused until the time it gives then."""
         await self._ensure_loaded(run)
         await self.provider_pauses.lift(run, lift_limit=lift_limit)
         await self.redeliver(run)  # the operator asked for a retry now: the undeliverable messages too
