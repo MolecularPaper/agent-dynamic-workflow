@@ -12,7 +12,7 @@ from adw.domain.org import RUNTIME_OWNED_PATHS, slugify
 from adw.domain.work import WORK_SCOPE, RunView
 from adw.gitops import naming
 from adw.gitops.service import GitService
-from adw.orchestration.base import AgentHandler, history_of, task_paths, usable_paths
+from adw.orchestration.base import AgentHandler, conflict_review_payload, history_of, task_paths, usable_paths
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
 
@@ -311,8 +311,7 @@ class LeaderAgent(AgentHandler):
             # the conflict marker keeps this REJECT out of the quality rounds (RunView.attempt_rounds)
             await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
                                usage=usage, summary=note[:1500],
-                               payload={"verdict": Verdict.REJECT.value, "comments": note,
-                                        "conflict": {"sync_ref": team_branch, "files": conflicts}})
+                               payload=conflict_review_payload(team_branch, conflicts, note, Verdict.REJECT))
             await self._restart_task(env, view, kwi, team_branch, worker_branch, note)
             return "rejected"
         await self.rt.send(env.run, MsgType.TASK, env.to, env.sender, work_item=kwi, branch=worker_branch,
