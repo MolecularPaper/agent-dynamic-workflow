@@ -9,6 +9,7 @@ from adw.agents.prompting import render
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
+from adw.domain.seed import DEVELOP_DEPARTMENT
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import normalize_path, ownership_problem, ready, shared_paths, validate_dag
@@ -335,7 +336,7 @@ class DirectorAgent(AgentHandler):
         with a registry edited by hand; even then the order does not go to HR, which heads the division list
         of the seeded registry, while another division exists."""
         for division in org.divisions:
-            if any(dept.id == "develop" for dept in org.departments_of(division.id)):
+            if any(dept.id == DEVELOP_DEPARTMENT for dept in org.departments_of(division.id)):
                 return division.id
         return next((d.id for d in org.divisions if d.id != HR_DIVISION), org.divisions[0].id)
 
