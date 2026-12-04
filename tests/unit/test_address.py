@@ -19,6 +19,8 @@ from adw.domain.address import (
     leader_address,
     manager_address,
     planner_address,
+    team_of,
+    team_unit,
     unit_of,
     unit_path,
     worker_address,
@@ -57,6 +59,15 @@ def test_a_one_word_address_is_its_own_kind_and_has_no_unit():
             unit_of(address)
         with pytest.raises(IndexError):
             unit_path(address)
+
+
+def test_a_team_unit_is_the_unit_of_its_leader_and_is_read_back():
+    assert team_unit("develop", "backend") == "develop/backend" == unit_of(leader_address("develop", "backend"))
+    assert team_of("develop/backend") == ("develop", "backend")
+    assert team_of(team_unit("", "")) == ("", "")
+    for not_a_team in ("develop", "develop/backend/alice"):
+        with pytest.raises(ValueError):
+            team_of(not_a_team)
 
 
 def test_is_kind_tells_the_agent_kinds_apart():
