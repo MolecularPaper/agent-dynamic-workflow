@@ -314,10 +314,11 @@ def cancel(run_id: str, project: Path = ProjectOpt) -> None:
     root = _root(project)
 
     async def go() -> None:
+        from adw.domain.address import DIRECTOR, USER
         from adw.domain.envelope import Envelope, MsgType
 
         async with _observing(root, run_id) as messenger:
-            await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
+            await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender=USER, to=DIRECTOR,
                                           summary="cancelled by user"))
         typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
 
