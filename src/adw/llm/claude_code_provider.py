@@ -10,12 +10,11 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   the MCP tools are allowed, so file access stays in ADW's sandboxed tools.
 - ``setting_sources=[]``: no user/project settings or CLAUDE.md are loaded into the agents.
 - ``strict_mcp_config``: only the MCP server given here is loaded. Without it Claude Code adds the MCP servers
-  of the logged-in account (the claude.ai connectors: on the third test run's host 108 tools of Notion, Google
-  Drive and others). The agents could not call them, the permission mode refused, but their definitions rode
-  along on every model call: 111,000 input tokens where 900 were ADW's own. The run had used 717 million input
-  tokens in 558 turns when that was measured. ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` says the same to the CLI by
-  its environment, and a session that still reports a tool ADW did not give it is logged as a warning, once per
-  set of tools (``foreign_tools``). What a turn carries is measured where a host is checked before a run.
+  of the logged-in account (the claude.ai connectors). The agents cannot call them, the permission mode refuses,
+  but their definitions are sent with every model call (measured on one host: 111,000 input tokens where 900
+  were ADW's own). ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` says the same to the CLI by its environment, and a
+  session that still reports a tool ADW did not give it is logged as a warning, once per set of tools
+  (``foreign_tools``). What a turn carries is measured where a host is checked before a run.
 - Permission mode ``default`` (``bypassPermissions`` is refused when running as root); the allowed
   MCP tools need no approval.
 - A turn that fails while a ``rate_limit_event`` reports status ``rejected`` (or with API status 429)
@@ -29,9 +28,8 @@ Claude Code runs the tool loop itself, so this is an ``AgentLoopProvider``:
   log in again instead of losing the message.
 - ``CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK`` is set for this process: before every session the SDK starts the CLI
   once more (``claude -v``, two seconds allowed) only to warn about an old CLI. ADW runs the CLI bundled with
-  the SDK version it requires. On the third test run's host (two shared vCPUs) the extra start mostly ran out of
-  its two seconds and was abandoned: 280 times in three days asyncio logged "child process ... exit status
-  already read" for it.
+  the SDK version it requires, and on a slow host the extra start runs out of its two seconds and is abandoned,
+  which asyncio logs as "child process ... exit status already read".
 - ``total_cost_usd`` is Claude Code's list-price estimate; under a subscription it is notional but
   still feeds ADW's budget guard. When no cost is reported, ``usd`` stays ``None`` so the executor
   prices the tokens with the model catalog instead of booking the turn as free.
