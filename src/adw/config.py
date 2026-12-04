@@ -138,6 +138,16 @@ class WorkflowConfig(BaseModel):
             raise ValueError("retry_backoff_minutes entries must be positive numbers")
         return value
 
+    @property
+    def enforces_ownership(self) -> bool:
+        """True when plans declare the paths they change and a Worker is held to the paths of its task."""
+        return self.ownership == "enforce"
+
+    @property
+    def accepts_at_review_limit(self) -> bool:
+        """True when a reviewer out of feedback rounds accepts the work instead of asking its superior."""
+        return self.review_limit_action == "accept"
+
 
 class GitConfig(BaseModel):
     remote: str = "origin"
