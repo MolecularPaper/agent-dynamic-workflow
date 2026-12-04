@@ -14,8 +14,9 @@ from adw.domain.seed import DEVELOP_DEPARTMENT
 from adw.domain.work import BUDGET_QUESTION, CLARIFICATION_QUESTION, ORG_SCOPE, WORK_SCOPE, scope_of
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import normalize_path, ownership_problem, ready, shared_paths, validate_dag
+from adw.orchestration.dag import ready, validate_dag
 from adw.orchestration.orgchanges import apply_changes
+from adw.orchestration.ownership import normalize_path, ownership_problem, shared_paths
 from adw.orchestration.status import render_status
 
 ME = DIRECTOR

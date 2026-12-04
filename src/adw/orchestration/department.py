@@ -39,8 +39,9 @@ from adw.orchestration.base import (
     routing_check,
 )
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, validate_dag
+from adw.orchestration.dag import join_contracts, validate_dag
 from adw.orchestration.division import DivisionLogic
+from adw.orchestration.ownership import normalize_path, ownership_problem
 
 _NO_TEAM = team_unit("", "")  # read for a WORKER_PROPOSAL that names no team: no department and no team match it
 PLANNING_RULES = (

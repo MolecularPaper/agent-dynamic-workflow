@@ -17,12 +17,10 @@ from adw.domain.work import (
     REDO_RULING,
     REVISE_RULING,
     WORK_SCOPE,
-    WORK_TASK,
     RunView,
     proposal_subject,
-    task_kind,
 )
-from adw.project import GIT_DIR, RUNTIME_OWNED_PATHS
+from adw.orchestration.ownership import task_paths, usable_paths
 
 if TYPE_CHECKING:
     from adw.orchestration.context import RunContext
@@ -47,45 +45,6 @@ def conflict_review_payload(sync_ref: str, files: list[str], comments: str = _CO
     ``RunView.review_rounds`` does not count such reviews as feedback rounds, and the Leader turns a FEEDBACK
     into a ConflictResolution task with ``sync_ref`` merged into the worker's tree."""
     return {"verdict": verdict.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
-
-
-def usable_paths(paths: Any) -> list[str]:
-    """Paths a reviewer or an arbiter added to a task (``add_paths``), as the scope check can use them: relative,
-    inside the repository, not the runtime's own files. What is none of that is left out."""
-    out: list[str] = []
-    for raw in paths if isinstance(paths, list) else []:
-        path = str(raw).strip().strip("`").rstrip("/")
-        while path.startswith("./"):
-            path = path[2:]
-        parts = path.split("/")
-        if (not path or path.startswith("/") or ".." in parts or parts[0] == GIT_DIR
-                or path in RUNTIME_OWNED_PATHS):
-            continue
-        if path not in out:
-            out.append(path)
-    return out
-
-
-def task_paths(view: RunView, work_item: str) -> list[str]:
-    """The paths a Worker may change for a task now: those of the task as it was last issued, and every path a
-    reviewer or an arbiter has added since (``add_paths`` of a REVIEW). ``[]`` for a task without paths: nothing
-    is enforced for it, and adding paths must not start to.
-
-    In the third test run a task named one file as its paths and, in its contracts, an assertion to add to
-    another. The Worker fixed the first and reported that it could not touch the second. Its Leader rejected
-    that, the Manager ruled twice with "binding instructions" to edit the second file ("there is no technical
-    restriction"), and each time the runtime refused the change the ruling demanded: a ruling could say what to
-    do and could not make it possible."""
-    task = view.last(MsgType.TASK, work_item=work_item)
-    if task is None or task_kind(task) != WORK_TASK:
-        return []
-    paths = [str(p) for p in task.payload.get("paths") or []]
-    if not paths:
-        return []
-    for e in view.for_item(work_item):
-        if e.type == MsgType.REVIEW:
-            paths += [p for p in usable_paths(e.payload.get("add_paths")) if p not in paths]
-    return paths
 
 
 @dataclass

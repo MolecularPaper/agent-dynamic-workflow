@@ -26,7 +26,8 @@ from adw.domain.work import child_item, department_of, is_below, root_item
 from adw.gitops import naming
 from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import normalize_path, ownership_problem, ready, validate_dag
+from adw.orchestration.dag import ready, validate_dag
+from adw.orchestration.ownership import normalize_path, ownership_problem
 
 PLANNING_RULES = (
     "Give every department order the `paths` it creates or changes (files, or directories that cover everything "

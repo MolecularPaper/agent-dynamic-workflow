@@ -30,11 +30,10 @@ from adw.orchestration.base import (
     AgentHandler,
     conflict_review_payload,
     history_of,
-    task_paths,
-    usable_paths,
 )
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, owns, validate_dag
+from adw.orchestration.dag import join_contracts, validate_dag
+from adw.orchestration.ownership import normalize_path, ownership_problem, owns, task_paths, usable_paths
 from adw.project import RUNTIME_OWNED_PATHS
 from adw.tools.fs import EDIT_FILE, REVERT_FILE, WRITE_FILE
 

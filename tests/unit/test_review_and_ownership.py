@@ -17,13 +17,15 @@ from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.gitops import naming
-from adw.orchestration.dag import (
-    join_contracts,
+from adw.orchestration.dag import join_contracts
+from adw.orchestration.ownership import (
     normalize_path,
     ownership_problem,
     owns,
     paths_overlap,
     shared_paths,
+    task_paths,
+    usable_paths,
 )
 from adw.tools.base import ToolBox
 from adw.tools.fs import fs_tools
@@ -543,8 +545,6 @@ async def test_a_reviewer_or_an_arbiter_can_let_a_worker_change_a_file_outside_t
     paths. The Leader rejected that twice; the Manager ruled twice with binding instructions to edit the test file
     ("there is no technical restriction preventing edits"). There was: the runtime refused that change each time.
     A ruling could say what to do and could not make it possible."""
-    from adw.orchestration.base import task_paths, usable_paths
-
     assert usable_paths(["./tests/test_model.py", "docs/", "`sim/a.py`", "tests/test_model.py", "../x", "/etc/passwd",
                          ".git/config", "", 7]) == ["tests/test_model.py", "docs", "sim/a.py", "7"]
     assert usable_paths(None) == [] and usable_paths("tests") == []
@@ -630,8 +630,6 @@ async def test_a_reviewer_or_an_arbiter_can_let_a_worker_change_a_file_outside_t
 async def test_a_task_without_paths_is_not_restricted_by_paths_a_reviewer_adds(repo):
     script = Script(leader_review={"verdict": "FEEDBACK", "comments": "also fix b.py", "add_paths": ["b.py"]})
     rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
-    from adw.orchestration.base import task_paths
-
     await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
     view = await view_of(messenger, run)
     review = view.last(MsgType.REVIEW, work_item=KWI)
