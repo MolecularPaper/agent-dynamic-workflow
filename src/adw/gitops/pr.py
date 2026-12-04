@@ -16,10 +16,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from adw.config import GitConfig
-
-GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
-GITLAB_TOKEN_ENV = "GITLAB_TOKEN"  # environment variable that holds the token for the GitLab API
+from adw.config import GITHUB_TOKEN_ENV, GITLAB_TOKEN_ENV, GitConfig
 
 _REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
 _SCP_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$")  # git@host:group/project.git
