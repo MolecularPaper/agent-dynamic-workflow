@@ -17,7 +17,18 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from adw.agents.trace import NULL_TURN, TraceWriter, TurnTrace, system_digest
+from adw.agents.trace import (
+    NULL_TURN,
+    OUTCOME_ERROR,
+    OUTCOME_PROVIDER_EXHAUSTED,
+    OUTCOME_PROVIDER_UNAVAILABLE,
+    OUTCOME_SUBMITTED,
+    OUTCOME_TURN_LIMIT,
+    OUTCOME_USAGE_LIMIT,
+    TraceWriter,
+    TurnTrace,
+    system_digest,
+)
 from adw.config import WorkflowConfig
 from adw.domain.envelope import Usage
 from adw.llm.base import (
@@ -259,7 +270,7 @@ class AgentExecutor:
                     results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
                                                is_error=is_error))
                 if final is not None:
-                    tr.end("submitted", usage)
+                    tr.end(OUTCOME_SUBMITTED, usage)
                     return final, usage
                 messages.extend(results)
                 if guard.blocked >= LOOP_ABORT_BLOCKS:
@@ -269,24 +280,24 @@ class AgentExecutor:
         except ProviderUnavailable as exc:
             exc.usage = usage
             exc.model = exc.model or model
-            tr.end("provider_unavailable", usage, error=str(exc))
+            tr.end(OUTCOME_PROVIDER_UNAVAILABLE, usage, error=str(exc))
             raise
         except TurnLimitReached as exc:
             exc.usage = usage
-            tr.end("turn_limit", usage, error=str(exc))
+            tr.end(OUTCOME_TURN_LIMIT, usage, error=str(exc))
             raise
         except ProviderExhaustedError as exc:
-            tr.end("provider_exhausted", usage, error=str(exc))
+            tr.end(OUTCOME_PROVIDER_EXHAUSTED, usage, error=str(exc))
             raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
         except AgentError as exc:
             exc.usage = usage
-            tr.end("error", usage, error=str(exc))
+            tr.end(OUTCOME_ERROR, usage, error=str(exc))
             raise
         except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses the provider until resets_at
-            tr.end("usage_limit", usage, error=str(exc))
+            tr.end(OUTCOME_USAGE_LIMIT, usage, error=str(exc))
             raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
         except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
-            tr.end("error", usage, error=str(exc))
+            tr.end(OUTCOME_ERROR, usage, error=str(exc))
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 
     async def _run_loop(self, agent: str, model: str, info: ModelInfo, provider: AgentLoopProvider, system: str,
@@ -344,7 +355,7 @@ class AgentExecutor:
                 spend(exc)
                 if final:  # the result was accepted before the limit hit: keep it
                     break
-                tr.end("usage_limit", usage, error=str(exc))
+                tr.end(OUTCOME_USAGE_LIMIT, usage, error=str(exc))
                 raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
             except TransientLLMError as exc:
                 spend(exc)  # before the retry decision: a failed attempt's tokens count even when we give up
@@ -354,7 +365,7 @@ class AgentExecutor:
                     delay = self._retry_delay(attempt, info.provider, exc, tr, model)
                 except ProviderUnavailable as failure:
                     failure.usage = usage
-                    tr.end("provider_unavailable", usage, error=str(failure))
+                    tr.end(OUTCOME_PROVIDER_UNAVAILABLE, usage, error=str(failure))
                     raise
                 attempt += 1
                 await asyncio.sleep(delay)
@@ -364,26 +375,26 @@ class AgentExecutor:
                 spend(exc)
                 if final:
                     break
-                tr.end("provider_exhausted", usage, error=str(exc))
+                tr.end(OUTCOME_PROVIDER_EXHAUSTED, usage, error=str(exc))
                 raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
             except TurnLimitError as exc:
                 spend(exc)
                 if final:
                     break
-                tr.end("turn_limit", usage, error=str(exc))
+                tr.end(OUTCOME_TURN_LIMIT, usage, error=str(exc))
                 raise TurnLimitReached(f"{agent} did not submit a valid result within {self.max_turns} turns "
                                        f"({exc})", usage=usage) from exc
             except LLMError as exc:
                 spend(exc)
-                tr.end("error", usage, error=str(exc))
+                tr.end(OUTCOME_ERROR, usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
             except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
-                tr.end("error", usage, error=str(exc))
+                tr.end(OUTCOME_ERROR, usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
         if not final:
-            tr.end("error", usage, error="no valid result submitted")
+            tr.end(OUTCOME_ERROR, usage, error="no valid result submitted")
             raise AgentError(f"{agent} did not submit a valid result", usage=usage)
-        tr.end("submitted", usage)
+        tr.end(OUTCOME_SUBMITTED, usage)
         return final[0], usage
 
     async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest,
