@@ -9,6 +9,13 @@ from typing import Any
 from adw.llm.base import ToolSpec, keep_pictures
 
 MAX_TOOL_OUTPUT = 20_000
+MAX_LISTED_FILES = 1000  # paths a tool that lists files returns at most
+NO_FILES = "(no files)"  # the answer of a tool that lists files when none matches
+NO_MATCHES = "(no matches)"  # the answer of a tool that searches file contents when nothing matches
+_PATH_ARG = "path"  # the argument that names the target of a file tool
+_COMMAND_ARG = "command"  # the argument that holds the command line of a command tool
+_COMMAND_MAX = 300  # characters of a command line kept in ``ToolBox.commands``
+_OUTCOME_MAX = 80  # characters of the first output line kept as a command's outcome
 
 
 class ToolDenied(PermissionError):
@@ -79,11 +86,11 @@ class ToolBox:
         if not isinstance(args, dict):  # a provider returned a JSON array or string as the arguments
             raise ValueError(f"tool {name!r} arguments must be a JSON object, not {type(args).__name__}")
         if tool.writes and self.audit is not None:
-            self.audit.record(self.agent, name, str(args.get("path", args.get("command", ""))), self.run)
+            self.audit.record(self.agent, name, str(args.get(_PATH_ARG, args.get(_COMMAND_ARG, ""))), self.run)
         if not tool.recorded:
             result = await tool.func(**args)
             return keep_pictures(result, truncate(result))
-        asked = str(args.get("command", ""))[:300]
+        asked = str(args.get(_COMMAND_ARG, ""))[:_COMMAND_MAX]
         try:
             result = await tool.func(**args)
         except ToolDenied as exc:
@@ -92,5 +99,5 @@ class ToolBox:
         except Exception as exc:
             self.commands.append({"command": asked, "outcome": f"not run: {type(exc).__name__}"})
             raise
-        self.commands.append({"command": asked, "outcome": (str(result).splitlines() or [""])[0][:80]})
+        self.commands.append({"command": asked, "outcome": (str(result).splitlines() or [""])[0][:_OUTCOME_MAX]})
         return keep_pictures(result, truncate(result))
