@@ -138,13 +138,18 @@ class TransientLLMError(LLMError):
         self.retry_after = retry_after if retry_after is not None and retry_after > 0 else None
 
 
+# ``ProviderExhaustedError.scope``: what is taken out of the routing.
+SCOPE_PROVIDER = "provider"
+SCOPE_MODEL = "model"
+
+
 class ProviderExhaustedError(LLMError):
     """The provider (``scope="provider"``) or one of its models (``scope="model"``) cannot serve this account
     at all: missing or rejected credentials, no permission, no credit left, a model the account may not use.
     Repeating the same call cannot succeed, so it is neither retried nor treated like an ordinary failure:
     the runtime takes the provider or model out of the routing and moves its agents to another model."""
 
-    def __init__(self, message: str, *, scope: str = "provider", usage: TokenUsage | None = None,
+    def __init__(self, message: str, *, scope: str = SCOPE_PROVIDER, usage: TokenUsage | None = None,
                  usd: float | None = None):
         super().__init__(message, usage=usage, usd=usd)
         self.scope = scope
