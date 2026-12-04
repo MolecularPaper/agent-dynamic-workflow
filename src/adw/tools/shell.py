@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from adw.config import SECRET_HINTS, SandboxConfig
+from adw.config import SANDBOX_NONE, SECRET_HINTS, SandboxConfig
 from adw.tools.base import Tool, ToolDenied, schema
 
 log = logging.getLogger(__name__)
@@ -184,7 +184,7 @@ def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> li
 
 
 def command_runner(cfg: SandboxConfig) -> CommandRunner:
-    if cfg.kind == "none":
+    if cfg.kind == SANDBOX_NONE:
         return run_argv
 
     async def run_in_docker(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
