@@ -7,33 +7,41 @@ import re
 
 from adw.agents.prompting import render
 from adw.agents.schemas import DirectorAnalysis, DirectorReview, DispatchPlan, FinalReport, OrgAssessment
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.address import DIRECTOR, HR, LOG, USER
+from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
 from adw.domain.org import HR_DIVISION
 from adw.domain.seed import DEVELOP_DEPARTMENT
+from adw.domain.work import BUDGET_QUESTION, CLARIFICATION_QUESTION, ORG_SCOPE, WORK_SCOPE, scope_of
 from adw.orchestration.base import AgentHandler
 from adw.orchestration.context import RunContext
 from adw.orchestration.dag import normalize_path, ownership_problem, ready, shared_paths, validate_dag
 from adw.orchestration.orgchanges import apply_changes
 from adw.orchestration.status import render_status
 
-ME = "director"
+ME = DIRECTOR
 log = logging.getLogger(__name__)
 
 
-WORK_ORDER_ID = re.compile(r"W[0-9]+")
+_ORDER_PREFIX = "W"  # a work order id is this letter and a number: W1, W2, ...
+WORK_ORDER_ID = re.compile(rf"{_ORDER_PREFIX}[0-9]+")
 PLANNING_RULES = (
     "Give every work order the `paths` it creates or changes (files, or directories that cover everything "
     "under them). Two work orders must not share a path unless one lists the other in `depends_on`: orders that "
     "edit the same files at the same time cannot be merged without redoing one of them."
 )
 CHECK_FIX_OUTPUT = 1500  # characters of a failing check's output quoted in the work order that fixes it
+_CHECK_FIX = "check_fix"  # payload kind of a DISPATCH_PLAN that orders the fix of failing final checks
+_LISTED_FILES = 300  # repository files listed in the prompt that analyzes the directive
+_OBJECTIVE_CHARS = 300  # characters of a work order's objective quoted in the Director's review prompt
+_REPORT_SUMMARY_CHARS = 1800  # characters of the FINAL_REPORT summary (report, PR link, delivery error)
+_ORG_CHART_PATH = ".adw/org/ORG_CHART.md"  # the organization chart HR keeps for readers
 
 
 def next_free_id(taken: set[str]) -> str:
     n = 1
-    while f"W{n}" in taken:
+    while f"{_ORDER_PREFIX}{n}" in taken:
         n += 1
-    return f"W{n}"
+    return f"{_ORDER_PREFIX}{n}"
 
 
 def normalize_follow_ups(follow_ups: list[dict], known: set[str], divisions: set[str]) -> list[dict]:
@@ -88,7 +96,7 @@ class DirectorAgent(AgentHandler):
         view = await self.view(env)
         directive = view.directive
         assert directive is not None
-        files = (await self.rt.git.list_files(ctx.work_branch))[:300]
+        files = (await self.rt.git.list_files(ctx.work_branch))[:_LISTED_FILES]
         prompt = render("Analyze the user's directive.", [
             ("Directive", directive.payload["instruction"]),
             ("Base branch", ctx.base_branch),
@@ -100,17 +108,17 @@ class DirectorAgent(AgentHandler):
         ])
         analysis, usage = await self.rt.llm(ctx, ME, "director_analyze", prompt, DirectorAnalysis)
         if analysis.questions and not answers:
-            await self.rt.send(env.run, MsgType.QUESTION, ME, "user", reply_to=env.id, usage=usage,
+            await self.rt.send(env.run, MsgType.QUESTION, ME, USER, reply_to=env.id, usage=usage,
                                summary="\n".join(f"{i + 1}. {q}" for i, q in enumerate(analysis.questions)),
-                               payload={"kind": "clarification", "questions": analysis.questions,
+                               payload={"kind": CLARIFICATION_QUESTION, "questions": analysis.questions,
                                         "analysis": analysis.model_dump()})
             return
-        await self.rt.send(env.run, MsgType.ORG_ASSESS_REQUEST, ME, "hr", reply_to=env.id, usage=usage,
+        await self.rt.send(env.run, MsgType.ORG_ASSESS_REQUEST, ME, HR, reply_to=env.id, usage=usage,
                            summary=f"Directive analysis: {analysis.goal}",
                            payload={"analysis": analysis.model_dump(), "answers": answers or []})
 
     async def on_directive(self, env: Envelope) -> None:
-        await self.rt.send(env.run, MsgType.STATUS, ME, "log", summary="Run accepted; analyzing the directive.")
+        await self.rt.send(env.run, MsgType.STATUS, ME, LOG, summary="Run accepted; analyzing the directive.")
         await self._analyze(env)
 
     async def on_answer(self, env: Envelope) -> None:
@@ -118,7 +126,7 @@ class DirectorAgent(AgentHandler):
         question = view.get(env.reply_to or "")
         if question is None:
             return
-        if question.payload.get("kind") == "budget":
+        if question.payload.get("kind") == BUDGET_QUESTION:
             await self.rt.resume_pending(env.run)
             return
         answers = [{"question": q, "answer": env.payload.get("text", "")} for q in question.payload.get("questions", [])]
@@ -137,8 +145,8 @@ class DirectorAgent(AgentHandler):
                              "precise corrections. REJECT is not available to you."),
         ])
         review, usage = await self.rt.llm(ctx, ME, "director_review_org", prompt, DirectorReview)
-        ruling = await self.enforce_limits(env, view, None, ME, Verdict(review.verdict), review.comments, scope="org",
-                                           escalate_to="user", usage=usage)
+        ruling = await self.enforce_limits(env, view, None, ME, Verdict(review.verdict), review.comments,
+                                           scope=ORG_SCOPE, escalate_to=USER, usage=usage)
         verdict, comments, usage = ruling.verdict, ruling.comments, ruling.usage
         extra = dict(ruling.extra)
         if verdict == Verdict.REJECT:
@@ -158,9 +166,9 @@ class DirectorAgent(AgentHandler):
                     extra["applied"] = False
                 else:
                     verdict, comments = Verdict.FEEDBACK, f"The proposal cannot be applied: {exc}"
-        await self.rt.send(env.run, MsgType.REVIEW, ME, "hr", reply_to=env.id, usage=usage,
-                           summary=comments[:1500],
-                           payload={"verdict": verdict.value, "comments": comments, "scope": "org",
+        await self.rt.send(env.run, MsgType.REVIEW, ME, HR, reply_to=env.id, usage=usage,
+                           summary=comments[:SUMMARY_CHARS],
+                           payload={"verdict": verdict.value, "comments": comments, "scope": ORG_SCOPE,
                                     "required_changes": review.required_changes, **extra})
 
     async def on_org_assessment(self, env: Envelope) -> None:
@@ -186,7 +194,7 @@ class DirectorAgent(AgentHandler):
                                             "work order")
             return problem
 
-        enforce = self.rt.cfg.workflow.ownership == "enforce"
+        enforce = self.rt.cfg.workflow.enforces_ownership
         prompt = render("Dispatch the directive to divisions as work orders.", [
             ("Directive analysis", analysis),
             ("Organization", ctx.org.summary()),
@@ -197,7 +205,7 @@ class DirectorAgent(AgentHandler):
         plan, usage = await self.rt.llm(ctx, ME, "director_dispatch", prompt, DispatchPlan, check=check)
         orders = [{**w.model_dump(), "paths": [normalize_path(p) for p in w.paths]} for w in plan.work_orders]
         org_changed = any(
-            e.type == MsgType.REVIEW and e.payload.get("scope") == "org" and e.verdict == Verdict.APPROVE
+            e.type == MsgType.REVIEW and e.payload.get("scope") == ORG_SCOPE and e.verdict == Verdict.APPROVE
             and e.payload.get("applied", True)
             and getattr(view.get(e.reply_to or ""), "type", None) == MsgType.ORG_PROPOSAL
             for e in view.envelopes
@@ -205,12 +213,12 @@ class DirectorAgent(AgentHandler):
         if org_changed and not any(o["division"] == HR_DIVISION for o in orders):
             orders.append({
                 "id": next_free_id({o["id"] for o in orders}), "division": HR_DIVISION,
-                "objective": "Update the human readable organization chart (.adw/org/ORG_CHART.md) to reflect "
+                "objective": f"Update the human readable organization chart ({_ORG_CHART_PATH}) to reflect "
                              "the organization changes made in this run, including the rationale of each change.",
-                "deliverables": [".adw/org/ORG_CHART.md"], "acceptance_criteria": ["chart matches registry.yaml"],
+                "deliverables": [_ORG_CHART_PATH], "acceptance_criteria": ["chart matches registry.yaml"],
                 "depends_on": [o["id"] for o in orders],
             })
-        await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, "log", reply_to=env.id, usage=usage,
+        await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, LOG, reply_to=env.id, usage=usage,
                            summary=plan.status_note or f"{len(orders)} work orders", payload={"work_orders": orders})
         await self.schedule(ctx)
 
@@ -232,7 +240,7 @@ class DirectorAgent(AgentHandler):
         # Orders in progress hold their paths: a follow-up order on the same files (a fix for a defect an open
         # order is already working on, the same request written twice) is issued when the open one is
         # approved, not next to it. The second test run had three orders editing the same files at once.
-        enforce = self.rt.cfg.workflow.ownership == "enforce"
+        enforce = self.rt.cfg.workflow.enforces_ownership
         open_now = issued - done
         for wo_id in ready(graph, done, issued):
             wo = orders[wo_id]
@@ -240,7 +248,7 @@ class DirectorAgent(AgentHandler):
                 continue  # issued by a later schedule() once the overlapping order is approved
             head = ctx.org.division_head(wo["division"])
             await self.rt.send(ctx.run, MsgType.WORK_ORDER, ME, head, work_item=wo_id, branch=ctx.work_branch,
-                               summary=wo["objective"][:1500], payload=wo)
+                               summary=wo["objective"][:SUMMARY_CHARS], payload=wo)
             open_now.add(wo_id)
         if orders and done == set(orders) and not view.finished:
             await self.finalize(ctx)
@@ -265,8 +273,8 @@ class DirectorAgent(AgentHandler):
             ("How to inspect", f"Each merge commit in `merges` was merged into `{ctx.work_branch}`; use "
                                "view_diff(base='<commit>^1', head='<commit>') or read_file_at on the run branch."),
             ("Every work order of this run", [
-                {"id": k, "division": v["division"], "objective": str(v.get("objective", ""))[:300],
-                 "paths": v.get("paths") or [],
+                {"id": k, "division": v["division"],
+                 "objective": str(v.get("objective", ""))[:_OBJECTIVE_CHARS], "paths": v.get("paths") or [],
                  "state": "approved" if view.is_approved(k) else "in progress" if view.is_issued(k) else "waiting"}
                 for k, v in orders.items()]),
             ("Follow-up work orders", "Add one only for work that no order above covers. An order that is in "
@@ -278,19 +286,19 @@ class DirectorAgent(AgentHandler):
         # No superior rules for the Director: at the round limit the order is closed with its open issues and
         # marked forced, and the final report lists it as unresolved.
         ruling = await self.enforce_limits(env, view, env.work_item, ME, Verdict(review.verdict), review.comments,
-                                           escalate_to="user", usage=usage)
+                                           escalate_to=USER, usage=usage)
         verdict, comments = ruling.verdict, ruling.comments
         await self.rt.send(env.run, MsgType.REVIEW, ME, env.sender, work_item=env.work_item, reply_to=env.id,
-                           usage=ruling.usage, summary=comments[:1500],
+                           usage=ruling.usage, summary=comments[:SUMMARY_CHARS],
                            payload={"verdict": verdict.value, "comments": comments,
                                     "required_changes": review.required_changes, **ruling.extra})
         follow = normalize_follow_ups([w.model_dump() for w in review.follow_up_work_orders], set(orders),
                                       {d.id for d in ctx.org.divisions})
         if follow:
-            await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, "log", reply_to=env.id,
+            await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, LOG, reply_to=env.id,
                                summary=f"{len(follow)} follow-up work orders", payload={"work_orders": follow})
         if verdict == Verdict.APPROVE:
-            await self.rt.send(env.run, MsgType.STATUS, ME, "log", summary=f"{env.work_item} approved.")
+            await self.rt.send(env.run, MsgType.STATUS, ME, LOG, summary=f"{env.work_item} approved.")
         await self.schedule(ctx)
 
     # ------------------------------------------------------------------ completion
@@ -302,7 +310,7 @@ class DirectorAgent(AgentHandler):
             return  # a work order to make the checks pass went out: finalize runs again when it is approved
         unresolved = sorted({e.work_item for e in view.of_type(MsgType.REVIEW)
                              if e.sender == ME and e.work_item and e.payload.get("forced")
-                             and e.payload.get("scope", "work") == "work"})
+                             and scope_of(e) == WORK_SCOPE})
         prompt = render("All work orders are approved. Write the final report for the user.", [
             ("Directive", view.directive.payload.get("instruction") if view.directive else None),
             ("Status", render_status(view)),
@@ -322,8 +330,8 @@ class DirectorAgent(AgentHandler):
             delivery_error = str(exc)
         summary = report.summary + (f"\nPR: {pr_url}" if pr_url else "") + (
             f"\nDelivery failed: {delivery_error}" if delivery_error else "")
-        await self.rt.send(ctx.run, MsgType.FINAL_REPORT, ME, "user", usage=usage, branch=ctx.work_branch,
-                           summary=summary[:1800],
+        await self.rt.send(ctx.run, MsgType.FINAL_REPORT, ME, USER, usage=usage, branch=ctx.work_branch,
+                           summary=summary[:_REPORT_SUMMARY_CHARS],
                            payload={**report.model_dump(), "checks": checks, "checks_passed": not failed,
                                     "unresolved_work_orders": unresolved, "pr_url": pr_url,
                                     "delivery_error": delivery_error})
@@ -346,7 +354,7 @@ class DirectorAgent(AgentHandler):
         not by a reviewer's reading. Bounded by ``checks.max_fix_rounds``; returns False when no order went out
         (the gate is off, or the rounds are spent: the run then ends with ``checks_passed: false``)."""
         cfg = self.rt.cfg.checks
-        rounds = sum(1 for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix")
+        rounds = sum(1 for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == _CHECK_FIX)
         if not cfg.gate or rounds >= cfg.max_fix_rounds:
             return False
         orders = await self.plan_orders(ctx)
@@ -361,10 +369,10 @@ class DirectorAgent(AgentHandler):
             "deliverables": [], "depends_on": [], "paths": [],
             "acceptance_criteria": [f"`{c['command']}` exits with 0 on the run branch" for c in failed],
         }
-        await self.rt.send(ctx.run, MsgType.DISPATCH_PLAN, ME, "log",
+        await self.rt.send(ctx.run, MsgType.DISPATCH_PLAN, ME, LOG,
                            summary=f"final checks failed ({len(failed)} of them): fix round {rounds + 1} of "
                                    f"{cfg.max_fix_rounds}",
-                           payload={"work_orders": [order], "kind": "check_fix"})
+                           payload={"work_orders": [order], "kind": _CHECK_FIX})
         await self.schedule(ctx)
         return True
 
