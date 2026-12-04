@@ -30,8 +30,8 @@ from adw.messaging.file_transport import LEDGER_DIR_MODE, LEDGER_SUFFIX, LOCK_NA
 
 log = logging.getLogger(__name__)
 
-FINAL_SYNC_SECONDS = 30.0
-PUSH_CHUNK = 100  # refs per `git push` (a first sync of a long run has hundreds)
+_FINAL_SYNC_SECONDS = 30.0
+_PUSH_CHUNK = 100  # refs per `git push` (a first sync of a long run has hundreds)
 _RUN_HEADS = naming.branch_ref(naming.BRANCH_NAMESPACE)  # ``refs/heads/adw/``: the branches of every run
 _RUN_HEADS_GLOB = _RUN_HEADS + "*"
 _LEASE_NAMESPACE = "refs/adw-mirror/"  # refs that keep what was pushed last, by remote and branch
@@ -120,7 +120,7 @@ class LedgerMirror:
             self._task = None
         if self._remote_url is not None:
             try:
-                await asyncio.wait_for(self.sync(), FINAL_SYNC_SECONDS)
+                await asyncio.wait_for(self.sync(), _FINAL_SYNC_SECONDS)
             except TimeoutError:
                 self._fail("final sync timed out")
 
@@ -235,8 +235,8 @@ class LedgerMirror:
             else:
                 held[branch] = (f"{self.remote} has {theirs[:_SHORT_ID]}, which this machine did not push and does "
                                 f"not contain (local {sha[:_SHORT_ID]}); neither side is overwritten")
-        for i in range(0, len(specs), PUSH_CHUNK):
-            chunk = specs[i:i + PUSH_CHUNK]
+        for i in range(0, len(specs), _PUSH_CHUNK):
+            chunk = specs[i:i + _PUSH_CHUNK]
             leases = [f"--force-with-lease={naming.branch_ref(b)}:{expect or ''}" for b, _, expect in chunk]
             # the lease is what makes the force safe: a branch that moved on the remote since ls-remote (or
             # since our last push) is rejected by the server instead of being overwritten; never --prune
