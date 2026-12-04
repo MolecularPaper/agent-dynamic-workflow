@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from adw.gitops.service import GitError, GitService
-from adw.project import RUNTIME_OWNED_PATHS
+from adw.project import GIT_DIR, RUNTIME_OWNED_PATHS
 from adw.tools import pictures
 from adw.tools.base import MAX_LISTED_FILES, NO_FILES, NO_MATCHES, Tool, ToolDenied, schema
 
@@ -17,7 +17,6 @@ WRITE_FILE = "write_file"  # names of the tools that change a file of the worktr
 EDIT_FILE = "edit_file"
 DELETE_FILE = "delete_file"
 REVERT_FILE = "revert_file"
-_GIT_DIR = ".git"
 _GIT_SHORT_NAME = "git~"  # start of the 8.3 name Windows gives the directory (``GIT~1``)
 _READ_LIMIT = 400  # lines ``read_file`` returns unless the caller asks for another number
 _GREP_LIMIT = 500  # matches after which ``grep`` stops reading further files
@@ -28,7 +27,7 @@ def _is_git_dir(name: str) -> bool:
     """`.git` as case-insensitive filesystems and Windows path normalization see it
     (`.GIT`, `.git.`, `.git `, the 8.3 name `GIT~1`)."""
     folded = name.casefold().rstrip(". ")
-    return folded == _GIT_DIR or folded.startswith(_GIT_SHORT_NAME)
+    return folded == GIT_DIR or folded.startswith(_GIT_SHORT_NAME)
 
 
 def _missing(path: str) -> str:
