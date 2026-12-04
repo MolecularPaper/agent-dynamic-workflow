@@ -26,7 +26,7 @@ from adw.orchestration.context import RunContext
 from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
-CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
+_CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
 _CHECKS_DIR_PREFIX = "adw-checks-"  # name prefix of the temporary worktree the final checks run in
 
 
@@ -57,7 +57,7 @@ class Delivery:
             await self.git.worktree_run("add", "--detach", str(path), ref)
             for cmd in commands:
                 code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
-                results.append({"command": cmd, "exit_code": code, "output": output[-CHECK_OUTPUT_CHARS:]})
+                results.append({"command": cmd, "exit_code": code, "output": output[-_CHECK_OUTPUT_CHARS:]})
         finally:
             # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the
             # empty mkdtemp directory behind, a failed `remove` the checkout).
