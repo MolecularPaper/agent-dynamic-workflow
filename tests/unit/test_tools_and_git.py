@@ -377,3 +377,63 @@ async def test_undoing_a_change_leaves_the_file_and_the_index_as_committed(git: 
     assert [answer.split()[0] for answer in answers] == ["reverted"] * 4 + ["removed"] * 2
     assert as_committed()
     assert "does not exist" in await box.call("revert_file", {"path": "never.py"})
+
+
+async def test_a_file_is_restored_to_what_the_given_commit_holds(git: GitService, repo: Path):
+    """``restore_file`` brings back the version of the commit it is given, removes a file that commit does not
+    hold, and says which of the two it did. ``holds`` answers the same question without changing anything."""
+    (repo / "kept.py").write_text("v = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "first", cwd=repo)
+    first = await git.rev("HEAD")
+    (repo / "kept.py").write_text("v = 2\n")
+    (repo / "later.py").write_text("n = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "second", cwd=repo)
+
+    assert await git.holds(repo, "kept.py") and await git.holds(repo, "later.py")
+    assert await git.holds(repo, "kept.py", first) and not await git.holds(repo, "later.py", first)
+    assert not await git.holds(repo, "never.py")
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+
+    assert await git.restore_file(repo, "kept.py", first) is True
+    assert await git.restore_file(repo, "later.py", first) is False
+    assert (repo / "kept.py").read_text() == "v = 1\n" and not (repo / "later.py").exists()
+    assert sh("git", "diff", "--cached", "--name-status", cwd=repo).split() == ["M", "kept.py", "D", "later.py"]
+
+    assert await git.restore_file(repo, "kept.py") and await git.restore_file(repo, "later.py")
+    assert (repo / "kept.py").read_text() == "v = 2\n" and (repo / "later.py").read_text() == "n = 1\n"
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+
+
+async def test_a_failed_git_command_carries_what_git_said(git: GitService, repo: Path):
+    with pytest.raises(GitError, match=r"git checkout no-such-branch failed \(\d+\): ") as failure:
+        await git.run("checkout", "no-such-branch", cwd=repo)
+    said = failure.value.said
+    assert "no-such-branch" in said and str(failure.value).endswith(said)
+    assert GitError("not from a command").said == ""
+
+
+async def test_revert_file_undoes_through_the_git_service_of_the_run(git: GitService, repo: Path, monkeypatch):
+    """The worker's file tools undo a change through the ``GitService`` the toolbox was built with; a git failure
+    reaches the model in git's own words and the file stays."""
+    restored: list[tuple[Path, str]] = []
+    restore_file = git.restore_file
+
+    async def recording(worktree: Path, path: str, ref: str = "HEAD") -> bool:
+        restored.append((worktree, path))
+        return await restore_file(worktree, path, ref)
+
+    monkeypatch.setattr(git, "restore_file", recording)
+    worker = toolbox_for(Role.WORKER, "wkr:d/t/w", git=git, run="r1", base_branch="main", worktree=repo)
+    (repo / "README.md").write_text("# changed\n")
+    assert await worker.call("revert_file", {"path": "README.md"}) == "reverted README.md to the committed version"
+    assert restored == [(repo.resolve(), "README.md")] and (repo / "README.md").read_text() == "# demo\n"
+
+    async def failing(worktree: Path, path: str, ref: str = "HEAD") -> bool:
+        raise GitError("git rm failed (128): fatal: index is locked", "fatal: index is locked")
+
+    monkeypatch.setattr(git, "restore_file", failing)
+    (repo / "new.py").write_text("n = 1\n")
+    assert await worker.call("revert_file", {"path": "new.py"}) == "error: fatal: index is locked"
+    assert (repo / "new.py").exists()
