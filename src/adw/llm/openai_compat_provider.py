@@ -13,7 +13,9 @@ from typing import Any
 import openai
 
 from adw.llm.base import (
+    EMPTY_TURN_TEXT,
     INVALID_JSON,
+    SCOPE_MODEL,
     ChatMessage,
     Completion,
     CompletionRequest,
@@ -29,6 +31,7 @@ from adw.llm.base import (
 
 # Error codes of a 429 that no retry can clear: the account has no credit (OpenAI ``insufficient_quota``).
 NO_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+_NO_API_KEY = "not-needed"  # sent when no key is configured: the SDK requires one, a local server ignores it
 
 
 def _error_code(exc: openai.APIStatusError) -> str:
@@ -48,7 +51,7 @@ def _to_wire(system: str, messages: list[ChatMessage]) -> list[dict[str, Any]]:
             # content may only be null next to tool_calls; an empty turn (the executor nudges after it)
             # gets a placeholder, as in the Anthropic adapter
             item: dict[str, Any] = {"role": "assistant",
-                                    "content": msg.content or (None if msg.tool_calls else "(no text)")}
+                                    "content": msg.content or (None if msg.tool_calls else EMPTY_TURN_TEXT)}
             if msg.tool_calls:
                 item["tool_calls"] = [
                     {"id": c.id, "type": "function",
@@ -65,7 +68,7 @@ class OpenAICompatProvider(LLMProvider):
     def __init__(self, name: str, api_key: str | None, base_url: str | None = None,
                  max_tokens_param: str = "max_completion_tokens", client: openai.AsyncOpenAI | None = None):
         self.name = name
-        self.client = client or openai.AsyncOpenAI(api_key=api_key or "not-needed", base_url=base_url)
+        self.client = client or openai.AsyncOpenAI(api_key=api_key or _NO_API_KEY, base_url=base_url)
         self.max_tokens_param = max_tokens_param
 
     async def complete(self, request: CompletionRequest) -> Completion:
@@ -80,6 +83,8 @@ class OpenAICompatProvider(LLMProvider):
                  "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}
                 for t in request.tools
             ]
+        # Classified by the SDK's exception classes, not by ``is_retryable_status``: an error no clause below
+        # names (the statuses 408 and 409 among them) is raised as the SDK raised it.
         try:
             resp = await self.client.chat.completions.create(**params)
         except openai.RateLimitError as exc:
@@ -90,7 +95,7 @@ class OpenAICompatProvider(LLMProvider):
         except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
             raise ProviderExhaustedError(str(exc)) from exc  # bad key, no permission, no credit (xAI: 403)
         except openai.NotFoundError as exc:
-            raise ProviderExhaustedError(str(exc), scope="model") from exc  # the account has no such model
+            raise ProviderExhaustedError(str(exc), scope=SCOPE_MODEL) from exc  # the account has no such model
         except (openai.APIConnectionError, openai.InternalServerError) as exc:
             raise TransientLLMError(str(exc)) from exc
         if not resp.choices:
