@@ -27,8 +27,9 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from adw.config import DiscordConfig, SetupError
+from adw.config import DiscordConfig
 from adw.domain.envelope import Envelope, StoredMessage, is_run_id
+from adw.errors import SetupError
 from adw.messaging.base import CommandSink, MessageHandler, Messenger
 from adw.messaging.envelope_codec import decode, display_name, encode
 from adw.messaging.ratelimit import RateLimiter
