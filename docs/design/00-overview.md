@@ -63,19 +63,20 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 공통 예외 | `src/adw/errors.py` (`SetupError`; 사용하는 모듈이 `adw.errors`에서 직접 import한다) |
 | 시각 표기 | `src/adw/clock.py` (`utc_now`, `utc_iso`: 원장, trace, 대시보드에 기록하는 UTC ISO 8601 문자열) |
 | 설정 모델 | `src/adw/config.py` (pydantic 설정 모델, 설정 파일의 경로 상수, `tools.sandbox.kind`와 `messenger.type`의 값 상수) |
+| 경로·비밀값 변수 이름 | `src/adw/paths.py`(`adw_home`: `$ADW_HOME`, `bundled_claude_cli`: SDK에 포함된 Claude Code CLI의 경로, 명령 이름 상수 `CLAUDE_COMMAND`), `src/adw/secret_names.py`(비밀값 저장소가 허용하는 변수 이름의 단어 `SECRET_HINTS`, 명령 실행 환경에서 제거하는 변수의 판정 `is_scrubbed`) |
 | 도메인 모델 | `src/adw/domain/` (`address.py`: 주소와 팀 unit의 상수·조립·파싱 함수, `envelope.py`, `org.py`, `work.py`: `RunView`, payload 값의 상수, work item id의 조립·파싱 함수, `seed.py`) |
 | 메신저 | `src/adw/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
-| 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
-| 에이전트 실행 | `src/adw/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, 프롬프트: `agents/prompts/*.md`) |
-| 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
+| 오케스트레이션 | `src/adw/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기·LLM 호출, `pauses.py`: 프로바이더 정지(사용량 한도, 쿨다운), `failures.py`: 핸들러 실패 정책, `orgops.py`: run의 context 생성과 조직 변경, `delivery.py`: 최종 검증 명령·push·PR·worktree 정리, `commands.py`: 사용자 명령, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
+| 에이전트 실행 | `src/adw/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, `factory.py`: 프로바이더와 런타임 조립(`build_runtime`, `build_app`), 프롬프트: `agents/prompts/*.md`) |
+| 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `ownership.py`(경로 소유: 계획이 선언한 경로의 검증, Worker가 변경할 수 있는 경로), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
 | 에이전트 스키마 | `src/adw/agents/schemas.py`(판정·계획·제안의 pydantic 모델. `submit` 도구의 입력 스키마) |
 | LLM | `src/adw/llm/` (`base.py`: 프로바이더 프로토콜과 오류, 프로바이더 kind 상수 `KIND_*`, 재시도할 API 상태의 판정 `is_retryable_status`, `catalog.py`·`router.py`, 어댑터 `anthropic_provider.py`·`claude_code_provider.py`·`openai_compat_provider.py`·`gemini_provider.py`·`fake_provider.py`; 카탈로그: `resources/models.yaml`) |
 | 도구 | `src/adw/tools/` (`base.py`: `Tool`·`ToolBox`·감사, `permissions.py`: 역할별 도구 세트, `fs.py`, `gitread.py`, `shell.py`) |
 | Git | `src/adw/gitops/` (`naming.py`, `service.py`, `pr.py`) |
 | CLI | `src/adw/cli.py` |
-| 프로젝트 초기화·비밀값 | `src/adw/project.py`(`adw init`), `src/adw/secrets.py`(`$ADW_HOME/secrets.yaml`) |
+| 프로젝트 초기화·비밀값 | `src/adw/project.py`(`adw init`), `src/adw/secrets.py`(`$ADW_HOME/secrets.yaml`, 저장한 값을 환경 변수로 내보낸 뒤 설정을 읽는 `load_config`) |
 | 패키지 리소스 | `src/adw/resources/` (`__init__.py`: 패키지에 포함된 파일을 읽는 `packaged_text`와 파일 이름 상수, `adw.example.yaml`, `models.yaml`, `dashboard.html`) |
-| 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: HTTP, `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/adw/resources/dashboard.html` |
+| 관리자 대시보드 | `src/adw/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, 라우트 묶음 `routes_pages.py`(페이지와 조회)·`routes_actions.py`(run에 대한 조치)·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 앱 패널), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/adw/resources/dashboard.html` |
 | 데스크톱 프로그램 | `src/adw/desktop/` (`app.py`: 진입점, `controller.py`: 프로젝트·런타임 제어), `scripts/build_desktop.py` |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
@@ -85,7 +86,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | Division별 텍스트 채널에 Department 스레드를 둔다. | **Department별 채널**(`adw-dept-<dept>`)에 작업지시 스레드를 둔다. | Department가 Division 사이를 이동해도(HR의 재편) 채널 라우팅이 바뀌지 않는다. 조직 조회 없이 work item만으로 경로를 결정할 수 있다. |
 | Team 모델 상한을 Department 에이전트 전체로 둔다. | Team 모델 상한을 **Department Manager의 점수**로 둔다. | Planner가 저가 모델로 선택되면 Team이 선택할 모델이 없어지는 문제가 테스트에서 확인되었다. |
 | `domain/proposals.py`, `config/*.yaml` | 제안 스키마는 `agents/schemas.py`에, 기본 설정은 `src/adw/resources/`에 둔다. | 패키지 배포 시 리소스를 함께 포함하기 위함이다. |
-| `orchestration/{review_loop,escalation,budget,recovery}.py` 등 세분 모듈 | 검토 루프·에스컬레이션은 `orchestration/base.py`, 예산·재개는 `runtime.py`·`context.py`에 있다. | 모듈 수를 줄였다. 책임별 분할은 10 문서 4절의 후속 과제이다. |
+| `orchestration/{review_loop,escalation,budget,recovery}.py` 등 세분 모듈 | 검토 루프·에스컬레이션은 `orchestration/base.py`, 예산·재개는 `runtime.py`·`context.py`, 프로바이더 정지와 실패 정책은 `pauses.py`·`failures.py`에 있다. | 모듈 수를 줄였다. `runtime.py`의 책임별 분할은 10 문서 4.4절에 기록했다. |
 | Telegram 등 추가 전송 계층 없음 | Discord만 구현. `messenger.type: memory`는 테스트용이다. | 사용자 결정(Discord만). 추가 방법은 아래 7절 |
 | Management 기본 모델 `claude-opus-5` | `claude-opus-5-5` | 사용자 결정(2026-09-25, `open-questions.md` 1번) |
 | 계획에 없던 기능 | GitLab MR, Docker 샌드박스, Claude Code 로그인 프로바이더, 관리자 대시보드, 데스크톱 프로그램, 비밀값 저장소 | 사용자 추가 요청(2026-09-25~27). 각각 05·07·08·09 문서 |
