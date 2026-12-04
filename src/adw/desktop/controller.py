@@ -26,7 +26,14 @@ from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
-_MODES = ("serve", "observe")  # agents run here | only read and post messages (agents run in `adw serve`)
+_SERVE = "serve"  # mode: agents run in this process
+_OBSERVE = "observe"  # mode: only read and post messages (agents run in `adw serve`)
+_MODES = (_SERVE, _OBSERVE)
+_STOPPED = "stopped"  # states of the runtime, as the page reads them from the status
+_STARTING = "starting"
+_RUNNING = "running"
+_STOPPING = "stopping"
+_ERROR = "error"
 
 
 class AppController:
@@ -37,7 +44,7 @@ class AppController:
         self._messenger_factory = messenger_factory or self._discord_messenger
         self.project: Path | None = None
         self.auto_start = True
-        self.mode = "serve"
+        self.mode = _SERVE
         self.server: Any = None  # DashboardServer, attached by the app
         self.window: Any = None  # pywebview window, for the native folder dialog
         self.runtime: Any = None
@@ -47,7 +54,7 @@ class AppController:
         self._kept: tuple[str, Any] | None = None
         self._messenger_key: str | None = None
         self._log_handler: Any = None
-        self.state = "stopped"  # stopped | starting | running | stopping | error
+        self.state = _STOPPED
         self.error: str | None = None
         self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
         self.created: list[str] = []  # files init_project created for the current project
@@ -124,7 +131,7 @@ class AppController:
         root = root.resolve()
         if not is_git_root(root):
             raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
-        if self.runtime is not None or self.state == "starting":
+        if self.runtime is not None or self.state == _STARTING:
             await self.stop_runtime()
         await self._drop_kept()
         self.project = root
@@ -140,7 +147,7 @@ class AppController:
         """Default messenger factory: the transport named by ``messenger.type`` (Discord in production)."""
         from adw.messaging.factory import build_messenger
 
-        return build_messenger(cfg, observe_only=mode != "serve", project_root=self.project)
+        return build_messenger(cfg, observe_only=mode != _SERVE, project_root=self.project)
 
     async def _drop_kept(self) -> None:
         kept, self._kept = self._kept, None
@@ -157,9 +164,9 @@ class AppController:
         if self.project is None:
             raise ValueError("choose a project first")
         async with self._lock:
-            if self.runtime is not None or self.state == "starting":
+            if self.runtime is not None or self.state == _STARTING:
                 return self.status()
-            self.state, self.error = "starting", None
+            self.state, self.error = _STARTING, None
             self._task = asyncio.create_task(self._start())
         return self.status()
 
@@ -186,8 +193,8 @@ class AppController:
                 await self._drop_kept()
                 messenger = self._messenger_factory(cfg, self.mode)
             self._kept, self._messenger_key = None, key
-            runtime = build_app(self.project, messenger, cfg, serve=self.mode == "serve")
-            if self.mode == "serve":
+            runtime = build_app(self.project, messenger, cfg, serve=self.mode == _SERVE)
+            if self.mode == _SERVE:
                 await runtime.start()
             else:
                 await messenger.observe()
@@ -195,16 +202,16 @@ class AppController:
             await self._close_quietly(messenger)
             raise
         except Exception as exc:  # noqa: BLE001 - shown in the app panel; the app itself stays up
-            self.state, self.error = "error", str(exc) if isinstance(exc, SetupError) else f"{type(exc).__name__}: {exc}"
+            self.state, self.error = _ERROR, str(exc) if isinstance(exc, SetupError) else f"{type(exc).__name__}: {exc}"
             log.warning("runtime start failed: %s", self.error)
             await self._close_quietly(messenger)
             return
         self.runtime, self.messenger = runtime, messenger
-        self.state, self.error = "running", None
+        self.state, self.error = _RUNNING, None
         self.auto_start = True
         self.save_state()
         if self.server is not None:
-            self.server.attach(runtime, live=self.mode == "serve")
+            self.server.attach(runtime, live=self.mode == _SERVE)
 
     @staticmethod
     async def _close_quietly(messenger) -> None:
@@ -223,20 +230,20 @@ class AppController:
                 await asyncio.wait([self._task])
             self._task = None
             if self.runtime is not None:
-                self.state = "stopping"
+                self.state = _STOPPING
                 if self.server is not None:
                     self.server.detach()
                 runtime, messenger = self.runtime, self.messenger
                 self.runtime = self.messenger = None
                 try:
-                    if self.mode == "serve":
+                    if self.mode == _SERVE:
                         await runtime.stop()
                     await messenger.close()
                 except Exception as exc:  # noqa: BLE001
                     log.warning("runtime stop: %s", exc)
                 if getattr(messenger, "reusable", False) and self._messenger_key is not None:
                     self._kept = (self._messenger_key, messenger)
-            self.state, self.error = "stopped", None
+            self.state, self.error = _STOPPED, None
         return self.status()
 
     async def restart_runtime(self) -> dict[str, Any]:
@@ -244,7 +251,7 @@ class AppController:
         return await self.start_runtime()
 
     async def shutdown(self) -> None:
-        self.auto_start = self.runtime is not None or self.state == "starting"
+        self.auto_start = self.runtime is not None or self.state == _STARTING
         await self.stop_runtime()
         await self._drop_kept()
         self.save_state()
