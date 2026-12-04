@@ -67,12 +67,12 @@ from adw.llm.base import (
 )
 
 log = logging.getLogger(__name__)
-SERVER = "adw"
-SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connectors stay out of the agents' sessions
-SKIP_VERSION_CHECK = "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"
-NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
-MAX_NUDGES = 2
-_TOOL_PREFIX = f"mcp__{SERVER}__"  # Claude Code's name for a tool of the ADW MCP server starts with it
+_SERVER = "adw"
+_SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connectors stay out of the agents' sessions
+_SKIP_VERSION_CHECK = "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"
+_NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
+_MAX_NUDGES = 2
+_TOOL_PREFIX = f"mcp__{_SERVER}__"  # Claude Code's name for a tool of the ADW MCP server starts with it
 _FOREIGN_TOOLS_NAMED = 6  # how many foreign tools a warning lists by name
 _INIT_SUBTYPE = "init"  # the first system message of a session, which lists its tools
 _MAX_TURNS_SUBTYPE = "error_max_turns"  # result subtype of a session stopped at ``max_turns``
@@ -112,7 +112,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path
-        os.environ.setdefault(SKIP_VERSION_CHECK, "1")  # read by the SDK in this process: see the module docstring
+        os.environ.setdefault(_SKIP_VERSION_CHECK, "1")  # read by the SDK in this process: see the module docstring
         self._warned: set[tuple[str, ...]] = set()
 
     def _warn_foreign(self, tools: list[str]) -> None:
@@ -132,7 +132,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
                          for p in pictures_of(text)]
                 return {"content": [{"type": "text", "text": str(text)}, *shown], "is_error": is_error}
             tools.append(self.sdk.tool(h.spec.name, h.spec.description, h.spec.input_schema)(fn))
-        return self.sdk.create_sdk_mcp_server(SERVER, tools=tools)
+        return self.sdk.create_sdk_mcp_server(_SERVER, tools=tools)
 
     async def run_agent(self, *, model: str, system: str, prompt: str, handlers: list[ToolHandler],
                         effort: str | None, max_turns: int, done: Callable[[], bool]) -> AgentLoopOutcome:
@@ -141,13 +141,13 @@ class ClaudeCodeProvider(AgentLoopProvider):
             system_prompt=system,
             tools=[],  # no built-in Claude Code tools
             allowed_tools=[_TOOL_PREFIX + h.spec.name for h in handlers],
-            mcp_servers={SERVER: self._server(handlers)},
+            mcp_servers={_SERVER: self._server(handlers)},
             model=model,
             max_turns=max_turns,
             permission_mode="default",
             setting_sources=[],
             strict_mcp_config=True,  # no MCP server but ADW's: see the module docstring
-            env=dict(SESSION_ENV),
+            env=dict(_SESSION_ENV),
             effort=effort,
             cli_path=self.cli_path,
             stderr=lambda line: log.debug("claude: %s", line),
@@ -157,7 +157,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         try:
             async with sdk.ClaudeSDKClient(options=options) as client:
                 message = prompt
-                for _ in range(1 + MAX_NUDGES):
+                for _ in range(1 + _MAX_NUDGES):
                     await client.query(message)
                     limit_reset: float | None = None
                     limited = False
@@ -186,7 +186,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
                         raise _result_error(result, usage, usd)
                     if done():
                         break
-                    message = NUDGE
+                    message = _NUDGE
         except (LLMError, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - the session broke outside the model: see the module docstring
