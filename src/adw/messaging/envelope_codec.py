@@ -22,7 +22,7 @@ from adw.domain.address import (
 )
 from adw.domain.envelope import Envelope
 
-DISCORD_CONTENT_LIMIT = 2000
+_DISCORD_CONTENT_LIMIT = 2000
 ATTACHMENT_NAME = "envelope.json"
 _FENCE = "```"
 ENVELOPE_FENCE = _FENCE + "adw"  # opens the fenced block that carries the envelope JSON
@@ -59,7 +59,7 @@ def _block(data: str) -> str:
     return f"{ENVELOPE_FENCE}\n{data}\n{_FENCE}"
 
 
-def encode(env: Envelope, limit: int = DISCORD_CONTENT_LIMIT) -> EncodedPost:
+def encode(env: Envelope, limit: int = _DISCORD_CONTENT_LIMIT) -> EncodedPost:
     head = header(env)
     # Model-written summaries must not open a fence that could be mistaken for the envelope block.
     summary = env.summary.strip().replace(_FENCE, _FENCE_SUBSTITUTE)
