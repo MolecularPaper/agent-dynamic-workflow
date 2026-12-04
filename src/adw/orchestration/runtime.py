@@ -6,6 +6,17 @@ received from the messenger, and it communicates only by posting messages.
 Messages are processed serially per recipient address (one mailbox per agent)
 and marked processed with a messenger ack; unacked messages are re-dispatched
 on resume.
+
+``Runtime`` owns the mailboxes, the process lifecycle, the re-dispatch of
+unprocessed messages and the entry points the handlers share (``view``,
+``send``, ``context``, ``llm``). It delegates the rest and keeps the method
+names its callers use:
+
+- ``pauses.ProviderPauses``: the pauses of a provider (usage limit, cooldown).
+- ``failures.FailurePolicy``: what happens to a message whose handler failed.
+- ``orgops.OrgOperations``: the context and the organization of a run.
+- ``delivery.Delivery``: the final checks, push and PR, worktree cleanup.
+- ``commands.UserCommands``: the operator's commands.
 """
 
 from __future__ import annotations
