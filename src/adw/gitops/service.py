@@ -41,6 +41,7 @@ _ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree 
 _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
 _LOG_LIMIT = 30  # commits `log` lists unless the caller asks for another number
+_GIT = "git"  # the executable every command is run with
 HEAD = "HEAD"  # the commit a working tree is on
 _MERGE_HEAD = "MERGE_HEAD"  # the commit being merged into a working tree while a merge is in progress
 
@@ -58,7 +59,7 @@ def git_version(text: str | None = None) -> tuple[int, ...] | None:
     None when git cannot be run or its answer cannot be read. ``text`` is that answer, for callers that have it."""
     if text is None:
         try:
-            text = subprocess.run(["git", "--version"], capture_output=True, text=True,
+            text = subprocess.run([_GIT, "--version"], capture_output=True, text=True,
                                   timeout=_VERSION_TIMEOUT).stdout
         except (OSError, subprocess.SubprocessError):
             return None
@@ -107,7 +108,7 @@ class GitService:
                   check: bool = True, input_text: str | None = None) -> tuple[int, str, str]:
         full_env = {**os.environ, **_NO_PROMPT, **(env or {})}
         proc = await asyncio.create_subprocess_exec(
-            "git", *args, cwd=str(cwd or self.repo), env=full_env,
+            _GIT, *args, cwd=str(cwd or self.repo), env=full_env,
             stdin=asyncio.subprocess.PIPE if input_text is not None else None,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
