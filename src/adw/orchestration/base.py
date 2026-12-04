@@ -22,7 +22,7 @@ from adw.domain.work import (
     proposal_subject,
     task_kind,
 )
-from adw.project import RUNTIME_OWNED_PATHS
+from adw.project import GIT_DIR, RUNTIME_OWNED_PATHS
 
 if TYPE_CHECKING:
     from adw.orchestration.context import RunContext
@@ -35,7 +35,6 @@ CONFLICT_REJECTED = "the result could not be merged after repeated synchronizati
 APPROVED_COMMENTS = "approved_comments"  # in a conflict REVIEW: the comments of the approval that did not merge
 RESULT_SUMMARY_CHARS = 4000  # characters of the joined results of its parts in the payload of a SUBMISSION
 _CONFLICT_COMMENTS = "merge conflict"  # comments of a conflict REVIEW whose sender gives none
-_GIT_DIR = ".git"  # first component of a path inside the repository's own data
 _HISTORY_ENTRIES = 20  # newest messages of a work item that ``history_of`` returns
 _HISTORY_WHOLE = 2  # newest entries of a history whose payload strings are kept whole
 _HISTORY_CHARS = 800  # characters kept of a summary, and of a payload string of an older entry
@@ -59,7 +58,7 @@ def usable_paths(paths: Any) -> list[str]:
         while path.startswith("./"):
             path = path[2:]
         parts = path.split("/")
-        if (not path or path.startswith("/") or ".." in parts or parts[0] == _GIT_DIR
+        if (not path or path.startswith("/") or ".." in parts or parts[0] == GIT_DIR
                 or path in RUNTIME_OWNED_PATHS):
             continue
         if path not in out:
