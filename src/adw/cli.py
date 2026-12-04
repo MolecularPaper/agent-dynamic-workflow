@@ -228,12 +228,13 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
     async def go() -> None:
         if local:
             from adw.agents.factory import build_runtime
+            from adw.messaging.envelope_codec import ENVELOPE_FENCE
             from adw.messaging.memory_transport import InMemoryMessenger
 
             class ConsoleMessenger(InMemoryMessenger):
                 async def post(self, env):
                     mid = await super().post(env)
-                    typer.echo(self.posts[-1].split("\n```adw")[0] + "\n")
+                    typer.echo(self.posts[-1].split(f"\n{ENVELOPE_FENCE}")[0] + "\n")
                     return mid
 
             runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
