@@ -264,7 +264,7 @@ async def test_gemini_maps_retryable_errors_to_transient():
 
 
 def test_resume_does_not_wait_on_runs_that_cannot_finish():
-    from adw.orchestration.runtime import resume_wait_reason
+    from adw.orchestration.context import resume_wait_reason
 
     directive = _msg(type=MsgType.DIRECTIVE)
     assert resume_wait_reason(RunView([directive]), dispatched=3) is None
