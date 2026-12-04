@@ -27,6 +27,7 @@ SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
 _PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
 _STATUS_NOTES = 20  # newest STATUS records listed on a run's page
 _MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
+_ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
 
 # Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
 STATE_CANCELLED = "cancelled"
@@ -217,7 +218,7 @@ def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
                 } for team in dept.teams],
             } for dept in org.departments_of(div.id)],
         })
-    return {"version": org.version, "divisions": divisions, "history": org.history[-30:],
+    return {"version": org.version, "divisions": divisions, "history": org.history[-_ORG_CHANGES:],
             "agents": len(org.all_agents())}
 
 
