@@ -29,7 +29,6 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +55,7 @@ from adw.domain.work import USAGE_LIMIT_PAUSE
 from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.service import GitError
+from adw.resources import DASHBOARD_PAGE, packaged_text
 from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
@@ -281,7 +281,7 @@ class DashboardServer:
 
     # ------------------------------------------------------------------ pages
     async def index(self, request: web.Request) -> web.Response:
-        html = resources.files("adw.resources").joinpath("dashboard.html").read_text(encoding="utf-8")
+        html = packaged_text(DASHBOARD_PAGE)
         # Not framable: inside a foreign page's iframe the page's own /api/ calls are same-origin, so the
         # Sec-Fetch-Site guard would not see them and a single misdirected click could run an action.
         return web.Response(text=html, content_type="text/html", charset="utf-8",
@@ -319,7 +319,7 @@ class DashboardServer:
                    sum(1 for m in view.messages if m.acked))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
-                provider, kind = paused.get(run, ("", "usage_limit"))
+                provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
                 cached = (key, data.run_summary(run, view, paused_for_limit=run in paused,
                                                 paused_provider=provider or None, paused_kind=kind,
                                                 paused_until=until))
@@ -353,7 +353,7 @@ class DashboardServer:
             org = OrgRegistry.from_yaml(text) if text else None
         health = self._health()
         paused = self._paused_providers(health)
-        provider, kind = paused.get(run, ("", "usage_limit"))
+        provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
         return web.json_response(data.run_detail(run, view, branches=branches,
                                                  org_summary=org.summary() if org else None,
                                                  paused_for_limit=run in paused,
