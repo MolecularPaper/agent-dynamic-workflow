@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+_VISITING = 1  # states of a node during the cycle search of ``validate_dag``
+_VISITED = 2
+_CONTRACT_SEPARATOR = "\n\n"  # between the contracts of two levels
+_GLOB_SUFFIXES = ("/**", "/*")  # endings that say "everything under this directory"
+_WHOLE_REPOSITORY = (".", "*", "**")  # declared paths that name no file or directory in particular
+_WILDCARDS = ("*", "?")  # characters a declared path must not contain
+
 
 def validate_dag(nodes: dict[str, list[str]]) -> str | None:
     """Return an error message when ``nodes`` (id -> depends_on) is not a valid DAG."""
@@ -14,16 +21,16 @@ def validate_dag(nodes: dict[str, list[str]]) -> str | None:
     state: dict[str, int] = {}
 
     def visit(n: str, path: list[str]) -> str | None:
-        if state.get(n) == 1:
+        if state.get(n) == _VISITING:
             return "cycle: " + " -> ".join([*path, n])
-        if state.get(n) == 2:
+        if state.get(n) == _VISITED:
             return None
-        state[n] = 1
+        state[n] = _VISITING
         for d in nodes[n]:
             err = visit(d, [*path, n])
             if err:
                 return err
-        state[n] = 2
+        state[n] = _VISITED
         return None
 
     for n in nodes:
@@ -46,7 +53,7 @@ def join_contracts(*parts: object) -> str:
         text = str(part or "").strip()
         if text and text not in out:
             out.append(text)
-    return "\n\n".join(out)
+    return _CONTRACT_SEPARATOR.join(out)
 
 
 # ---------------------------------------------------------------------------- path ownership
@@ -55,7 +62,7 @@ def normalize_path(path: str) -> str:
     value = path.strip().replace("\\", "/")
     while value.startswith("./"):
         value = value[2:]
-    for marker in ("/**", "/*"):
+    for marker in _GLOB_SUFFIXES:
         if value.endswith(marker):
             value = value[: -len(marker)]
     return value.strip("/")
@@ -64,9 +71,9 @@ def normalize_path(path: str) -> str:
 def path_problem(path: str) -> str | None:
     """Why ``path`` cannot be a declared path (None: it can)."""
     value = normalize_path(path)
-    if not value or value in (".", "*", "**"):
+    if not value or value in _WHOLE_REPOSITORY:
         return f"path {path!r} is the whole repository; name the files or directories that change"
-    if value.startswith("/") or ".." in value.split("/") or "*" in value or "?" in value:
+    if value.startswith("/") or ".." in value.split("/") or any(c in value for c in _WILDCARDS):
         return f"path {path!r} must be a repository-relative file or directory without '..' or wildcards"
     return None
 
