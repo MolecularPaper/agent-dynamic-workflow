@@ -261,7 +261,7 @@ class LeaderAgent(AgentHandler):
         if task is not None and task_kind(task) == CONFLICT_TASK:
             # The work was approved before; this is its conflict resolution. It is merged at once: a second
             # review turn takes minutes, in which the next task lands on the team branch and the conflict is
-            # back (the second test run resolved one task's conflicts twice over for that reason).
+            # back.
             if await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch) == _MERGED:
                 comments = "Conflict resolved; merged into the team branch."
                 await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=kwi, reply_to=env.id,
@@ -472,9 +472,8 @@ class WorkerAgent(AgentHandler):
         A new file that none of the Worker's file tools wrote is a by-product of a command it ran: a build tool
         left it next to the sources and the project does not ignore it. It is not the Worker's change, so it is
         deleted: not held against the Worker, and not committed (two Workers committing the same by-product
-        would conflict). In the third test run CMake asked the Zig compiler to write to ``-``, Zig wrote a file
-        of that name into the worktree, and a Worker that never touched it had every submission refused, six
-        attempts long, until the run stopped. ``outside`` is what remains: files the Worker wrote or changed."""
+        would conflict). An example: CMake asks the Zig compiler to write to ``-`` and Zig writes a file of that
+        name into the worktree. ``outside`` is what remains: files the Worker wrote or changed."""
         changed = [f for f in await self.rt.git.changed_files(worktree)
                    if not owns(paths, f) and f not in RUNTIME_OWNED_PATHS]
         if not changed:
