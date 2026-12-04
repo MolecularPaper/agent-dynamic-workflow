@@ -1,7 +1,8 @@
 """Read models of the admin dashboard: JSON-able views derived from the messenger transcript
 (``RunView``), the organization registry, the model catalog and the configuration.
 
-Nothing here talks to the network or keeps state; the server (``server.py``) collects the inputs.
+Nothing here talks to the network or keeps state; the route handlers (``routes_pages.py``,
+``routes_actions.py``) collect the inputs.
 """
 
 from __future__ import annotations
