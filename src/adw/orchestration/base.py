@@ -20,11 +20,16 @@ if TYPE_CHECKING:
 CONFLICT_REJECTED = "the result could not be merged after repeated synchronization; restart on the current branch"
 
 
-def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "merge conflict") -> dict[str, Any]:
-    """The FEEDBACK review that sends a submitter down the conflict-resolution path. The ``conflict`` key is a
-    contract: ``RunView.review_rounds`` does not count such reviews as feedback rounds, and the Leader turns
-    it into a ConflictResolution task with ``sync_ref`` merged into the worker's tree."""
-    return {"verdict": Verdict.FEEDBACK.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
+APPROVED_COMMENTS = "approved_comments"  # in a conflict REVIEW: the comments of the approval that did not merge
+
+
+def conflict_review_payload(sync_ref: str, files: list[str], comments: str = "merge conflict",
+                            verdict: Verdict = Verdict.FEEDBACK) -> dict[str, Any]:
+    """The review of a result that cannot be merged. As a FEEDBACK it sends the submitter down the
+    conflict-resolution path; as a REJECT it restarts the work. The ``conflict`` key is a contract:
+    ``RunView.review_rounds`` does not count such reviews as feedback rounds, and the Leader turns a FEEDBACK
+    into a ConflictResolution task with ``sync_ref`` merged into the worker's tree."""
+    return {"verdict": verdict.value, "comments": comments, "conflict": {"sync_ref": sync_ref, "files": files}}
 
 
 def usable_paths(paths: Any) -> list[str]:
@@ -104,6 +109,15 @@ class AgentHandler:
     async def view(self, env: Envelope) -> RunView:
         return await self.rt.view(env.run)
 
+    @staticmethod
+    def approved_before_conflict(view: RunView, work_item: str, reviewer: str) -> Any:
+        """The comments of ``reviewer``'s approval of ``work_item`` that only failed to merge: its last REVIEW is
+        the conflict FEEDBACK that carries them. None when the resubmission needs a review turn."""
+        mine = view.last(MsgType.REVIEW, work_item=work_item, sender=reviewer)
+        if mine is None or "conflict" not in mine.payload or mine.verdict != Verdict.FEEDBACK:
+            return None
+        return mine.payload.get(APPROVED_COMMENTS)
+
     async def conflict_review(self, env: Envelope, view: RunView, work_item: str, reviewer: str, sync_ref: str,
                               files: list[str], *, comments: str = "merge conflict", escalate_to: str = "log",
                               extra: dict[str, Any] | None = None, usage: Usage | None = None) -> Verdict:
@@ -128,8 +142,8 @@ class AgentHandler:
             # of a REJECT: the Leader waits for the reissued work order, on_superior_review returns on REJECT.
             await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
                                usage=usage, summary=note[:1500],
-                               payload={**conflict_review_payload(sync_ref, files, note),
-                                        "verdict": Verdict.REJECT.value, **(extra or {})})
+                               payload={**conflict_review_payload(sync_ref, files, note, Verdict.REJECT),
+                                        **(extra or {})})
             return Verdict.REJECT
         await self.rt.send(env.run, MsgType.REVIEW, reviewer, env.sender, work_item=work_item, reply_to=env.id,
                            usage=usage, summary=f"Merge conflict with {sync_ref} in {files}"[:1500],

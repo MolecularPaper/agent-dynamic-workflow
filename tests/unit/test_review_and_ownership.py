@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.gitops import naming
@@ -874,3 +874,36 @@ async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_d
     edited.department("develop").id = "build"
     assert not edited.has_department("develop") and fix_division(edited) not in ("hr", None)
     assert fix_division(edited) == next(d.id for d in edited.divisions if d.id != "hr")
+
+
+# ---------------------------------------------------------------------- conflict reviews
+def _team_review(seq: int, sender: str, payload: dict) -> StoredMessage:
+    """A REVIEW of the team's work item as the ledger holds it."""
+    env = Envelope(run="r1", type=MsgType.REVIEW, sender=sender, to=LDR, work_item=TWI, payload=payload)
+    return StoredMessage(envelope=env, message_id=str(seq))
+
+
+def test_a_conflict_review_names_the_branch_to_synchronize_with_and_its_verdict():
+    from adw.orchestration.base import conflict_review_payload
+
+    assert conflict_review_payload("adw/r1/_base", ["a.py"]) == {
+        "verdict": "FEEDBACK", "comments": "merge conflict",
+        "conflict": {"sync_ref": "adw/r1/_base", "files": ["a.py"]}}
+    assert conflict_review_payload("b", [], "note", Verdict.REJECT) == {
+        "verdict": "REJECT", "comments": "note", "conflict": {"sync_ref": "b", "files": []}}
+
+
+def test_an_approval_that_only_failed_to_merge_is_found_again_after_the_synchronization():
+    from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, conflict_review_payload
+
+    conflict = conflict_review_payload("adw/r1/_base", ["a.py"])
+    approved = _team_review(1, MGR, {**conflict, APPROVED_COMMENTS: "looks right"})
+    find = AgentHandler.approved_before_conflict
+    assert APPROVED_COMMENTS == "approved_comments"  # a payload key of the ledger: runs in progress carry it
+    assert find(RunView([approved]), TWI, MGR) == "looks right"
+    assert find(RunView([approved]), TWI, "mgr:other") is None and find(RunView([approved]), WI, MGR) is None
+    assert find(RunView([_team_review(1, MGR, conflict)]), TWI, MGR) is None  # the conflict came before a review
+    quality = _team_review(2, MGR, {"verdict": "FEEDBACK", "comments": "rename it"})
+    assert find(RunView([approved, quality]), TWI, MGR) is None  # a later review of the content replaces it
+    restarted = _team_review(2, MGR, {**conflict, "verdict": "REJECT", APPROVED_COMMENTS: "looks right"})
+    assert find(RunView([approved, restarted]), TWI, MGR) is None  # the restarted work is reviewed again
