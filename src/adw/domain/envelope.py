@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from adw.clock import utc_now
+from adw.domain.address import LOG, USER
+
+SUMMARY_CHARS = 1500  # characters of an envelope's summary: what a sender keeps of a longer text
+_ID_CHARS = 16  # hex characters of an envelope id
 
 
 class MsgType(StrEnum):
@@ -49,7 +54,7 @@ class Verdict(StrEnum):
 
 
 # Addresses that never have a handler: records addressed to them are informational.
-PASSIVE_ADDRESSES = frozenset({"user", "log"})
+PASSIVE_ADDRESSES = frozenset({USER, LOG})
 
 
 class Usage(BaseModel):
@@ -70,7 +75,7 @@ class Usage(BaseModel):
 class Envelope(BaseModel):
     v: int = 1
     run: str
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:16])
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:_ID_CHARS])
     type: MsgType
     sender: str
     to: str
@@ -80,7 +85,7 @@ class Envelope(BaseModel):
     summary: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
     usage: Usage | None = None
-    ts: str = Field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
+    ts: str = Field(default_factory=utc_now)
 
     @property
     def verdict(self) -> Verdict | None:
