@@ -28,9 +28,10 @@ from typing import Any
 
 import yaml
 
-from adw.config import SECRET_HINTS, AdwConfig, SetupError, adw_home
+from adw.config import SECRET_HINTS, AdwConfig, adw_home
+from adw.errors import SetupError
 
-__all__ = ["SecretStore", "adw_home", "hint_of", "redact", "secret_names"]
+__all__ = ["SecretStore", "hint_of", "redact", "secret_names"]
 
 log = logging.getLogger(__name__)
 REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
