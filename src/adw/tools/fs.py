@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 
+from adw.gitops.service import GitError, GitService
 from adw.project import RUNTIME_OWNED_PATHS
 from adw.tools import pictures
 from adw.tools.base import MAX_LISTED_FILES, NO_FILES, NO_MATCHES, Tool, ToolDenied, schema
@@ -70,8 +71,11 @@ class Sandbox:
         return out
 
 
-def fs_tools(root: Path, writable: bool) -> list[Tool]:
+def fs_tools(root: Path, writable: bool, git: GitService | None = None) -> list[Tool]:
+    """The file tools of the working tree ``root``. ``revert_file`` undoes a change through ``git``; without
+    one the tools use a ``GitService`` of their own for ``root``."""
     box = Sandbox(root)
+    git = git or GitService(root, root)
 
     async def read_file(path: str, offset: int = 0, limit: int = _READ_LIMIT) -> str:
         f = box.resolve(path)
@@ -148,22 +152,13 @@ def fs_tools(root: Path, writable: bool) -> list[Tool]:
         """Undo this task's change to one file: back to the committed version, or gone when it is new."""
         f = box.resolve(path, write=True)
         rel = f.relative_to(box.root).as_posix()
-
-        async def git(*args: str) -> tuple[int, str]:
-            proc = await asyncio.create_subprocess_exec(
-                "git", *args, cwd=str(box.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            out, _ = await proc.communicate()
-            return proc.returncode or 0, out.decode("utf-8", "replace").strip()
-
-        tracked, _ = await git("cat-file", "-e", f"HEAD:{rel}")
-        if tracked == 0:
-            code, out = await git("checkout", "HEAD", "--", rel)
-            return f"reverted {path} to the committed version" if code == 0 else f"error: {out}"
-        if not f.exists():
-            return _missing(path)
-        await git("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", rel)
-        f.unlink()
-        return f"removed {path} (it was new in this task)"
+        try:
+            if not await git.holds(box.root, rel) and not f.exists():
+                return _missing(path)
+            committed = await git.restore_file(box.root, rel)
+        except GitError as exc:
+            return f"error: {exc.said}"
+        return f"reverted {path} to the committed version" if committed else f"removed {path} (it was new in this task)"
 
     tools = [
         Tool("read_file", "Read a text file of the repository with line numbers.",
