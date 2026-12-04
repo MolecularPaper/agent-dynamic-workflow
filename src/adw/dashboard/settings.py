@@ -15,7 +15,8 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from adw.config import CONFIG_PATH, AdwConfig
+from adw.config import CONFIG_PATH, AdwConfig, default_providers
+from adw.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
 from adw.secrets import SecretStore
 
 # Korean labels and help texts by dotted path (the schema carries the English field names only).
@@ -136,7 +137,7 @@ def _field(schema: dict[str, Any], path: str, node: dict[str, Any], value: Any) 
 def _provider_field(schema: dict[str, Any], sub: str, key: str, prop: dict[str, Any]) -> dict[str, Any]:
     field = _field(schema, f"{sub}.*.{key}", prop, None) | {"path": key}
     if "choices" in field:
-        field["choices"] = [c for c in field["choices"] if c != "fake"]  # the test double is not a provider
+        field["choices"] = [c for c in field["choices"] if c != KIND_FAKE]  # the test double is not a provider
     return field
 
 
@@ -208,7 +209,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
                 section["fields"].append({
                     "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": providers,
                     "fields": [_provider_field(schema, sub, k, p) for k, p in item["properties"].items()],
-                    "fixed": sorted(n for n in providers if n in ("anthropic", "openai", "gemini")),
+                    "fixed": sorted(n for n in providers if n in default_providers()),
                 })
             elif resolved.get("type") == "object" and "properties" in resolved:
                 child = value.get(key)
@@ -241,7 +242,7 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env),
               ("dashboard.token_env", cfg.dashboard.token_env)]
     fields += [(f"models.providers.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
-               if p.api_key_env and p.kind != "claude_code"]
+               if p.api_key_env and p.kind != KIND_CLAUDE_CODE]
     for loc, name in fields:
         try:
             SecretStore.check_name(name)
