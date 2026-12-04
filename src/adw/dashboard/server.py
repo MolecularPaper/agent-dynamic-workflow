@@ -47,6 +47,7 @@ from adw.config import (
     unknown_keys,
 )
 from adw.dashboard import data
+from adw.dashboard.context import DashboardContext
 from adw.dashboard.settings import ConfigInvalid, config_json, form_sections, save_config, unvalidated_config
 from adw.domain.envelope import SAFE_RUN_ID
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
@@ -98,7 +99,30 @@ async def _json_object(request: web.Request) -> dict[str, Any]:
     return body
 
 
+class _ContextAttribute:
+    """A public attribute of ``DashboardServer`` that is stored in its ``DashboardContext``, where the guard and
+    the route groups read it: assigning it on the server applies to the next request."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, server: Any, owner: type | None = None) -> Any:
+        return self if server is None else getattr(server._context, self._name)
+
+    def __set__(self, server: Any, value: Any) -> None:
+        setattr(server._context, self._name, value)
+
+
 class DashboardServer:
+    rt = _ContextAttribute()
+    live = _ContextAttribute()
+    host = _ContextAttribute()
+    allowed_hosts = _ContextAttribute()
+    token_env = _ContextAttribute()
+    project_root = _ContextAttribute()
+    secrets = _ContextAttribute()
+    controller = _ContextAttribute()
+
     def __init__(self, runtime=None, *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, live: bool = True,
                  allowed_hosts: list[str] | None = None, project_root: Path | None = None,
                  secrets: SecretStore | None = None, controller=None, token_env: str = DASHBOARD_TOKEN_ENV):
@@ -107,13 +131,14 @@ class DashboardServer:
         (desktop app before start-up): settings, secrets and the app panel work, the rest answers 409.
         ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop). ``token_env``
         names the variable whose value network clients must send in ``X-ADW-Token`` for actions."""
-        self.rt: Any = runtime  # Runtime, or None until attach()
-        self.controller = controller
-        self.token_env = token_env
-        self.project_root: Path | None = project_root or (Path(runtime.git.repo) if runtime is not None else None)
-        self.secrets = secrets or (controller.secrets if controller is not None else SecretStore())
-        self.host, self.port, self.live = host.strip().lower(), port, live  # Host headers compare lowercased
-        self.allowed_hosts = [h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h]
+        self._context = DashboardContext(
+            rt=runtime, live=live, host=host.strip().lower(),
+            allowed_hosts=[h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h],
+            token_env=token_env,
+            project_root=project_root or (Path(runtime.git.repo) if runtime is not None else None),
+            secrets=secrets or (controller.secrets if controller is not None else SecretStore()),
+            controller=controller)
+        self.port = port
         self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
         self.url: str | None = None
         # The run list comes from messenger.list_runs(), a REST scan of the runs forum on Discord: the page
