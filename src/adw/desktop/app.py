@@ -16,12 +16,12 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from adw.config import DASHBOARD_HOST, DASHBOARD_PORT
 from adw.desktop.controller import AppController
 from adw.errors import SetupError
 from adw.logging_setup import configure_stderr
-from adw.project import init_project
+from adw.project import init_project, is_git_root
 
-DEFAULT_PORT = 8765
 TITLE = "ADW 관리자 대시보드"
 
 
@@ -43,7 +43,7 @@ def build_server(controller: AppController, port: int):
 
     # The remembered (or --project) project is known before any runtime exists: settings and secrets must
     # open right away, e.g. to enter the key a failed auto-start is missing.
-    server = DashboardServer(None, host="127.0.0.1", port=port, live=False, controller=controller,
+    server = DashboardServer(None, host=DASHBOARD_HOST, port=port, live=False, controller=controller,
                              project_root=controller.project)
     controller.server = server
     return server
@@ -107,7 +107,8 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"loopback port (default {DEFAULT_PORT}; 0 = any free port)")
+    parser.add_argument("--port", type=int, default=DASHBOARD_PORT,
+                        help=f"loopback port (default {DASHBOARD_PORT}; 0 = any free port)")
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
     parser.add_argument("--verbose", "-v", action="store_true")
@@ -119,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     controller.export_secrets()  # saved keys are in effect (and shown as set) before any runtime starts
     if args.project is not None:
         root = args.project.expanduser().resolve()
-        if not (root / ".git").exists():
+        if not is_git_root(root):
             print(f"error: {root} is not a git repository root", file=sys.stderr)
             return 2
         controller.project = root
