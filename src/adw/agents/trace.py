@@ -6,7 +6,7 @@ One JSONL file per run and agent, ``<trace_dir>/<run>/<address>.jsonl``, with on
     completion   step, text, tool_calls, stop_reason, model, usage, usd, latency_ms   (turn-loop providers)
     tool_result  step, call_id, name, arguments, result, is_error, latency_ms
     retry        provider, attempt, delay_s, error
-    turn_end     outcome (submitted | error | usage_limit | provider_unavailable), usage, usd, error, elapsed_ms
+    turn_end     outcome (one of the ``OUTCOME_*`` values), usage, usd, error, elapsed_ms
     audit        tool, target                                                       (write-capable tool calls)
 
 What is never written: environment variables, provider objects or headers, whole request objects, the system
@@ -34,10 +34,27 @@ from adw.llm.base import Completion
 log = logging.getLogger(__name__)
 
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_SUFFIX = ".jsonl"  # of the file of one agent
+_DIR_MODE = 0o700  # of the directory of a run: prompts and tool results are the operator's alone
+_DIGEST_CHARS = 16  # hex characters of the system prompt's hash a record carries
+_KIND = "k"  # the key of a record that says which event it is; its values:
+_TURN_START = "turn_start"
+_COMPLETION = "completion"
+_TOOL_RESULT = "tool_result"
+_RETRY = "retry"
+_TURN_END = "turn_end"
+_AUDIT = "audit"
+# ``outcome`` of a turn_end record
+OUTCOME_SUBMITTED = "submitted"
+OUTCOME_ERROR = "error"
+OUTCOME_USAGE_LIMIT = "usage_limit"
+OUTCOME_PROVIDER_UNAVAILABLE = "provider_unavailable"
+OUTCOME_PROVIDER_EXHAUSTED = "provider_exhausted"
+OUTCOME_TURN_LIMIT = "turn_limit"
 
 
 def system_digest(system: str) -> str:
-    return hashlib.sha256(system.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(system.encode("utf-8")).hexdigest()[:_DIGEST_CHARS]
 
 
 class TraceWriter:
@@ -52,12 +69,16 @@ class TraceWriter:
             return NULL_TURN
         return TurnTrace(self, run, agent, fields)
 
+    def audit(self, run: str, agent: str, tool: str, target: str) -> None:
+        """Record a call of a write-capable tool: which tool, and the path or command it was given."""
+        self.write(run, agent, {_KIND: _AUDIT, "tool": tool, "target": target})
+
     def write(self, run: str, agent: str, record: dict[str, Any]) -> None:
         if not SAFE_RUN_ID.fullmatch(run):
             return
-        path = self.root / run / (UNSAFE.sub("_", agent) + ".jsonl")
+        path = self.root / run / (UNSAFE.sub("_", agent) + _SUFFIX)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
             line = json.dumps({"ts": utc_now(), "run": run, "agent": agent, **record}, ensure_ascii=False, default=str)
             if self._redact is not None:
                 line = self._redact(line)
@@ -76,14 +97,14 @@ class TurnTrace:
         self.agent = agent
         self._base = {"turn": fields.pop("turn", None), "work_item": fields.pop("work_item", None) or None}
         self._started = time.monotonic()
-        self._emit("turn_start", **fields)
+        self._emit(_TURN_START, **fields)
 
     def _emit(self, kind: str, **data: Any) -> None:
-        self.writer.write(self.run, self.agent, {"k": kind, **self._base, **data})
+        self.writer.write(self.run, self.agent, {_KIND: kind, **self._base, **data})
 
     def completion(self, step: int, completion: Completion, usd: float, latency_ms: int) -> None:
         u = completion.usage
-        self._emit("completion", step=step, text=completion.text,
+        self._emit(_COMPLETION, step=step, text=completion.text,
                    tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in completion.tool_calls],
                    stop_reason=completion.stop_reason, model=completion.model,
                    usage={"input": u.input_tokens, "output": u.output_tokens, "cache_write": u.cache_write_tokens,
@@ -92,14 +113,14 @@ class TurnTrace:
 
     def tool(self, step: int, call_id: str | None, name: str, arguments: Any, result: str, is_error: bool,
              latency_ms: int) -> None:
-        self._emit("tool_result", step=step, call_id=call_id, name=name, arguments=arguments, result=result,
+        self._emit(_TOOL_RESULT, step=step, call_id=call_id, name=name, arguments=arguments, result=result,
                    is_error=is_error, latency_ms=latency_ms)
 
     def retry(self, provider: str, attempt: int, delay_s: float, error: str) -> None:
-        self._emit("retry", provider=provider, attempt=attempt, delay_s=delay_s, error=error)
+        self._emit(_RETRY, provider=provider, attempt=attempt, delay_s=delay_s, error=error)
 
     def end(self, outcome: str, usage: Usage, error: str | None = None) -> None:
-        self._emit("turn_end", outcome=outcome, usage={"input": usage.input_tokens, "output": usage.output_tokens},
+        self._emit(_TURN_END, outcome=outcome, usage={"input": usage.input_tokens, "output": usage.output_tokens},
                    usd=usage.usd, error=error, elapsed_ms=int((time.monotonic() - self._started) * 1000))
 
 
