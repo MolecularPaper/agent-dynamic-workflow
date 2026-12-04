@@ -14,10 +14,10 @@ SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 # *_AUTH*). With tools.sandbox.kind: none this is a courtesy filter only: a command runs as the same user and can
 # read this process's environment from /proc (docs/design/07-security-cost.md).
 SCRUB_WORDS = SECRET_HINTS + ("CREDENTIAL", "PASSWD", "PRIVATE", "AUTH")
-SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
+_SCRUB_NAMES = frozenset({"KUBECONFIG", "DATABASE_URL"})
 
 
 def is_scrubbed(name: str) -> bool:
     """Whether the variable ``name`` is kept out of the environment of commands and redacted in files."""
     upper = name.upper()
-    return upper in SCRUB_NAMES or any(word in upper for word in SCRUB_WORDS)
+    return upper in _SCRUB_NAMES or any(word in upper for word in SCRUB_WORDS)
