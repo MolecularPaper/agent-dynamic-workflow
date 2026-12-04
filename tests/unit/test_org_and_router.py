@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from adw.agents.schemas import OrgChange
-from adw.config import SetupError
 from adw.domain.org import ModelRequirement, OrgRegistry
 from adw.domain.seed import default_registry
+from adw.errors import SetupError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.router import ModelRouter, NoEligibleModel
 from adw.orchestration.dag import ready, validate_dag
