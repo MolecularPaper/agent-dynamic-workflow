@@ -158,7 +158,8 @@ def test_no_sandbox_runs_on_the_host():
 
 def test_a_docker_sandbox_needs_the_docker_cli(tmp_path, monkeypatch):
     from adw.agents.factory import build_runtime
-    from adw.config import AdwConfig, SetupError
+    from adw.config import AdwConfig
+    from adw.errors import SetupError
     from adw.messaging.memory_transport import InMemoryMessenger
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
