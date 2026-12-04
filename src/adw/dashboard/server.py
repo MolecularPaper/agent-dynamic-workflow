@@ -8,32 +8,20 @@ only, never values); ``/api/app/*`` is the desktop application's panel (project,
 The server can run without a runtime (the desktop app before a project is configured): the endpoints
 above that need one answer 409 until ``attach()`` is called.
 
-There is no authentication: the server binds to the loopback address by default and refuses
-requests whose ``Host`` is neither a loopback name, the bind address nor one of
-``dashboard.allowed_hosts`` (DNS rebinding); a wildcard bind (0.0.0.0, ::) therefore needs
-``allowed_hosts``. Actions require a JSON body, which browsers only send cross-origin after a CORS
-preflight that this server never answers. Reads have a side effect too (the first request for a run
-this process has not loaded fetches its history), so every ``/api/`` request a browser marks as coming
-from another site (``Sec-Fetch-Site: cross-site`` or ``same-site``, which a ``no-cors`` GET carries even
-though it has no ``Origin`` header) is refused with 403; the page's own requests are ``same-origin`` and
-non-browser clients send no such header.
+The checks a request passes before it reaches one of these endpoints are in ``guard.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
-import os
 import re
 import time
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import yaml
 from aiohttp import web
-from yarl import URL
 
 from adw.clock import utc_now
 from adw.config import (
@@ -47,6 +35,7 @@ from adw.config import (
 )
 from adw.dashboard import data
 from adw.dashboard.context import DashboardContext
+from adw.dashboard.guard import AccessGuard, host_of
 from adw.dashboard.jsonapi import errors_as_json, json_object
 from adw.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
 from adw.domain.envelope import SAFE_RUN_ID
@@ -59,30 +48,10 @@ from adw.resources import DASHBOARD_PAGE, packaged_text
 from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
-WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})
-SAME_SITE = frozenset({"", "same-origin", "none"})  # Sec-Fetch-Site values of the page's own requests and of curl
+_WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})  # bind addresses that listen on every interface
+# Path prefixes of the routes that call the runtime: the guard answers them 409 while none is attached.
+_NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
 GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
-
-
-def host_of(entry: str) -> str | None:
-    """The host name of an ``allowed_hosts`` entry, as ``request.url.host`` reports it: lowercase, without
-    scheme, port, path or IPv6 brackets. ``192.168.1.5:8765``, ``http://adw.example/`` and ``[::1]:8765``
-    are accepted; anything without a host is ``None``."""
-    text = entry.strip()
-    candidates = [text if "://" in text else f"//{text}"]
-    if "://" not in text and text.count(":") > 1 and not text.startswith("["):
-        candidates.append(f"//[{text}]")  # a bare IPv6 address, as `ip addr` prints it and dashboard.host takes it
-    for candidate in candidates:
-        try:
-            url = URL(candidate)
-        except ValueError:
-            continue
-        if url.host:
-            return url.host.lower()
-    return None
-
-
-NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
 
 
 class _ContextAttribute:
@@ -137,7 +106,8 @@ class DashboardServer:
         # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
         self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
         self._runner: web.AppRunner | None = None
-        self.app = web.Application(middlewares=[self._guard, errors_as_json])
+        guard = AccessGuard(self._context, needs_runtime=_NEEDS_RUNTIME)
+        self.app = web.Application(middlewares=[guard.middleware, errors_as_json])
         self.app.add_routes([
             web.get("/", self.index),
             web.get("/api/overview", self.overview),
@@ -179,7 +149,7 @@ class DashboardServer:
     async def start(self) -> str:
         if self._bad_hosts:
             raise SetupError(f"dashboard.allowed_hosts entries without a host name: {self._bad_hosts}")
-        if self.host in WILDCARD and not self.allowed_hosts:
+        if self.host in _WILDCARD and not self.allowed_hosts:
             raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
                              "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
                              "header is refused), or keep the loopback address")
@@ -197,7 +167,7 @@ class DashboardServer:
                              "may already serve it: stop it or set dashboard.port") from exc
         host, port = self._runner.addresses[0][:2]
         self.port = port
-        shown = self.allowed_hosts[0] if self.host in WILDCARD else host  # both without brackets or port
+        shown = self.allowed_hosts[0] if self.host in _WILDCARD else host  # both without brackets or port
         self.url = f"http://{'[' + shown + ']' if ':' in shown else shown}:{port}/"
         return self.url
 
@@ -205,44 +175,6 @@ class DashboardServer:
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
-
-    # ------------------------------------------------------------------ guard
-    @web.middleware
-    async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-        hostname = (request.url.host or "").lower()
-        if hostname not in LOOPBACK_HOSTS and hostname != self.host and hostname not in self.allowed_hosts:
-            return web.json_response({"error": f"unexpected Host {request.host!r}: add {hostname!r} to "
-                                               "dashboard.allowed_hosts"}, status=421)
-        site = request.headers.get("Sec-Fetch-Site", "").lower()
-        if request.path.startswith("/api/") and site not in SAME_SITE:
-            return web.json_response({"error": f"cross-site request refused (Sec-Fetch-Site: {site})"}, status=403)
-        if request.method == "POST" and request.content_type != "application/json":
-            return web.json_response({"error": "actions need a JSON body (Content-Type: application/json)"},
-                                     status=415)
-        if request.method == "POST" and (denied := self._network_action_denied(request)) is not None:
-            return denied
-        if self.rt is None and request.path.startswith(NEEDS_RUNTIME):
-            return web.json_response({"error": "the runtime is not running: choose a project and start it in the "
-                                               "app panel", "runtime_stopped": True}, status=409)
-        return await handler(request)
-
-    def _network_action_denied(self, request: web.Request) -> web.Response | None:
-        """On a dashboard bound to the network (no authentication otherwise) every action needs the token of
-        ``dashboard.token_env`` in ``X-ADW-Token``; without the variable the dashboard is read-only there. Runs
-        cost money (each may spend ``budget_usd``), ``answer`` can raise a budget and ``cancel`` stops work, so
-        an unauthenticated network client must not reach them. The loopback address and the desktop app are
-        the operator's own machine and need nothing."""
-        if self.host in LOOPBACK_HOSTS:
-            return None
-        expected = os.environ.get(self.token_env, "")
-        if not expected:
-            return web.json_response({"error": f"actions are read-only on a dashboard reachable from the network: set "
-                                               f"{self.token_env} on the host and send its value in X-ADW-Token, or "
-                                               "use the messenger", "token_required": True}, status=403)
-        given = request.headers.get("X-ADW-Token", "")
-        if not hmac.compare_digest(given.encode(), expected.encode()):
-            return web.json_response({"error": "X-ADW-Token is missing or wrong", "token_required": True}, status=403)
-        return None
 
     # ------------------------------------------------------------------ run list
     async def run_ids(self, force: bool = False) -> list[str]:
