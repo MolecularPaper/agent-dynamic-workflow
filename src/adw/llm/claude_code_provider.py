@@ -46,10 +46,13 @@ import base64
 import logging
 import os
 from collections.abc import Callable
+from http import HTTPStatus
 from typing import Any
 
 from adw.errors import SetupError
 from adw.llm.base import (
+    REJECTED_CREDENTIAL_STATUSES,
+    STOP_REFUSAL,
     AgentLoopOutcome,
     AgentLoopProvider,
     LLMError,
@@ -59,6 +62,7 @@ from adw.llm.base import (
     TransientLLMError,
     TurnLimitError,
     UsageLimitError,
+    is_retryable_status,
     pictures_of,
 )
 
@@ -68,6 +72,13 @@ SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connecto
 SKIP_VERSION_CHECK = "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"
 NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
 MAX_NUDGES = 2
+_TOOL_PREFIX = f"mcp__{SERVER}__"  # Claude Code's name for a tool of the ADW MCP server starts with it
+_FOREIGN_TOOLS_NAMED = 6  # how many foreign tools a warning lists by name
+_INIT_SUBTYPE = "init"  # the first system message of a session, which lists its tools
+_MAX_TURNS_SUBTYPE = "error_max_turns"  # result subtype of a session stopped at ``max_turns``
+_LIMIT_REJECTED = "rejected"  # ``rate_limit_info.status`` of a window that is over its limit
+# A failed turn with this API status met the plan limit: the run pauses (``UsageLimitError``), nothing is retried.
+_USAGE_LIMIT_STATUS = HTTPStatus.TOO_MANY_REQUESTS
 
 
 def _usage(raw: dict[str, Any] | None) -> TokenUsage:
@@ -80,9 +91,9 @@ def foreign_tools(message: Any) -> list[str]:
     """Tools in a session's init message that ADW did not give it (``[]`` for any other message). The built-in
     tools are off and the only MCP server is ADW's, so every tool of a session is ``mcp__adw__*``."""
     data = getattr(message, "data", None)
-    if getattr(message, "subtype", None) != "init" or not isinstance(data, dict):
+    if getattr(message, "subtype", None) != _INIT_SUBTYPE or not isinstance(data, dict):
         return []
-    return sorted(str(t) for t in data.get("tools") or [] if not str(t).startswith(f"mcp__{SERVER}__"))
+    return sorted(str(t) for t in data.get("tools") or [] if not str(t).startswith(_TOOL_PREFIX))
 
 
 def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
@@ -109,7 +120,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             self._warned.add(tuple(tools))
             log.warning("the Claude Code session carries %d tool(s) that ADW did not give it (%s%s): their definitions "
                         "cost input tokens on every model call. Check the MCP servers and plugins this host's Claude "
-                        "Code loads.", len(tools), ", ".join(tools[:6]), " ..." if len(tools) > 6 else "")
+                        "Code loads.", len(tools), ", ".join(tools[:_FOREIGN_TOOLS_NAMED]),
+                        " ..." if len(tools) > _FOREIGN_TOOLS_NAMED else "")
 
     def _server(self, handlers: list[ToolHandler]) -> Any:
         tools = []
@@ -128,7 +140,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         options = sdk.ClaudeAgentOptions(
             system_prompt=system,
             tools=[],  # no built-in Claude Code tools
-            allowed_tools=[f"mcp__{SERVER}__{h.spec.name}" for h in handlers],
+            allowed_tools=[_TOOL_PREFIX + h.spec.name for h in handlers],
             mcp_servers={SERVER: self._server(handlers)},
             model=model,
             max_turns=max_turns,
@@ -151,7 +163,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
                     limited = False
                     result = None
                     async for m in client.receive_response():
-                        if isinstance(m, sdk.RateLimitEvent) and m.rate_limit_info.status == "rejected":
+                        if isinstance(m, sdk.RateLimitEvent) and m.rate_limit_info.status == _LIMIT_REJECTED:
                             limited, limit_reset = True, m.rate_limit_info.resets_at
                         elif isinstance(m, sdk.ResultMessage):
                             result = m
@@ -165,9 +177,10 @@ class ClaudeCodeProvider(AgentLoopProvider):
                     # A "rejected" rate-limit event also accompanies turns that still succeeded (the window
                     # just went over its limit), so it only means a pause when the turn itself failed; a
                     # submission accepted before the limit hit is kept, the next turn meets the limit instead.
-                    if failed and not done() and (limited or (result is not None and result.api_error_status == 429)):
+                    at_limit = limited or (result is not None and result.api_error_status == _USAGE_LIMIT_STATUS)
+                    if failed and not done() and at_limit:
                         raise UsageLimitError("Claude usage limit reached", limit_reset, usage=usage, usd=usd)
-                    if result is not None and result.stop_reason == "refusal":
+                    if result is not None and result.stop_reason == STOP_REFUSAL:
                         raise RefusalError("request declined", usage=usage, usd=usd)
                     if result is not None and result.is_error and not done():
                         raise _result_error(result, usage, usd)
@@ -189,11 +202,12 @@ def _result_error(result: Any, usage: TokenUsage, usd: float | None) -> LLMError
     status = result.api_error_status or 0
     subtype = str(result.subtype or "")
     error = f"claude code {subtype}: {result.errors or result.result}"
-    if subtype == "error_max_turns":
+    if subtype == _MAX_TURNS_SUBTYPE:
         return TurnLimitError(error, usage=usage, usd=usd)
-    # 401/403: the login was rejected. Waiting for the operator (a cooldown) loses nothing; failing the turn
-    # for good would drop the message of an organization that has no other provider for its Management.
-    if status in (401, 403, 408, 409, 529) or status >= 500:
+    # Retried besides the statuses every provider retries: a rejected login (401/403). Waiting for the operator
+    # (a cooldown) loses nothing; failing the turn for good would drop the message of an organization that has
+    # no other provider for its Management.
+    if is_retryable_status(status, REJECTED_CREDENTIAL_STATUSES):
         return TransientLLMError(error, usage=usage, usd=usd)
     return LLMError(error, usage=usage, usd=usd)
 
