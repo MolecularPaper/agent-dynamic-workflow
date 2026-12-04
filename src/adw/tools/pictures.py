@@ -31,6 +31,26 @@ MAX_FILE = 64 * 1024 * 1024  # a file larger than this is not read at all
 MAX_REDUCTION = 8
 COLUMNS, ROWS = 32, 18
 LETTERS = "abcdefghijkl"
+_PPM = "ppm"  # the kinds ``kind_of`` names that are decoded here; every other kind is a media type
+_PNG = "png"
+_PNG_MEDIA_TYPE = "image/png"
+_PPM_MAGIC = b"P6"
+_PPM_FIELDS = 4  # of the PPM header: magic, width, height, maximum value
+_CHANNEL_MAX = 255  # the maximum value of a channel of 8 bits
+_BIT_DEPTH = 8  # bits a channel: the only depth read and written here
+# PNG: the types of the chunks read and written, and the layout and size of the header chunk's body
+_IHDR, _PLTE, _IDAT, _IEND = b"IHDR", b"PLTE", b"IDAT", b"IEND"
+_IHDR_LAYOUT = ">IIBBBBB"  # width, height, bit depth, colour type, compression, filter, interlace
+_IHDR_SIZE = 13
+# PNG colour types, and the channels a pixel of each has
+_GREY, _TRUECOLOUR, _INDEXED, _GREY_ALPHA, _TRUECOLOUR_ALPHA = 0, 2, 3, 4, 6
+_CHANNELS = {_GREY: 1, _TRUECOLOUR: 3, _INDEXED: 1, _GREY_ALPHA: 2, _TRUECOLOUR_ALPHA: 4}
+# PNG row filters
+_FILTER_NONE, _FILTER_SUB, _FILTER_UP, _FILTER_AVERAGE, _FILTER_PAETH = 0, 1, 2, 3, 4
+_PALETTE_BYTES = 768  # a full palette: 256 entries of three bytes
+_COMPRESSION_LEVEL = 6  # zlib level of the pixels of a PNG written here
+_SAMPLE_COLUMNS, _SAMPLE_ROWS = 256, 144  # at most this many pixels a row and a column are counted
+_CELL_SAMPLES = 4  # pixels along each side of a cell of the map that vote for its colour
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # A Worker that was shown the broken frame reported "rendering verified: 6564 distinct colours".
 JUDGE = ("Say what it shows (which shapes, where) and compare that with what was to be drawn: the number of colours "
@@ -43,10 +63,10 @@ class PictureError(ValueError):
 
 def kind_of(data: bytes) -> str | None:
     """``ppm``, ``png`` or the media type of a format that is passed on as it is; None for anything else."""
-    if data[:2] == b"P6" and data[2:3].isspace():
-        return "ppm"
+    if data[:2] == _PPM_MAGIC and data[2:3].isspace():
+        return _PPM
     if data[:8] == PNG_SIGNATURE:
-        return "png"
+        return _PNG
     if data[:3] == b"\xff\xd8\xff":
         return "image/jpeg"
     if data[:6] in (b"GIF87a", b"GIF89a"):
@@ -60,7 +80,7 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
     """Width, height and RGB bytes of a binary PPM (P6, 8 bits a channel; comments are allowed in the header)."""
     fields: list[bytes] = []
     pos = 0
-    while len(fields) < 4:
+    while len(fields) < _PPM_FIELDS:
         while pos < len(data) and data[pos:pos + 1].isspace():
             pos += 1
         if data[pos:pos + 1] == b"#":
@@ -78,7 +98,7 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
         width, height, top = int(fields[1]), int(fields[2]), int(fields[3])
     except ValueError:
         raise PictureError("the PPM header does not hold a width, a height and a maximum value") from None
-    if fields[0] != b"P6" or top != 255:
+    if fields[0] != _PPM_MAGIC or top != _CHANNEL_MAX:
         raise PictureError(f"only binary PPM with 8 bits a channel is read (P6 with maximum 255), not {fields[0].decode('ascii', 'replace')} with {top}")
     size = width * height * 3
     if width <= 0 or height <= 0 or width * height > MAX_PIXELS or len(data) - pos < size:
@@ -87,18 +107,18 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
 
 
 def _unfilter(kind: int, line: bytes, prior: bytes, step: int) -> bytes:
-    if kind == 0:
+    if kind == _FILTER_NONE:
         return line
-    if kind == 2:
+    if kind == _FILTER_UP:
         return bytes((a + b) & 255 for a, b in zip(line, prior, strict=True))
     out = bytearray(line)
-    if kind == 1:
+    if kind == _FILTER_SUB:
         for i in range(step, len(out)):
             out[i] = (out[i] + out[i - step]) & 255
-    elif kind == 3:
+    elif kind == _FILTER_AVERAGE:
         for i in range(len(out)):
             out[i] = (out[i] + (((out[i - step] if i >= step else 0) + prior[i]) >> 1)) & 255
-    elif kind == 4:
+    elif kind == _FILTER_PAETH:
         for i in range(len(out)):
             a, b, c = (out[i - step], prior[i], prior[i - step]) if i >= step else (0, prior[i], 0)
             p = a + b - c
@@ -125,19 +145,19 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
         length, kind = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + length]
         pos += 12 + length
-        if kind == b"IHDR" and len(body) == 13:
-            header = struct.unpack(">IIBBBBB", body)
-        elif kind == b"PLTE":
+        if kind == _IHDR and len(body) == _IHDR_SIZE:
+            header = struct.unpack(_IHDR_LAYOUT, body)
+        elif kind == _PLTE:
             palette = body
-        elif kind == b"IDAT":
+        elif kind == _IDAT:
             packed.append(body)
-        elif kind == b"IEND":
+        elif kind == _IEND:
             break
     if header is None:
         raise PictureError("the PNG has no header")
     width, height, depth, colour, _, _, interlace = header
-    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
-    if depth != 8 or channels is None or interlace:
+    channels = _CHANNELS.get(colour)
+    if depth != _BIT_DEPTH or channels is None or interlace:
         raise PictureError(f"a PNG of this kind is not decoded here (bit depth {depth}, colour type {colour}, interlace {interlace})")
     if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
         raise PictureError(f"the PNG says {width}x{height} pixels")
@@ -154,14 +174,14 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
         prior = _unfilter(raw[start], raw[start + 1:start + 1 + stride], prior, channels)
         rows.append(prior)
     pixels = b"".join(rows)
-    if colour == 2:
+    if colour == _TRUECOLOUR:
         return width, height, pixels
-    if colour == 6:
+    if colour == _TRUECOLOUR_ALPHA:
         return width, height, _interleave(pixels[0::4], pixels[1::4], pixels[2::4])
-    if colour == 3:
-        table = palette + bytes(768 - len(palette))
+    if colour == _INDEXED:
+        table = palette + bytes(_PALETTE_BYTES - len(palette))
         return width, height, _interleave(pixels.translate(table[0::3]), pixels.translate(table[1::3]), pixels.translate(table[2::3]))
-    grey = pixels if colour == 0 else pixels[0::2]
+    grey = pixels if colour == _GREY else pixels[0::2]
     return width, height, _interleave(grey, grey, grey)
 
 
@@ -172,8 +192,8 @@ def encode_png(width: int, height: int, rgb: bytes) -> bytes:
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
-    return (PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    return (PNG_SIGNATURE + chunk(_IHDR, struct.pack(_IHDR_LAYOUT, width, height, _BIT_DEPTH, _TRUECOLOUR, 0, 0, 0))
+            + chunk(_IDAT, zlib.compress(raw, _COMPRESSION_LEVEL)) + chunk(_IEND, b""))
 
 
 def reduce(width: int, height: int, rgb: bytes, factor: int) -> tuple[int, int, bytes]:
@@ -196,7 +216,7 @@ def describe(name: str, width: int, height: int, rgb: bytes) -> str:
     """The picture in words a model without eyes can use: its size, its colours by area, and a map of letters
     that shows where each colour is."""
     stride = width * 3
-    step = max(1, width // 256, height // 144)
+    step = max(1, width // _SAMPLE_COLUMNS, height // _SAMPLE_ROWS)
     seen: Counter[bytes] = Counter()
     for y in range(0, height, step):
         line = rgb[y * stride:(y + 1) * stride]
@@ -216,9 +236,9 @@ def describe(name: str, width: int, height: int, rgb: bytes) -> str:
         for column in range(columns):
             left, right = column * width // columns, max((column + 1) * width // columns, column * width // columns + 1)
             votes: Counter[int] = Counter()
-            for y in range(top, bottom, max(1, (bottom - top) // 4)):
+            for y in range(top, bottom, max(1, (bottom - top) // _CELL_SAMPLES)):
                 base = y * stride
-                votes.update(_group(rgb[base + x * 3:base + x * 3 + 3]) for x in range(left, right, max(1, (right - left) // 4)))
+                votes.update(_group(rgb[base + x * 3:base + x * 3 + 3]) for x in range(left, right, max(1, (right - left) // _CELL_SAMPLES)))
             cells.append(letters.get(votes.most_common(1)[0][0], "."))
         lines.append("".join(cells))
     legend = ", ".join(f"{letter} #{typical[group].hex()} {100 * area[group] / total:.0f}%" for group, letter in letters.items())
@@ -240,18 +260,18 @@ def view(file: Path, name: str) -> str:
     if kind is None:
         return (f"error: {name} is not a picture this tool reads (PPM P6, PNG, JPEG, GIF, WebP). "
                 f"Its first bytes are {data[:8]!r}.")
-    if kind not in ("ppm", "png"):
+    if kind not in (_PPM, _PNG):
         if len(data) > MAX_BYTES:
             return (f"error: {name} is {len(data):,} bytes; a {kind} file is shown as it is up to {MAX_BYTES:,} bytes. "
                     "Write the picture as PPM or PNG (those are reduced here) or make it smaller.")
         return ToolOutput(f"{name}: a {kind} file of {len(data):,} bytes. It is attached; this format is not described in "
                           "text here.", [Picture(kind, data)])
     try:
-        width, height, rgb = read_ppm(data) if kind == "ppm" else read_png(data)
+        width, height, rgb = read_ppm(data) if kind == _PPM else read_png(data)
     except PictureError as exc:
-        if kind == "png" and len(data) <= MAX_BYTES:  # a PNG of a rarer kind: the model can still look at it
+        if kind == _PNG and len(data) <= MAX_BYTES:  # a PNG of a rarer kind: the model can still look at it
             return ToolOutput(f"{name}: a PNG of {len(data):,} bytes. It is attached; it is not described in text here "
-                              f"({exc}).", [Picture("image/png", data)])
+                              f"({exc}).", [Picture(_PNG_MEDIA_TYPE, data)])
         return f"error: {name}: {exc}"
     text = describe(name, width, height, rgb)
     factor = 1
@@ -259,7 +279,7 @@ def view(file: Path, name: str) -> str:
         factor += 1
     while True:
         w, h, pixels = reduce(width, height, rgb, factor)
-        encoded = data if kind == "png" and factor == 1 else encode_png(w, h, pixels)
+        encoded = data if kind == _PNG and factor == 1 else encode_png(w, h, pixels)
         if len(encoded) <= MAX_BYTES or factor >= MAX_REDUCTION:
             break
         factor += 1
@@ -267,4 +287,4 @@ def view(file: Path, name: str) -> str:
         return (f"{text}\nThe picture itself is not attached: reduced to {w}x{h} it still takes {len(encoded):,} bytes "
                 f"(limit {MAX_BYTES:,}). Judge from the description, or render a smaller picture.")
     how = f", reduced to {w}x{h} (every {factor}th pixel)" if factor > 1 else ""
-    return ToolOutput(f"{text}\nThe picture is attached{how}. {JUDGE}", [Picture("image/png", encoded)])
+    return ToolOutput(f"{text}\nThe picture is attached{how}. {JUDGE}", [Picture(_PNG_MEDIA_TYPE, encoded)])
