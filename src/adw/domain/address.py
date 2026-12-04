@@ -54,6 +54,17 @@ def worker_address(dept_id: str, team_id: str, worker_id: str) -> str:
     return _address(KIND_WORKER, dept_id, team_id, worker_id)
 
 
+def team_unit(dept_id: str, team_id: str) -> str:
+    """``develop/backend``: the unit of a team, as its Leader's address and a WORKER_PROPOSAL name it."""
+    return _UNIT_SEPARATOR.join((dept_id, team_id))
+
+
+def team_of(unit: str) -> tuple[str, str]:
+    """``("develop", "backend")`` for ``develop/backend``. ValueError when the unit does not name a team."""
+    dept_id, team_id = unit.split(_UNIT_SEPARATOR)
+    return dept_id, team_id
+
+
 def kind_of(address: str) -> str:
     """``ldr`` for ``ldr:develop/backend``; a one-word address is its own kind."""
     return address.split(_KIND_SEPARATOR, 1)[0]
