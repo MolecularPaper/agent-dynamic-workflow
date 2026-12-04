@@ -37,24 +37,15 @@ from adw.domain.address import (
     USER,
     kind_of,
 )
-from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, StoredMessage, Usage
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from adw.domain.org import AgentSpec, OrgRegistry, Role
-from adw.domain.work import (
-    BUDGET_QUESTION,
-    REDELIVER_STATUS,
-    RunView,
-)
+from adw.domain.work import BUDGET_QUESTION, REDELIVER_STATUS, RunView
 from adw.gitops.pr import PullRequestCreator
 from adw.gitops.service import GitService
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
-from adw.orchestration.context import (
-    BudgetPaused,
-    RunCancelled,
-    RunContext,
-    new_run_id,
-    resume_wait_reason,
-)
+from adw.orchestration.commands import UserCommands
+from adw.orchestration.context import BudgetPaused, RunCancelled, RunContext
 from adw.orchestration.delivery import CheckResult, Delivery
 from adw.orchestration.department import ManagerAgent, PlannerAgent
 from adw.orchestration.director import DirectorAgent
@@ -127,6 +118,7 @@ class Runtime:
         self._failures = FailurePolicy(self)
         self._orgs = OrgOperations(config=config, git=git, router=router)
         self.delivery = Delivery(config=config, git=git, pr_creator=pr_creator)
+        self._commands = UserCommands(self)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, *, auto_resume: bool | None = None) -> None:
@@ -562,7 +554,7 @@ class Runtime:
     async def cleanup_run(self, ctx: RunContext) -> None:
         await self.delivery.cleanup_run(ctx)
 
-    # ------------------------------------------------------------------ resume / commands
+    # ------------------------------------------------------------------ resume
     async def resume(self, run: str, *, lift_limit: bool = False) -> int:
         """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
         history this process already holds is used as is, so running handlers are not disturbed. An explicit
@@ -593,18 +585,6 @@ class Runtime:
                 self._enqueue(stored)
         return len(dead)
 
-    async def redeliver_command(self, run: str, message_id: str | None = None) -> str:
-        count = await self.redeliver(run, message_id)
-        if not count:
-            return (f"message `{message_id}` of run `{run}` is not an undeliverable message" if message_id
-                    else f"run `{run}` has no undeliverable messages")
-        return f"redelivered {count} message(s) of run `{run}`"
-
-    async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
-        count = await self.resume(run, lift_limit=lift_limit)
-        reason = resume_wait_reason(await self.view(run), count)
-        return f"re-dispatched {count} pending messages of run `{run}`" + (f" ({reason})" if reason else "")
-
     async def resume_pending(self, run: str) -> int:
         """Queue the run's unprocessed messages again, except its dead letters (a message that failed on every
         attempt is not retried by a restart or a provider's return: that would repeat the failure, and its
@@ -615,21 +595,6 @@ class Runtime:
             if stored.envelope.id not in self._inflight:
                 self._enqueue(stored)
         return len(pending)
-
-    async def start_run(self, base_branch: str, instruction: str, requested_by: str = USER) -> str:
-        run = new_run_id()
-        await self.git.rev(base_branch)  # fail fast on unknown branches
-        # base_branch stays the revision as given: _build_context creates the run branch from it (`git branch`
-        # resolves `origin/feature` but not a bare `feature` without a local branch). pr_base is the branch
-        # name the PR API wants, resolved here so an impossible PR base fails before the DIRECTIVE is posted.
-        pr_base = await self.delivery.pr_base(base_branch)
-        # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
-        # final push (with the host's git credentials) must not follow it to another server (deliver).
-        remote_url = await self.git.remote_url(self.cfg.git.remote)
-        await self.send(run, MsgType.DIRECTIVE, USER, DIRECTOR, summary=instruction[:SUMMARY_CHARS],
-                        payload={"instruction": instruction, "base_branch": base_branch, "pr_base": pr_base,
-                                 "requested_by": requested_by, "remote_url": remote_url})
-        return run
 
     async def _ensure_loaded(self, run: str) -> None:
         """Fetch a run's history from the messenger once per process when this process does not hold
@@ -650,43 +615,21 @@ class Runtime:
         await self._ensure_loaded(run)
         return await self.view(run)
 
+    # ------------------------------------------------------------------ user commands
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str = USER) -> str:
+        return await self._commands.start_run(base_branch, instruction, requested_by)
+
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
-        if budget_usd is not None and not (math.isfinite(budget_usd) and budget_usd > 0):
-            raise ValueError(f"budget_usd must be a positive amount, not {budget_usd!r}")
-        runs = [run] if run else await self.messenger.list_runs()  # the Discord messenger lists run threads only
-        for i, candidate in enumerate(reversed(runs)):
-            # Only the named or newest run is fetched from the server; older runs are checked in the
-            # cache, since loading a run's history scans the whole guild.
-            view = await (self.loaded_view(candidate) if i == 0 else self.view(candidate))
-            open_q = view.open_questions()
-            if open_q:
-                q = open_q[-1]
-                payload: dict[str, Any] = {"text": text}
-                if budget_usd:
-                    payload["approve_budget_usd"] = budget_usd
-                await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=q.id,
-                                summary=text[:SUMMARY_CHARS], payload=payload)
-                if budget_usd and q.payload.get("kind") == BUDGET_QUESTION:
-                    # Older ledgers hold duplicate budget questions (asked by two mailboxes at once): one
-                    # approval answers them all, or the run stays "paused on budget" behind the other.
-                    for other in view.open_questions(kind=BUDGET_QUESTION):
-                        if other.id != q.id:
-                            await self.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=other.id,
-                                            summary=f"covered by the budget approval of question {q.id}",
-                                            payload={"text": f"covered by the approval of question {q.id}"})
-                return f"answer recorded for run `{candidate}`"
-        return "no open question" if run else ("no open question in the latest run "
-                                              f"({runs[-1] if runs else 'none'}); pass run:<id> for another run")
+        return await self._commands.answer(run, text, budget_usd)
 
     async def cancel(self, run: str) -> str:
-        await self.loaded_view(run)
-        await self.send(run, MsgType.CANCEL, USER, DIRECTOR, summary="cancelled by user")
-        return f"run `{run}` cancelled"
+        return await self._commands.cancel(run)
 
     async def status(self, run: str | None) -> str:
-        from adw.orchestration.status import render_status
+        return await self._commands.status(run)
 
-        runs = [run] if run else (await self.messenger.list_runs())[-1:]
-        if not runs:
-            return "no runs"
-        return render_status(await self.loaded_view(runs[0]))
+    async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
+        return await self._commands.resume_command(run, lift_limit=lift_limit)
+
+    async def redeliver_command(self, run: str, message_id: str | None = None) -> str:
+        return await self._commands.redeliver_command(run, message_id)
