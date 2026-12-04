@@ -1,11 +1,13 @@
 """Regressions of the adversarial architecture audit (stage 4): the messenger factory, organization changes
 committed before they are visible, the Management model checked by provider kind, and the usage-limit
-contract of the turn loop."""
+contract of the turn loop. Also the import rule of CLAUDE.md: no re-exports."""
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +86,69 @@ async def test_usage_limit_in_the_turn_loop_pauses_like_the_agent_loop():
     with pytest.raises(UsageLimitReached) as info:
         await ex.run(agent="a", model="claude-opus-5-5", system="s", prompt="p", output=ReviewDecision)
     assert info.value.resets_at == 1234.5 and info.value.usage is not None
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+_FIRST_PARTY = {"adw": _ROOT / "src" / "adw", "tests": _ROOT / "tests"}
+
+
+def _module_file(module: str) -> Path | None:
+    """The source file of a first-party module, or None for anything else."""
+    top, *rest = module.split(".")
+    if top not in _FIRST_PARTY:
+        return None
+    base = _FIRST_PARTY[top].joinpath(*rest)
+    return next((c for c in (base.with_suffix(".py"), base / "__init__.py") if c.is_file()), None)
+
+
+def _defined_names(path: Path) -> set[str]:
+    """Names the module binds itself at module level: definitions and assignments, not imports."""
+    names: set[str] = set()
+
+    def visit(body: list[ast.stmt]) -> None:
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+                for field in ("body", "orelse", "finalbody"):
+                    visit(getattr(node, field, []))
+                for handler in getattr(node, "handlers", []):
+                    visit(handler.body)
+
+    visit(ast.parse(path.read_text(encoding="utf-8")).body)
+    return names
+
+
+def test_names_are_imported_from_the_module_that_defines_them():
+    """``from adw.x import Y`` names the module that defines ``Y``, and ``__all__`` lists only a module's own
+    names (CLAUDE.md: no re-exports)."""
+    defined: dict[Path, set[str]] = {}
+    violations: list[str] = []
+    for top, base in _FIRST_PARTY.items():
+        for path in sorted(base.rglob("*.py")):
+            where = path.relative_to(_ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.ImportFrom) and node.level == 0 and node.module):
+                    continue
+                target = _module_file(node.module)
+                if target is None:
+                    continue
+                own = defined.setdefault(target, _defined_names(target))
+                for alias in node.names:
+                    is_submodule = _module_file(f"{node.module}.{alias.name}") is not None
+                    if not is_submodule and alias.name not in own:
+                        violations.append(f"{where}:{node.lineno}: {alias.name} is not defined in {node.module}")
+            if top != "adw":
+                continue
+            own = defined.setdefault(path, _defined_names(path))
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
+                    listed = [e.value for e in getattr(node.value, "elts", []) if isinstance(e, ast.Constant)]
+                    violations += [f"{where}:{node.lineno}: __all__ lists {name}, defined elsewhere"
+                                   for name in listed if name not in own]
+    assert violations == []
