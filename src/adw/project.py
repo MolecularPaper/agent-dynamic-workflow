@@ -6,9 +6,14 @@ import json
 from importlib import resources
 from pathlib import Path
 
-from adw.config import CONFIG_PATH
+from adw.config import CONFIG_PATH, MODELS_PATH
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.seed import default_registry
+
+# Files no Worker may change (the file tools refuse them and commit_all restores them): organization changes
+# go through HR and the Director, and the configuration (command allow list, sandbox, checks) and the model
+# catalog (prices, scores) are the operator's.
+RUNTIME_OWNED_PATHS = (REGISTRY_PATH, CONFIG_PATH, MODELS_PATH)
 
 
 def is_git_root(path: Path) -> bool:
