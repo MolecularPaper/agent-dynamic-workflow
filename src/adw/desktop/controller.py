@@ -26,12 +26,12 @@ from adw.project import init_project, is_git_root
 from adw.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
-_SERVE = "serve"  # mode: agents run in this process
-_OBSERVE = "observe"  # mode: only read and post messages (agents run in `adw serve`)
-_MODES = (_SERVE, _OBSERVE)
-_STOPPED = "stopped"  # states of the runtime, as the page reads them from the status
+SERVE = "serve"  # mode: agents run in this process
+OBSERVE = "observe"  # mode: only read and post messages (agents run in `adw serve`)
+_MODES = (SERVE, OBSERVE)
+STOPPED = "stopped"  # states of the runtime, as the page reads them from the status
 _STARTING = "starting"
-_RUNNING = "running"
+RUNNING = "running"
 _STOPPING = "stopping"
 _ERROR = "error"
 
@@ -44,7 +44,7 @@ class AppController:
         self._messenger_factory = messenger_factory or self._discord_messenger
         self.project: Path | None = None
         self.auto_start = True
-        self.mode = _SERVE
+        self.mode = SERVE
         self.server: Any = None  # DashboardServer, attached by the app
         self.window: Any = None  # pywebview window, for the native folder dialog
         self.runtime: Any = None
@@ -54,7 +54,7 @@ class AppController:
         self._kept: tuple[str, Any] | None = None
         self._messenger_key: str | None = None
         self._log_handler: Any = None
-        self.state = _STOPPED
+        self.state = STOPPED
         self.error: str | None = None
         self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
         self.created: list[str] = []  # files init_project created for the current project
@@ -147,7 +147,7 @@ class AppController:
         """Default messenger factory: the transport named by ``messenger.type`` (Discord in production)."""
         from adw.messaging.factory import build_messenger
 
-        return build_messenger(cfg, observe_only=mode != _SERVE, project_root=self.project)
+        return build_messenger(cfg, observe_only=mode != SERVE, project_root=self.project)
 
     async def _drop_kept(self) -> None:
         kept, self._kept = self._kept, None
@@ -193,8 +193,8 @@ class AppController:
                 await self._drop_kept()
                 messenger = self._messenger_factory(cfg, self.mode)
             self._kept, self._messenger_key = None, key
-            runtime = build_app(self.project, messenger, cfg, serve=self.mode == _SERVE)
-            if self.mode == _SERVE:
+            runtime = build_app(self.project, messenger, cfg, serve=self.mode == SERVE)
+            if self.mode == SERVE:
                 await runtime.start()
             else:
                 await messenger.observe()
@@ -207,11 +207,11 @@ class AppController:
             await self._close_quietly(messenger)
             return
         self.runtime, self.messenger = runtime, messenger
-        self.state, self.error = _RUNNING, None
+        self.state, self.error = RUNNING, None
         self.auto_start = True
         self.save_state()
         if self.server is not None:
-            self.server.attach(runtime, live=self.mode == _SERVE)
+            self.server.attach(runtime, live=self.mode == SERVE)
 
     @staticmethod
     async def _close_quietly(messenger) -> None:
@@ -236,14 +236,14 @@ class AppController:
                 runtime, messenger = self.runtime, self.messenger
                 self.runtime = self.messenger = None
                 try:
-                    if self.mode == _SERVE:
+                    if self.mode == SERVE:
                         await runtime.stop()
                     await messenger.close()
                 except Exception as exc:  # noqa: BLE001
                     log.warning("runtime stop: %s", exc)
                 if getattr(messenger, "reusable", False) and self._messenger_key is not None:
                     self._kept = (self._messenger_key, messenger)
-            self.state, self.error = _STOPPED, None
+            self.state, self.error = STOPPED, None
         return self.status()
 
     async def restart_runtime(self) -> dict[str, Any]:
