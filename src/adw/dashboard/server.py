@@ -14,14 +14,12 @@ The checks a request passes before it reaches one of these endpoints are in ``gu
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 from aiohttp import web
 
-from adw.clock import utc_now
 from adw.config import (
     CONFIG_PATH,
     DASHBOARD_HOST,
@@ -35,21 +33,16 @@ from adw.dashboard import data
 from adw.dashboard.context import DashboardContext
 from adw.dashboard.guard import AccessGuard, host_of
 from adw.dashboard.jsonapi import errors_as_json, json_object
+from adw.dashboard.routes_pages import PageRoutes
 from adw.dashboard.run_list import RunList
 from adw.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
-from adw.domain.org import REGISTRY_PATH, OrgRegistry
-from adw.domain.seed import default_registry
-from adw.domain.work import USAGE_LIMIT_PAUSE
 from adw.errors import SetupError
-from adw.gitops import naming
-from adw.resources import DASHBOARD_PAGE, packaged_text
 from adw.secrets import SecretStore, secret_names
 
 log = logging.getLogger(__name__)
 _WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})  # bind addresses that listen on every interface
 # Path prefixes of the routes that call the runtime: the guard answers them 409 while none is attached.
 _NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
-GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
 
 
 class _ContextAttribute:
@@ -95,17 +88,16 @@ class DashboardServer:
         self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
         self.url: str | None = None
         self.run_list = RunList(self._context)
-        # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
-        self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
+        self._pages = PageRoutes(self._context, self.run_list)
         self._runner: web.AppRunner | None = None
         guard = AccessGuard(self._context, needs_runtime=_NEEDS_RUNTIME)
         self.app = web.Application(middlewares=[guard.middleware, errors_as_json])
         self.app.add_routes([
-            web.get("/", self.index),
-            web.get("/api/overview", self.overview),
-            web.get("/api/runs/{run}", self.run),
-            web.get("/api/org", self.org),
-            web.get("/api/models", self.models),
+            web.get("/", self._pages.index),
+            web.get("/api/overview", self._pages.overview),
+            web.get("/api/runs/{run}", self._pages.run),
+            web.get("/api/org", self._pages.org),
+            web.get("/api/models", self._pages.models),
             web.post("/api/runs", self.start_run),
             web.post("/api/runs/refresh", self.refresh_runs),
             web.post("/api/runs/{run}/answer", self.answer),
@@ -129,13 +121,13 @@ class DashboardServer:
         """Serve ``runtime`` from now on (desktop app: the runtime was started after the server)."""
         self.rt, self.live = runtime, live
         self.project_root = Path(runtime.git.repo)
-        self.run_list.reset()
-        self._summaries.clear()  # rows cached from a previous runtime (another project or messenger)
+        self.run_list.reset()  # the list and the rows of a previous runtime (another project or messenger)
+        self._pages.reset()
 
     def detach(self) -> None:
         self.rt = None
         self.run_list.reset()
-        self._summaries.clear()
+        self._pages.reset()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
@@ -167,102 +159,6 @@ class DashboardServer:
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
-
-    # ------------------------------------------------------------------ pages
-    async def index(self, request: web.Request) -> web.Response:
-        html = packaged_text(DASHBOARD_PAGE)
-        # Not framable: inside a foreign page's iframe the page's own /api/ calls are same-origin, so the
-        # Sec-Fetch-Site guard would not see them and a single misdirected click could run an action.
-        return web.Response(text=html, content_type="text/html", charset="utf-8",
-                            headers={"Content-Security-Policy": "frame-ancestors 'none'",
-                                     "X-Frame-Options": "DENY"})
-
-    def _health(self) -> dict[str, Any]:
-        return self.rt.health() if self.live else {"live": False}
-
-    @staticmethod
-    def _paused_providers(health: dict[str, Any]) -> dict[str, tuple[str, str]]:
-        """run -> (provider, pause kind) it waits for (the first pause listing it), for runs with nothing else
-        active."""
-        paused = set(health.get("paused_runs", []))
-        found: dict[str, tuple[str, str]] = {}
-        for pause in health.get("pauses", []):
-            for run in pause.get("runs", []):
-                if run in paused:
-                    found.setdefault(run, (pause["provider"], pause["kind"]))
-        for run in paused:
-            found.setdefault(run, ("", USAGE_LIMIT_PAUSE))
-        return found
-
-    async def overview(self, request: web.Request) -> web.Response:
-        health = self._health()
-        paused = self._paused_providers(health)
-        runs = []
-        for run in await self.run_list.run_ids():
-            view = await self.rt.view(run)  # what this process holds; a run is fetched when opened
-            # The ledger is append-only: the same message count and last id give the same summary, so a run
-            # that did not change since the last poll (every finished one) is not rebuilt.
-            until = (health.get("paused_until") or {}).get(run)
-            # acks are not messages: a run whose last message was just processed changes state without growing
-            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run), until,
-                   sum(1 for m in view.messages if m.acked))
-            cached = self._summaries.get(run)
-            if cached is None or cached[0] != key:
-                provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
-                cached = (key, data.run_summary(run, view, paused_for_limit=run in paused,
-                                                paused_provider=provider or None, paused_kind=kind,
-                                                paused_until=until))
-                self._summaries[run] = cached
-            runs.append(cached[1])
-        runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
-        cfg = self.rt.cfg
-        age = self.run_list.age()
-        return web.json_response({
-            "generated_at": utc_now(),
-            "runs_age_seconds": round(age, 1),
-            "project": cfg.project,
-            "config": data.config_summary(cfg),
-            "health": health,
-            "runs": runs,
-            "totals": {"runs": len(runs), "cost_usd": round(sum(r.get("cost_usd", 0) for r in runs), 6),
-                       "in_progress": sum(1 for r in runs if r["state"] == data.STATE_IN_PROGRESS),
-                       "waiting": sum(1 for r in runs if r["state"] in data.WAITING_STATES),
-                       "finished": sum(1 for r in runs if r["state"] == data.STATE_FINISHED)},
-        })
-
-    async def run(self, request: web.Request) -> web.Response:
-        run = await self.run_list.existing(request)
-        view = await self.rt.loaded_view(run)
-        git = self.rt.git
-        with_worktree = set(await git.worktrees_snapshot())  # read-only: never waits for a checkout in progress
-        branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
-        org = self.rt.org_of(run)
-        if org is None and view.directive is not None:
-            text = await git.read_file(naming.base_branch(run), REGISTRY_PATH) if branches else None
-            org = OrgRegistry.from_yaml(text) if text else None
-        health = self._health()
-        paused = self._paused_providers(health)
-        provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
-        return web.json_response(data.run_detail(run, view, branches=branches,
-                                                 org_summary=org.summary() if org else None,
-                                                 paused_for_limit=run in paused,
-                                                 paused_provider=provider or None, paused_kind=kind,
-                                                 paused_until=(health.get("paused_until") or {}).get(run)))
-
-    async def org(self, request: web.Request) -> web.Response:
-        ref = request.query.get("ref", "HEAD")
-        if not GIT_REF.fullmatch(ref):
-            return web.json_response({"error": f"invalid git ref {ref!r}"}, status=400)
-        text = await self.rt.git.read_file(ref, REGISTRY_PATH)
-        org = OrgRegistry.from_yaml(text) if text else default_registry()
-        return web.json_response({"ref": ref, "from_registry": text is not None,
-                                 **data.org_tree(org, self.rt.catalog)})
-
-    async def models(self, request: web.Request) -> web.Response:
-        cfg = self.rt.cfg
-        available = {n for n, p in cfg.models.providers.items() if p.available()}
-        return web.json_response({"management_model": cfg.models.management_model, "strategy": cfg.models.strategy,
-                                 "models": data.catalog_rows(self.rt.catalog, available)})
 
     # ------------------------------------------------------------------ actions
     async def refresh_runs(self, request: web.Request) -> web.Response:
