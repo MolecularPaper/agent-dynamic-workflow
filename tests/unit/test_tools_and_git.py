@@ -133,6 +133,9 @@ def test_branch_names_and_their_refs_keep_their_form():
     assert naming.branch_ref("adw/r1/_base") == "refs/heads/adw/r1/_base"
     assert naming.branch_of("refs/heads/adw/r1/_base") == "adw/r1/_base"
     assert naming.branch_of("refs/tags/v1") is None and naming.branch_of("adw/r1/_base") is None
+    assert naming.tracked_branch_of("refs/remotes/origin/feature/x", "origin") == "feature/x"
+    assert naming.tracked_branch_of("refs/remotes/upstream/main", "origin") is None
+    assert naming.tracked_branch_of("refs/heads/main", "origin") is None
 
 
 async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
