@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 _FORBIDDEN_CHARS = set(";|&$`<>\n")
 _CONTAINER_WORKDIR = "/work"
 # Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
-# head); a test run that logs gigabytes no longer grows the process, and the reader keeps draining the pipe.
+# head). A command that logs gigabytes does not grow the process, and the reader keeps draining the pipe.
 OUTPUT_KEEP = 512 * 1024
 _TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
 _READ_CHUNK = 64 * 1024  # bytes read from a command's output at a time
@@ -75,8 +75,8 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
         _abort(on_abort)
         raise
     # A reader task drains stdout until EOF whatever happens to the waiter: with communicate() a timeout
-    # cancelled the only reader, the pipe stayed paused and Process.wait() (which also waits for the pipes)
-    # never returned when the child was still writing, so the Worker's mailbox hung with the message unacked.
+    # cancels the only reader, the pipe stays paused and Process.wait() (which also waits for the pipes)
+    # never returns while the child is still writing.
     assert proc.stdout is not None
     reader = asyncio.ensure_future(_drain(proc.stdout))
     try:
