@@ -41,6 +41,7 @@ from adw.llm.base import (
 )
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.tools.base import ToolBox, ToolDenied
+from adw.tools.fs import DELETE_FILE, EDIT_FILE, REVERT_FILE, WRITE_FILE
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -98,7 +99,7 @@ class TurnLimitReached(AgentError):
     of times before it reports it as undeliverable."""
 
 
-MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "revert_file"})
+MUTATING_TOOLS = frozenset({WRITE_FILE, EDIT_FILE, DELETE_FILE, REVERT_FILE})
 LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
 IDLE_NOTE_EVERY = 15  # calls between two notes to an agent that keeps calling tools without changing a file
 RETRY_DELAYS = (2, 4, 8, 16)  # seconds before each retry of a transient provider error
