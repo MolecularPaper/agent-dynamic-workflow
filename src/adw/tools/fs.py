@@ -116,7 +116,7 @@ def fs_tools(root: Path, writable: bool, git: GitService | None = None) -> list[
         try:
             f = box.resolve(path)
         except ToolDenied as exc:
-            # Workers rendered to /tmp, were told "paths must be relative", and submitted without having looked.
+            # A picture written outside the repository (to /tmp) is refused: the message says where to write it.
             return (f"error: {exc}. This tool reads files inside the repository only: have the program write the "
                     "picture there (for example `build/shot.ppm`) and pass that relative path.")
         if not f.is_file():
