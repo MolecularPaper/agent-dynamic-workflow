@@ -13,6 +13,13 @@ from adw.errors import SetupError
 
 log = logging.getLogger(__name__)
 
+GENERAL_DOMAIN = "general"  # a model of this domain serves a requirement of any domain
+CACHE_WRITE_FACTOR = 1.25  # price of a cache write relative to ``price_in`` when the catalog names none
+CACHE_READ_FACTOR = 0.1  # price of a cache read relative to ``price_in`` when the catalog names none
+_PRICE_UNIT = 1_000_000  # prices are USD per this many tokens
+_USD_DECIMALS = 6  # a cost is rounded to this many decimals
+_MODELS_KEY = "models"  # top-level key of a catalog file
+
 
 class ModelInfo(BaseModel):
     id: str
@@ -25,18 +32,18 @@ class ModelInfo(BaseModel):
     server_fallbacks: bool = False
     tool_calling: bool = True
     vision: bool = False
-    domains: list[str] = Field(default_factory=lambda: ["general"])
+    domains: list[str] = Field(default_factory=lambda: [GENERAL_DOMAIN])
 
-    price_cache_write: float | None = None  # default 1.25 x price_in
-    price_cache_read: float | None = None  # default 0.1 x price_in
+    price_cache_write: float | None = None  # default: CACHE_WRITE_FACTOR x price_in
+    price_cache_read: float | None = None  # default: CACHE_READ_FACTOR x price_in
 
     def cost(self, input_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
              cache_read_tokens: int = 0) -> float:
-        write = self.price_cache_write if self.price_cache_write is not None else self.price_in * 1.25
-        read = self.price_cache_read if self.price_cache_read is not None else self.price_in * 0.1
+        write = self.price_cache_write if self.price_cache_write is not None else self.price_in * CACHE_WRITE_FACTOR
+        read = self.price_cache_read if self.price_cache_read is not None else self.price_in * CACHE_READ_FACTOR
         total = (input_tokens * self.price_in + output_tokens * self.price_out
                  + cache_write_tokens * write + cache_read_tokens * read)
-        return round(total / 1_000_000, 6)
+        return round(total / _PRICE_UNIT, _USD_DECIMALS)
 
 
 class ModelCatalog:
@@ -46,12 +53,12 @@ class ModelCatalog:
     @classmethod
     def load(cls, extra_path: Path | None = None) -> ModelCatalog:
         text = resources.files("adw.resources").joinpath("models.yaml").read_text(encoding="utf-8")
-        models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get("models", [])]
+        models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get(_MODELS_KEY, [])]
         catalog = cls(models)
         if extra_path and extra_path.exists():  # operator-edited (see `adw models sync`)
             try:
                 extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
-                for m in extra.get("models") or []:
+                for m in extra.get(_MODELS_KEY) or []:
                     if not isinstance(m, dict):
                         raise TypeError(f"models entries must be mappings, not {type(m).__name__}")
                     existing = catalog._models.get(str(m.get("id", "")))
@@ -87,4 +94,4 @@ class ModelCatalog:
         return self.get(model_id).performance_score or 0.0
 
     def to_yaml(self) -> str:
-        return yaml.safe_dump({"models": [m.model_dump() for m in self.all()]}, sort_keys=False)
+        return yaml.safe_dump({_MODELS_KEY: [m.model_dump() for m in self.all()]}, sort_keys=False)
