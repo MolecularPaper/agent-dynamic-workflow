@@ -24,21 +24,16 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from adw.domain.envelope import Usage
+from adw.clock import utc_now
+from adw.domain.envelope import SAFE_RUN_ID, Usage
 from adw.llm.base import Completion
 
 log = logging.getLogger(__name__)
 
-RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def system_digest(system: str) -> str:
@@ -53,17 +48,17 @@ class TraceWriter:
 
     def turn(self, run: str | None, agent: str, **fields: Any) -> TurnTrace:
         """A turn's trace; a turn outside a run (no run id in the metadata) traces nothing."""
-        if not run or not RUN_ID.fullmatch(run):
+        if not run or not SAFE_RUN_ID.fullmatch(run):
             return NULL_TURN
         return TurnTrace(self, run, agent, fields)
 
     def write(self, run: str, agent: str, record: dict[str, Any]) -> None:
-        if not RUN_ID.fullmatch(run):
+        if not SAFE_RUN_ID.fullmatch(run):
             return
         path = self.root / run / (UNSAFE.sub("_", agent) + ".jsonl")
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            line = json.dumps({"ts": _now(), "run": run, "agent": agent, **record}, ensure_ascii=False, default=str)
+            line = json.dumps({"ts": utc_now(), "run": run, "agent": agent, **record}, ensure_ascii=False, default=str)
             if self._redact is not None:
                 line = self._redact(line)
             with open(path, "a", encoding="utf-8") as f:
