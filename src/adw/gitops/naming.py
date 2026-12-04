@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 
 HEADS_PREFIX = "refs/heads/"  # the full ref name of a local branch is this followed by the branch name
+_REMOTES_PREFIX = "refs/remotes/"  # a remote-tracking branch is this, the remote's name, "/" and the branch name
 BRANCH_NAMESPACE = "adw/"  # every branch the runtime creates lives under it
 _BASE_LEAF = "_base"
 _DEPT_LEAF = "_dept"
@@ -37,6 +38,12 @@ def branch_ref(branch: str) -> str:
 def branch_of(ref: str) -> str | None:
     """The branch a full ref name stands for; None when the ref is not a local branch."""
     return ref[len(HEADS_PREFIX):] if ref.startswith(HEADS_PREFIX) else None
+
+
+def tracked_branch_of(ref: str, remote: str) -> str | None:
+    """The branch of ``remote`` a full ref name tracks; None when the ref is not a remote-tracking branch of it."""
+    prefix = f"{_REMOTES_PREFIX}{remote}/"
+    return ref[len(prefix):] if ref.startswith(prefix) else None
 
 
 def run_prefix(run: str) -> str:
