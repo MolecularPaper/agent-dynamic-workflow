@@ -117,8 +117,11 @@ def test_png_files_of_every_filter_and_colour_kind_are_read(tmp_path: Path):
         b"".join(bytes([v, v, v]) for v in grey)
     indexed = bytes((x + y) % 3 for y in range(height) for x in range(width))
     palette = b"\xff\x00\x00\x00\xff\x00\x00\x00\xff"
-    assert pictures.read_png(png(width, height, [b"\x00" + indexed[y * width:(y + 1) * width] for y in range(height)], 3, palette))[2] == \
+    indexed_rows = [b"\x00" + indexed[y * width:(y + 1) * width] for y in range(height)]
+    assert pictures.read_png(png(width, height, indexed_rows, 3, palette))[2] == \
         b"".join(palette[i * 3:i * 3 + 3] for i in indexed)
+    oversized = palette + bytes(900 - len(palette))  # more entries than the 256 an index can name
+    assert pictures.read_png(png(width, height, indexed_rows, 3, oversized)) == pictures.read_png(png(width, height, indexed_rows, 3, palette))
     # a PNG file is attached as it is and described; one of a kind that is not decoded here is still attached
     plain = pictures.encode_png(width, height, rgb)
     (tmp_path / "a.png").write_bytes(plain)
