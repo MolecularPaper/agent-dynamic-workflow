@@ -159,12 +159,16 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
         raise PictureError(f"a PNG of this kind is not decoded here (bit depth {depth}, colour type {colour}, interlace {interlace})")
     if width <= 0 or height <= 0 or width * height > _MAX_PIXELS:
         raise PictureError(f"the PNG says {width}x{height} pixels")
-    try:
-        raw = zlib.decompress(b"".join(packed))
+    stride = width * channels
+    expected = (stride + 1) * height
+    unpacker = zlib.decompressobj()
+    try:  # one byte past what the header names: data that unpacks to more is not held in memory
+        raw = unpacker.decompress(b"".join(packed), expected + 1)
     except zlib.error as exc:
         raise PictureError(f"the PNG data cannot be unpacked ({exc})") from None
-    stride = width * channels
-    if len(raw) != (stride + 1) * height:
+    if not unpacker.eof and len(raw) <= expected:
+        raise PictureError("the PNG data cannot be unpacked (it is incomplete or truncated)")
+    if len(raw) != expected:
         raise PictureError("the PNG data does not match its header")
     rows, prior = [], bytes(stride)
     for y in range(height):
