@@ -4,15 +4,46 @@ from __future__ import annotations
 
 from adw.agents.prompting import render
 from adw.agents.schemas import DeptPlan, FeedbackRouting, ReviewDecision, RevisedTeamProposal
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.address import (
+    DIRECTOR,
+    HR,
+    LOG,
+    leader_address,
+    manager_address,
+    planner_address,
+    team_of,
+    team_unit,
+    unit_of,
+)
+from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
 from adw.domain.org import slugify
-from adw.domain.work import WORK_SCOPE, RunView, depth, is_state_event, scope_of
+from adw.domain.work import (
+    PLAN_SCOPE,
+    PROPOSAL_SCOPE,
+    WORK_SCOPE,
+    RunView,
+    child_item,
+    depth,
+    is_state_event,
+    leaf_id,
+    parent_item,
+    scope_of,
+)
 from adw.gitops import naming
-from adw.orchestration.base import CONFLICT_REJECTED, AgentHandler, history_of, routing_check
+from adw.orchestration.base import (
+    APPROVED_COMMENTS,
+    CONFLICT_REJECTED,
+    RESULT_SUMMARY_CHARS,
+    AgentHandler,
+    history_of,
+    routing_check,
+)
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import join_contracts, normalize_path, ownership_problem, validate_dag
+from adw.orchestration.dag import join_contracts, validate_dag
 from adw.orchestration.division import DivisionLogic
+from adw.orchestration.ownership import normalize_path, ownership_problem
 
+_NO_TEAM = team_unit("", "")  # read for a WORKER_PROPOSAL that names no team: no department and no team match it
 PLANNING_RULES = (
     "Give every team assignment the `paths` it creates or changes (files, or directories that cover everything "
     "under them), inside the paths of the work order when it names any. Two teams must not share a path unless "
@@ -23,7 +54,7 @@ PLANNING_RULES = (
 )
 
 
-def round_start(view: RunView, wi: str, head: str) -> int:
+def _round_start(view: RunView, wi: str, head: str) -> int:
     """Where the current round of the department item ``wi`` begins in the transcript: after the last REJECT
     its Manager ``head`` received for the department result (0: the first round). A REJECT resets the
     department branch, so what teams delivered before it no longer counts as issued or approved."""
@@ -35,11 +66,11 @@ def round_start(view: RunView, wi: str, head: str) -> int:
     return start
 
 
-def issued_since(view: RunView, twi: str, start: int) -> bool:
+def _issued_since(view: RunView, twi: str, start: int) -> bool:
     return any(e.work_item == twi and e.type == MsgType.WORK_ORDER for e in view.envelopes[start:])
 
 
-def approved_since(view: RunView, twi: str, start: int) -> bool:
+def _approved_since(view: RunView, twi: str, start: int) -> bool:
     for e in reversed(view.envelopes[start:]):
         if e.work_item == twi and is_state_event(e):
             return e.type == MsgType.REVIEW and e.verdict == Verdict.APPROVE
@@ -57,15 +88,15 @@ class PlannerAgent(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         me = env.to
-        dept = ctx.org.department(me.split(":", 1)[1])
+        dept = ctx.org.department(unit_of(me))
         wi = env.work_item or ""
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         existing = {t.id: t.specialty for t in dept.teams}
-        enforce = self.rt.cfg.workflow.ownership == "enforce"
+        enforce = self.rt.cfg.workflow.enforces_ownership
         # HR declined a new team for this work order: the plan uses the teams the department has. Without this
         # the next plan may propose another new team, under another name, and the proposals never end.
         declined = [e.payload.get("team") for e in view.of_type(MsgType.REVIEW)
-                    if e.work_item == wi and e.sender == "hr" and e.verdict == Verdict.REJECT and "team" in e.payload]
+                    if e.work_item == wi and e.sender == HR and e.verdict == Verdict.REJECT and "team" in e.payload]
 
         async def check(plan: DeptPlan) -> str | None:
             if not plan.assignments:
@@ -102,8 +133,8 @@ class PlannerAgent(AgentHandler):
             ("How to inspect the code", f"read_file_at / list_files_at on ref '{ctx.work_branch}'"),
         ])
         plan, usage = await self.rt.llm(ctx, me, "planner_plan", prompt, DeptPlan, work_item=wi, check=check)
-        await self.rt.send(env.run, MsgType.PLAN, me, f"mgr:{dept.id}", work_item=wi, reply_to=env.id, usage=usage,
-                           summary=plan.summary[:1500], payload=plan.model_dump(mode="json"))
+        await self.rt.send(env.run, MsgType.PLAN, me, manager_address(dept.id), work_item=wi, reply_to=env.id,
+                           usage=usage, summary=plan.summary[:SUMMARY_CHARS], payload=plan.model_dump(mode="json"))
 
 
 class ManagerAgent(AgentHandler):
@@ -127,11 +158,11 @@ class ManagerAgent(AgentHandler):
                 await self.on_plan(env)
             case MsgType.WORKER_PROPOSAL:
                 await self.on_worker_proposal(env)
-            case MsgType.REVIEW if env.sender == "director":
+            case MsgType.REVIEW if env.sender == DIRECTOR:
                 await self.division.on_director_review(env, me)
-            case MsgType.REVIEW if env.sender == "hr" and "team" in env.payload:
+            case MsgType.REVIEW if env.sender == HR and "team" in env.payload:
                 await self.on_team_review(env)
-            case MsgType.REVIEW if env.sender == "hr" and "worker" in env.payload:
+            case MsgType.REVIEW if env.sender == HR and "worker" in env.payload:
                 await self.forward_worker_review(env)
             case MsgType.REVIEW if d == 2:
                 await self.on_superior_review(env)
@@ -139,15 +170,16 @@ class ManagerAgent(AgentHandler):
                 return
 
     def dept_id(self, env: Envelope) -> str:
-        return env.to.split(":", 1)[1]
+        return unit_of(env.to)
 
     # ------------------------------------------------------------------ planning
     async def on_work_order(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
         wi = env.work_item or ""
         await self.rt.git.create_branch(naming.dept_branch(ctx.run, wi), ctx.work_branch)
-        await self.rt.send(env.run, MsgType.PLAN_REQUEST, env.to, f"pln:{self.dept_id(env)}", work_item=wi,
-                           reply_to=env.id, summary=f"Plan {wi}: {env.payload.get('objective', '')}"[:1500],
+        await self.rt.send(env.run, MsgType.PLAN_REQUEST, env.to, planner_address(self.dept_id(env)),
+                           work_item=wi, reply_to=env.id,
+                           summary=f"Plan {wi}: {env.payload.get('objective', '')}"[:SUMMARY_CHARS],
                            payload={"order": env.payload})
 
     async def on_plan(self, env: Envelope) -> None:
@@ -162,12 +194,12 @@ class ManagerAgent(AgentHandler):
             ("Existing teams", {t.id: t.specialty for t in dept.teams} or "none"),
         ])
         decision, usage = await self.rt.llm(ctx, env.to, "manager_review_plan", prompt, ReviewDecision, work_item=wi)
-        ruling = await self.enforce_limits(env, view, wi, env.to, decision.verdict, decision.comments, scope="plan",
-                                           usage=usage)
+        ruling = await self.enforce_limits(env, view, wi, env.to, decision.verdict, decision.comments,
+                                           scope=PLAN_SCOPE, usage=usage)
         verdict, comments = ruling.verdict, ruling.comments
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=wi, reply_to=env.id,
-                           usage=ruling.usage, summary=comments[:1500],
-                           payload={"verdict": verdict.value, "comments": comments, "scope": "plan",
+                           usage=ruling.usage, summary=comments[:SUMMARY_CHARS],
+                           payload={"verdict": verdict.value, "comments": comments, "scope": PLAN_SCOPE,
                                     "required_changes": decision.required_changes, **ruling.extra})
         if verdict == Verdict.APPROVE:
             await self.staff(ctx, env, DeptPlan.model_validate(env.payload))
@@ -176,8 +208,9 @@ class ManagerAgent(AgentHandler):
         dept = ctx.org.department(self.dept_id(env))
         missing = [a for a in plan.assignments if not dept.has_team(a.team)]
         for a in missing:
-            await self.rt.send(env.run, MsgType.TEAM_PROPOSAL, env.to, "hr", work_item=env.work_item,
-                               summary=f"Create team {dept.id}/{a.team}: {a.new_team.rationale if a.new_team else ''}"[:1500],
+            rationale = a.new_team.rationale if a.new_team else ""
+            await self.rt.send(env.run, MsgType.TEAM_PROPOSAL, env.to, HR, work_item=env.work_item,
+                               summary=f"Create team {dept.id}/{a.team}: {rationale}"[:SUMMARY_CHARS],
                                payload={"team": a.team, "spec": a.new_team.model_dump(mode="json") if a.new_team else {},
                                         "objective": a.objective})
         if not missing:
@@ -196,19 +229,20 @@ class ManagerAgent(AgentHandler):
             ])
             revised, usage = await self.rt.llm(ctx, env.to, "manager_revise_team", prompt, RevisedTeamProposal,
                                                work_item=wi)
-            await self.rt.send(env.run, MsgType.TEAM_PROPOSAL, env.to, "hr", work_item=wi, reply_to=env.id,
-                               usage=usage, summary=f"Revised team {revised.team}: {revised.spec.rationale}"[:1500],
+            await self.rt.send(env.run, MsgType.TEAM_PROPOSAL, env.to, HR, work_item=wi, reply_to=env.id, usage=usage,
+                               summary=f"Revised team {revised.team}: {revised.spec.rationale}"[:SUMMARY_CHARS],
                                payload={"team": proposal.payload["team"], "spec": revised.spec.model_dump(mode="json"),
                                         "objective": proposal.payload.get("objective", "")})
         else:  # REJECT: re-plan without that team
-            await self.rt.send(env.run, MsgType.PLAN_REQUEST, env.to, f"pln:{self.dept_id(env)}", work_item=wi,
-                               reply_to=env.id, summary="HR rejected a new team; re-plan with existing teams.",
+            await self.rt.send(env.run, MsgType.PLAN_REQUEST, env.to, planner_address(self.dept_id(env)),
+                               work_item=wi, reply_to=env.id,
+                               summary="HR rejected a new team; re-plan with existing teams.",
                                payload={"note": f"HR rejected team {env.payload.get('team')}: "
                                                 f"{env.payload.get('comments', '')}"})
 
     async def dispatch_teams(self, ctx: RunContext, me: str, wi: str) -> None:
         """Issue the team work orders of the approved plan that are due: not yet issued in the current round
-        (``round_start``: a REJECT of the department result begins a new one, on the reset department branch)
+        (``_round_start``: a REJECT of the department result begins a new one, on the reset department branch)
         and with every team they depend on approved in it. Called when the plan is approved and staffed, after
         each team approval (the teams that waited for it), and after a REJECT of the department result."""
         view = await self.rt.view(ctx.run)
@@ -216,27 +250,27 @@ class ManagerAgent(AgentHandler):
         if plan_env is None:
             return
         plan = DeptPlan.model_validate(plan_env.payload)
-        dept = ctx.org.department(me.split(":", 1)[1])
+        dept = ctx.org.department(unit_of(me))
         if any(not dept.has_team(a.team) for a in plan.assignments):
             return  # still waiting for HR
         dept_branch = naming.dept_branch(ctx.run, wi)
-        start = round_start(view, wi, me)
+        start = _round_start(view, wi, me)
         rejected = view.envelopes[start - 1] if start else None
         note = f"The department result was rejected: {rejected.payload.get('comments', '')}" if rejected else None
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         contracts = join_contracts(order.payload.get("contracts") if order else None, plan.contracts)
         for a in plan.assignments:
-            twi = f"{wi}/{a.team}"
-            if issued_since(view, twi, start):
+            twi = child_item(wi, a.team)
+            if _issued_since(view, twi, start):
                 continue
-            if any(not approved_since(view, f"{wi}/{dep}", start) for dep in a.depends_on):
+            if any(not _approved_since(view, child_item(wi, dep), start) for dep in a.depends_on):
                 continue  # issued when the teams it depends on are merged: its branch then starts from them
             branch = naming.team_branch(ctx.run, twi)
             await self.rt.git.create_branch(branch, dept_branch)
             if view.is_issued(twi):  # an earlier round's branch: restart on the department branch
                 await self.rt.git.reset_branch(branch, dept_branch)
-            await self.rt.send(ctx.run, MsgType.WORK_ORDER, me, f"ldr:{dept.id}/{a.team}", work_item=twi,
-                               branch=branch, summary=a.objective[:1500],
+            await self.rt.send(ctx.run, MsgType.WORK_ORDER, me, leader_address(dept.id, a.team), work_item=twi,
+                               branch=branch, summary=a.objective[:SUMMARY_CHARS],
                                payload={"objective": a.objective, "plan_summary": plan.summary, "note": note,
                                         "paths": [normalize_path(p) for p in a.paths], "contracts": contracts})
 
@@ -250,20 +284,20 @@ class ManagerAgent(AgentHandler):
         ])
         decision, usage = await self.rt.llm(ctx, env.to, "manager_review_worker", prompt, ReviewDecision,
                                             work_item=env.work_item)
-        dept_id, team_id = str(env.payload.get("team_path", "/")).split("/", 1)
+        dept_id, team_id = team_of(str(env.payload.get("team_path", _NO_TEAM)))
         dept = ctx.org.department(dept_id) if ctx.org.has_department(dept_id) else None
         staffed = bool(dept and dept.has_team(team_id) and dept.team(team_id).workers)
         ruling = await self.enforce_limits(env, view, env.work_item, env.to, decision.verdict, decision.comments,
-                                           scope="proposal", usage=usage, needed=not staffed)
+                                           scope=PROPOSAL_SCOPE, usage=usage, needed=not staffed)
         verdict, comments, usage = ruling.verdict, ruling.comments, ruling.usage
         if verdict == Verdict.APPROVE:
-            await self.rt.send(env.run, MsgType.WORKER_PROPOSAL, env.to, "hr", work_item=env.work_item,
+            await self.rt.send(env.run, MsgType.WORKER_PROPOSAL, env.to, HR, work_item=env.work_item,
                                reply_to=env.id, usage=usage, summary=env.summary,
                                payload={**env.payload, "origin": env.id, "manager_comments": comments})
         else:
             await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=env.work_item,
-                               reply_to=env.id, usage=usage, summary=comments[:1500],
-                               payload={"verdict": verdict.value, "comments": comments, "scope": "proposal",
+                               reply_to=env.id, usage=usage, summary=comments[:SUMMARY_CHARS],
+                               payload={"verdict": verdict.value, "comments": comments, "scope": PROPOSAL_SCOPE,
                                         "worker": env.payload.get("worker")})
 
     async def forward_worker_review(self, env: Envelope) -> None:
@@ -272,30 +306,28 @@ class ManagerAgent(AgentHandler):
         if origin is None:
             return
         await self.rt.send(env.run, MsgType.REVIEW, env.to, origin.sender, work_item=env.work_item,
-                           reply_to=origin.id, summary=f"HR: {env.summary}"[:1500],
+                           reply_to=origin.id, summary=f"HR: {env.summary}"[:SUMMARY_CHARS],
                            payload={**env.payload, "forwarded_by": env.to})
 
     # ------------------------------------------------------------------ team results
     def superior(self, ctx: RunContext, me: str) -> str:
         """Who rules when this Manager's review of a team reaches its round limit: the head of its division,
         or the Director when the Manager is that head itself (a single-department division)."""
-        head = ctx.org.division_head(ctx.org.department(me.split(":", 1)[1]).division)
-        return "director" if head == me else head
+        head = ctx.org.division_head(ctx.org.department(unit_of(me)).division)
+        return DIRECTOR if head == me else head
 
     async def on_team_submission(self, env: Envelope) -> None:
         ctx = await self.ctx(env)
         view = await self.view(env)
         twi = env.work_item or ""
-        wi = twi.rsplit("/", 1)[0]
+        wi = parent_item(twi)
         dept_branch = naming.dept_branch(ctx.run, wi)
         team_branch = naming.team_branch(ctx.run, twi)
         # This result was approved before and only failed to merge (another team landed first): after its
         # synchronization it is merged at once. A second review turn takes minutes, in which the next team
         # lands and the conflict is back.
-        mine = view.last(MsgType.REVIEW, work_item=twi, sender=env.to)
-        approved = (mine.payload.get("approved_comments") if mine is not None and "conflict" in mine.payload
-                    and mine.verdict == Verdict.FEEDBACK else None)
-        keep = {"approved_comments": approved} if approved else {}
+        approved = self.approved_before_conflict(view, twi, env.to)
+        keep = {APPROVED_COMMENTS: approved} if approved else {}
         probe = await self.rt.git.can_merge(dept_branch, team_branch)
         if not probe.merged:
             verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, probe.conflicts, extra=keep)
@@ -328,7 +360,7 @@ class ManagerAgent(AgentHandler):
                 verdict = await self.conflict_review(env, view, twi, env.to, dept_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
                                                      extra={"required_changes": changes,
-                                                            "approved_comments": comments, **extra},
+                                                            APPROVED_COMMENTS: comments, **extra},
                                                      usage=usage)
                 if verdict == Verdict.REJECT:
                     await self._redo_team(env, view, twi, team_branch, dept_branch, CONFLICT_REJECTED)
@@ -336,9 +368,9 @@ class ManagerAgent(AgentHandler):
             merge_commit = result.commit
         payload = {"verdict": verdict.value, "comments": comments, "required_changes": changes, **extra}
         await self.rt.send(env.run, MsgType.REVIEW, env.to, env.sender, work_item=twi, reply_to=env.id, usage=usage,
-                           summary=comments[:1500], payload=payload)
+                           summary=comments[:SUMMARY_CHARS], payload=payload)
         if verdict == Verdict.APPROVE:
-            await self.rt.send(env.run, MsgType.MERGE_NOTICE, env.to, "log", work_item=twi, branch=dept_branch,
+            await self.rt.send(env.run, MsgType.MERGE_NOTICE, env.to, LOG, work_item=twi, branch=dept_branch,
                                payload={"source": team_branch, "target": dept_branch, "commit": merge_commit})
             await self.dispatch_teams(ctx, env.to, wi)  # the teams that waited for this one
             await self.maybe_submit(ctx, env.to, wi)
@@ -352,17 +384,17 @@ class ManagerAgent(AgentHandler):
         order = view.last(MsgType.WORK_ORDER, work_item=twi)
         await self.rt.git.reset_branch(team_branch, dept_branch)
         await self.rt.send(env.run, MsgType.WORK_ORDER, env.to, env.sender, work_item=twi, branch=team_branch,
-                           summary=f"Redo: {reason}"[:1500],
+                           summary=f"Redo: {reason}"[:SUMMARY_CHARS],
                            payload={**(order.payload if order else {}), "note": f"Previous result rejected: {reason}"})
 
     async def maybe_submit(self, ctx: RunContext, me: str, wi: str) -> None:
         view = await self.rt.view(ctx.run)
         plan = view.latest_approved(MsgType.PLAN, wi)
-        planned = [f"{wi}/{a['team']}" for a in plan.payload.get("assignments", [])] if plan else []
+        planned = [child_item(wi, a["team"]) for a in plan.payload.get("assignments", [])] if plan else []
         teams = planned or view.children(wi)
-        start = round_start(view, wi, me)
+        start = _round_start(view, wi, me)
         # every team of the plan delivered in the current round (one that waits for another is not issued yet)
-        if not teams or not all(approved_since(view, t, start) for t in teams) or not view.open_for_submission(wi):
+        if not teams or not all(_approved_since(view, t, start) for t in teams) or not view.open_for_submission(wi):
             return
         order = view.last(MsgType.WORK_ORDER, work_item=wi)
         head = order.sender if order else me
@@ -370,7 +402,7 @@ class ManagerAgent(AgentHandler):
                      for e in [view.last(MsgType.SUBMISSION, work_item=t)] if e is not None]
         await self.rt.send(ctx.run, MsgType.SUBMISSION, me, head, work_item=wi,
                            branch=naming.dept_branch(ctx.run, wi), summary=f"Department result for {wi}",
-                           payload={"summary": "\n".join(summaries)[:4000], "teams": teams})
+                           payload={"summary": "\n".join(summaries)[:RESULT_SUMMARY_CHARS], "teams": teams})
 
     # ------------------------------------------------------------------ feedback from the division
     async def on_superior_review(self, env: Envelope) -> None:
@@ -380,7 +412,7 @@ class ManagerAgent(AgentHandler):
         view = await self.view(env)
         wi = env.work_item or ""
         dept = ctx.org.department(self.dept_id(env))
-        teams = [t.split("/")[-1] for t in view.children(wi)]
+        teams = [leaf_id(t) for t in view.children(wi)]
         if env.verdict == Verdict.REJECT:
             await self.rt.git.reset_branch(naming.dept_branch(ctx.run, wi), ctx.work_branch)
             await self.dispatch_teams(ctx, env.to, wi)  # this REJECT began a new round: every team is due again
@@ -404,7 +436,7 @@ class ManagerAgent(AgentHandler):
             payload = {"verdict": Verdict.FEEDBACK.value, "comments": t["instructions"]}
             if t.get("conflict"):
                 payload["conflict"] = t["conflict"]
-            await self.rt.send(env.run, MsgType.REVIEW, env.to, f"ldr:{dept.id}/{t['child']}",
-                               work_item=f"{wi}/{t['child']}", reply_to=env.id, usage=usage,
-                               summary=t["instructions"][:1500], payload=payload)
+            await self.rt.send(env.run, MsgType.REVIEW, env.to, leader_address(dept.id, t['child']),
+                               work_item=child_item(wi, t['child']), reply_to=env.id, usage=usage,
+                               summary=t["instructions"][:SUMMARY_CHARS], payload=payload)
             usage = None

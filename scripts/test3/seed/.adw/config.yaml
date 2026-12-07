@@ -23,7 +23,7 @@ workflow:
   max_feedback_rounds: 3
   max_rejects: 2
   max_agent_turns: 120
-  max_parallel_llm: 4
+  max_parallel_llm: 1  # 테스트 호스트의 메모리가 1GB 다(OCI 무료 등급 AMD Micro). Claude CLI 프로세스 하나가 약 300MB 를 쓴다
   auto_resume: true
   retry_backoff_minutes: [1, 2, 4, 8, 16, 30]
   max_handler_attempts: 3
@@ -50,7 +50,7 @@ tools:
     - xvfb-run -a ./build/linux/autofactory
     - python3 tools/package.py
     - python3 tools/verify_build.py
-  command_timeout: 1800
+  command_timeout: 3600   # 테스트 호스트(vCPU 2개)에서 네 대상 묶음의 첫 빌드가 30분을 넘는다
   sandbox: {kind: none}
 checks:
   # 최종 보고 전에 run 브랜치의 깨끗한 체크아웃에서 실행한다. 실패하면 수정 지시서가 나간다(gate).

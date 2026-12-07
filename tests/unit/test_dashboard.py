@@ -172,6 +172,24 @@ async def test_org_and_models_endpoints(repo):
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
 
 
+async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line_in_the_log(repo, monkeypatch, caplog):
+    """The test host's hourly check asked for the overview and was turned down within a second, once; forty
+    requests two minutes later were answered. Nothing said what had failed: an error of the server's own reads
+    was answered like a request for something that does not exist, without a line in the log."""
+    async with _Server(repo) as s:
+        assert (await s.client.get("/api/overview")).status_code == 200
+
+        async def broken():
+            raise KeyError("W1/develop")  # a read of the run data that fails
+
+        monkeypatch.setattr(s.server.run_list, "run_ids", broken)
+        with caplog.at_level("WARNING", logger="adw.dashboard.jsonapi"):
+            res = await s.client.get("/api/overview")
+        assert res.status_code == 400 and res.json() == {"error": "'W1/develop'"}
+        said = [r.getMessage() for r in caplog.records if "answered 400" in r.getMessage()]
+        assert said == ["dashboard request GET /api/overview answered 400 (KeyError): 'W1/develop'"]
+
+
 async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
     async with _Server(repo) as s:
         res = await s.client.get("/api/overview", headers={"Host": "evil.example:1"})
@@ -193,7 +211,7 @@ async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch
         monkeypatch.setattr(s.messenger, "load_run", load_run)
         # A run the messenger lists but whose history this process has not fetched (a restart): the
         # first detail request for it is the one that fetches.
-        s.server._runs, s.server._runs_at = ["r20260926-101500"], time.monotonic()
+        s.server.run_list._runs, s.server.run_list._runs_at = ["r20260926-101500"], time.monotonic()
         for site in ("cross-site", "same-site", "Cross-Site"):
             res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": site})
             assert res.status_code == 403 and "cross-site" in res.json()["error"], site
@@ -224,7 +242,7 @@ async def test_the_server_reports_its_url(repo, host):
 
 
 async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
-    from adw.config import SetupError
+    from adw.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     with pytest.raises(SetupError, match="allowed_hosts"):
@@ -267,7 +285,7 @@ async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, 
             return await original()
 
         monkeypatch.setattr(s.messenger, "list_runs", counted)
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         for i in range(5):
             assert (await s.client.get(f"/api/runs/r20260926-99999{i}")).status_code == 404
         assert scans == 0  # unknown ids never force a rescan either (the cache is younger than its TTL)
@@ -293,7 +311,7 @@ async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):
         assert calls == 1  # a GET can never force a scan (a foreign page could repeat it)
         assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
         assert calls == 1  # the refresh action still respects the minimum interval
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         assert (await s.client.post("/api/runs/refresh", json={})).status_code == 200
         assert calls == 2
         res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
@@ -312,7 +330,7 @@ async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
             return snapshot
 
         monkeypatch.setattr(s.messenger, "list_runs", slow_scan)
-        s.server.runs_min_refresh = 0.0
+        s.server.run_list.runs_min_refresh = 0.0
         scan = asyncio.create_task(s.client.post("/api/runs/refresh", json={}))
         await asyncio.sleep(0.05)  # the scan has read the messenger and is still in flight
         run = (await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})).json()["run"]
@@ -337,8 +355,8 @@ async def test_the_bind_host_is_compared_case_insensitively(repo):
 
 
 async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
-    from adw.config import SetupError
-    from adw.dashboard.server import host_of
+    from adw.dashboard.guard import host_of
+    from adw.errors import SetupError
 
     assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
     assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
@@ -365,7 +383,7 @@ async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
 
 
 async def test_a_port_in_use_is_a_setup_error(repo):
-    from adw.config import SetupError
+    from adw.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     first = DashboardServer(rt, port=0)

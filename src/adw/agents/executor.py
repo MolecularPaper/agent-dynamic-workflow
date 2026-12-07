@@ -17,7 +17,19 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from adw.agents.trace import NULL_TURN, TraceWriter, TurnTrace, system_digest
+from adw.agents.trace import (
+    NULL_TURN,
+    OUTCOME_ERROR,
+    OUTCOME_PROVIDER_EXHAUSTED,
+    OUTCOME_PROVIDER_UNAVAILABLE,
+    OUTCOME_SUBMITTED,
+    OUTCOME_TURN_LIMIT,
+    OUTCOME_USAGE_LIMIT,
+    TraceWriter,
+    TurnTrace,
+    system_digest,
+)
+from adw.config import WorkflowConfig
 from adw.domain.envelope import Usage
 from adw.llm.base import (
     INVALID_JSON,
@@ -29,18 +41,22 @@ from adw.llm.base import (
     LLMError,
     LLMProvider,
     ProviderExhaustedError,
+    TokenUsage,
     ToolHandler,
     ToolSpec,
     TransientLLMError,
     TurnLimitError,
     UsageLimitError,
+    keep_pictures,
+    pictures_of,
 )
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.tools.base import ToolBox, ToolDenied
+from adw.tools.fs import DELETE_FILE, EDIT_FILE, REVERT_FILE, WRITE_FILE
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-SUBMIT = "submit"
+_SUBMIT = "submit"
 Check = Callable[[Any], Awaitable[str | None]]
 
 
@@ -94,8 +110,14 @@ class TurnLimitReached(AgentError):
     of times before it reports it as undeliverable."""
 
 
-MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "revert_file"})
-LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
+_MUTATING_TOOLS = frozenset({WRITE_FILE, EDIT_FILE, DELETE_FILE, REVERT_FILE})
+_LOOP_ABORT_BLOCKS = 5  # blocked repeats after which a turn-loop turn is ended (the agent ignores the errors)
+_IDLE_NOTE_EVERY = 15  # calls between two notes to an agent that keeps calling tools without changing a file
+_RETRY_DELAYS = (2, 4, 8, 16)  # seconds before each retry of a transient provider error
+_MAX_RETRY_WAIT = 60.0  # seconds: a provider's own retry hint above this is left to the runtime's cooldown
+_WORKFLOW_DEFAULTS = WorkflowConfig()  # an executor built without limits uses the defaults of the settings
+PICTURE_NOT_SHOWN = ("\n\n[adw] The provider of this model cannot be shown pictures: only the description above reached "
+                     "you. Judge from it, and say in your result that you did not see the picture itself.")
 
 
 class ToolLoopGuard:
@@ -104,7 +126,7 @@ class ToolLoopGuard:
     - The same call (tool and arguments) made more than ``repeat_limit`` times since the last file change is
       answered with an error instead of being run again: its result cannot differ.
     - An agent that can write files and has made ``idle_limit`` calls in a row without changing one gets a note
-      appended to the result (and again every 15 calls): explore less, change or submit.
+      appended to the result (and again every ``_IDLE_NOTE_EVERY`` calls): explore less, change or submit.
     A successful file change resets both counters (re-running the tests after an edit is not a repeat)."""
 
     def __init__(self, repeat_limit: int, idle_limit: int, writable: bool):
@@ -122,7 +144,7 @@ class ToolLoopGuard:
 
     def block(self, name: str, args: dict[str, Any]) -> str | None:
         """The error to return instead of running the call, or None to run it."""
-        if not self.repeat_limit or name == SUBMIT:
+        if not self.repeat_limit or name == _SUBMIT:
             return None
         key = name + "\0" + json.dumps(args, sort_keys=True, default=str)
         self.counts[key] += 1
@@ -131,18 +153,18 @@ class ToolLoopGuard:
         self.blocked += 1
         return (f"error: this exact `{name}` call was already made {self.counts[key] - 1} times in this turn and "
                 "nothing changed in between, so its result is the same. Use the earlier result, take a "
-                f"different step, or finish with `{SUBMIT}`.")
+                f"different step, or finish with `{_SUBMIT}`.")
 
     def note(self, name: str, is_error: bool) -> str:
         """Text appended to the call's result ("" for none)."""
-        if name in MUTATING_TOOLS and not is_error:
+        if name in _MUTATING_TOOLS and not is_error:
             self.counts.clear()
             self.idle = 0
             return ""
         self.idle += 1
-        if self.idle_limit and self.idle >= self.idle_limit and (self.idle - self.idle_limit) % 15 == 0:
+        if self.idle_limit and self.idle >= self.idle_limit and (self.idle - self.idle_limit) % _IDLE_NOTE_EVERY == 0:
             return (f"\n\n[adw] {self.idle} calls in a row without changing a file. Stop exploring: make the "
-                    f"change you were asked for, or call `{SUBMIT}` and say what blocks you.")
+                    f"change you were asked for, or call `{_SUBMIT}` and say what blocks you.")
         return ""
 
 
@@ -165,10 +187,12 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class AgentExecutor:
-    def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog, max_turns: int = 40,
-                 max_parallel: int = 8, retry_delays: tuple[float, ...] = (2, 4, 8, 16),
-                 trace: TraceWriter | None = None, *, tool_repeat_limit: int = 3, tool_idle_limit: int = 30,
-                 max_retry_wait: float = 60.0):
+    def __init__(self, providers: dict[str, LLMProvider | AgentLoopProvider], catalog: ModelCatalog,
+                 max_turns: int = _WORKFLOW_DEFAULTS.max_agent_turns,
+                 max_parallel: int = _WORKFLOW_DEFAULTS.max_parallel_llm,
+                 retry_delays: tuple[float, ...] = _RETRY_DELAYS, trace: TraceWriter | None = None, *,
+                 tool_repeat_limit: int = _WORKFLOW_DEFAULTS.tool_repeat_limit,
+                 tool_idle_limit: int = _WORKFLOW_DEFAULTS.tool_idle_limit, max_retry_wait: float = _MAX_RETRY_WAIT):
         self.providers = providers
         self.catalog = catalog
         self.max_turns = max_turns
@@ -182,7 +206,7 @@ class AgentExecutor:
 
     def _guard(self, toolbox: ToolBox | None) -> ToolLoopGuard:
         names = toolbox.names() if toolbox else []
-        return ToolLoopGuard(self.tool_repeat_limit, self.tool_idle_limit, bool(MUTATING_TOOLS & set(names)))
+        return ToolLoopGuard(self.tool_repeat_limit, self.tool_idle_limit, bool(_MUTATING_TOOLS & set(names)))
 
     def _sem(self, provider: str) -> asyncio.Semaphore:
         if provider not in self._sems:
@@ -196,7 +220,7 @@ class AgentExecutor:
         provider = self.providers.get(info.provider)
         if provider is None:
             raise AgentError(f"provider {info.provider!r} for model {model} is not configured")
-        submit_spec = ToolSpec(SUBMIT, "Submit the final result of this turn. Call exactly once when done.",
+        submit_spec = ToolSpec(_SUBMIT, "Submit the final result of this turn. Call exactly once when done.",
                                inline_refs(output.model_json_schema()))
         effort = effort if info.supports_effort else None
         meta = metadata or {}
@@ -204,7 +228,7 @@ class AgentExecutor:
         tr = (self.trace.turn(meta.get("run"), agent, turn=meta.get("turn"), work_item=meta.get("work_item"),
                               model=model, provider=info.provider, effort=effort, system_sha256=system_digest(system),
                               system_chars=len(system), prompt=prompt,
-                              tools=(toolbox.names() if toolbox else []) + [SUBMIT], loop="agent" if loop else "turn")
+                              tools=(toolbox.names() if toolbox else []) + [_SUBMIT], loop="agent" if loop else "turn")
               if self.trace is not None else NULL_TURN)
         if isinstance(provider, AgentLoopProvider):
             return await self._run_loop(agent, model, info, provider, system, prompt, output, toolbox, effort,
@@ -219,61 +243,61 @@ class AgentExecutor:
                                             effort=effort, metadata=meta)
                 started = time.monotonic()
                 completion = await self._complete(info.provider, provider, request, tr)
-                u = completion.usage
-                usd = info.cost(u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens)
-                usage = usage + Usage(model=model, input_tokens=u.total_input,
-                                      output_tokens=completion.usage.output_tokens, usd=usd)
-                tr.completion(step, completion, usd, int((time.monotonic() - started) * 1000))
+                spent = _spent(info, model, completion.usage)
+                usage = usage + spent
+                tr.completion(step, completion, spent.usd, int((time.monotonic() - started) * 1000))
                 messages.append(ChatMessage(role="assistant", content=completion.text,
                                             tool_calls=completion.tool_calls, raw=completion.raw))
                 if not completion.tool_calls:
                     messages.append(ChatMessage(role="user", content=(
-                        f"Finish this turn by calling the `{SUBMIT}` tool with the required fields.")))
+                        f"Finish this turn by calling the `{_SUBMIT}` tool with the required fields.")))
                     continue
                 results: list[ChatMessage] = []
                 final: T | None = None
                 for call in completion.tool_calls:
                     started = time.monotonic()
-                    if call.name == SUBMIT:
-                        candidate, problem = await validate_submission(output, check, call.arguments)
+                    if call.name == _SUBMIT:
+                        candidate, problem = await _validate_submission(output, check, call.arguments)
                         if candidate is not None:
                             final = candidate
                         text, is_error = (f"error: {problem}", True) if candidate is None else ("accepted", False)
                     else:
                         text, is_error = await guarded_call(guard, toolbox, call.name, call.arguments)
+                        if pictures_of(text) and not provider.shows_pictures:
+                            text = str(text) + PICTURE_NOT_SHOWN
                     tr.tool(step, call.id, call.name, call.arguments, text, is_error,
                             int((time.monotonic() - started) * 1000))
                     results.append(ChatMessage(role="tool", tool_call_id=call.id, tool_name=call.name, content=text,
                                                is_error=is_error))
                 if final is not None:
-                    tr.end("submitted", usage)
+                    tr.end(OUTCOME_SUBMITTED, usage)
                     return final, usage
                 messages.extend(results)
-                if guard.blocked >= LOOP_ABORT_BLOCKS:
+                if guard.blocked >= _LOOP_ABORT_BLOCKS:
                     raise TurnLimitReached(f"{agent} kept repeating the same tool call; the turn was ended "
                                            f"after {step + 1} steps without a submission")
             raise TurnLimitReached(f"{agent} did not submit a valid result within {self.max_turns} turns")
         except ProviderUnavailable as exc:
             exc.usage = usage
             exc.model = exc.model or model
-            tr.end("provider_unavailable", usage, error=str(exc))
+            tr.end(OUTCOME_PROVIDER_UNAVAILABLE, usage, error=str(exc))
             raise
         except TurnLimitReached as exc:
             exc.usage = usage
-            tr.end("turn_limit", usage, error=str(exc))
+            tr.end(OUTCOME_TURN_LIMIT, usage, error=str(exc))
             raise
         except ProviderExhaustedError as exc:
-            tr.end("provider_exhausted", usage, error=str(exc))
+            tr.end(OUTCOME_PROVIDER_EXHAUSTED, usage, error=str(exc))
             raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
         except AgentError as exc:
             exc.usage = usage
-            tr.end("error", usage, error=str(exc))
+            tr.end(OUTCOME_ERROR, usage, error=str(exc))
             raise
         except UsageLimitError as exc:  # same contract as _run_loop: the runtime pauses the provider until resets_at
-            tr.end("usage_limit", usage, error=str(exc))
+            tr.end(OUTCOME_USAGE_LIMIT, usage, error=str(exc))
             raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
         except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
-            tr.end("error", usage, error=str(exc))
+            tr.end(OUTCOME_ERROR, usage, error=str(exc))
             raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
 
     async def _run_loop(self, agent: str, model: str, info: ModelInfo, provider: AgentLoopProvider, system: str,
@@ -296,7 +320,7 @@ class AgentExecutor:
             return call
 
         async def submit(args: dict[str, Any]) -> tuple[str, bool]:
-            candidate, problem = await validate_submission(output, check, args)
+            candidate, problem = await _validate_submission(output, check, args)
             if candidate is None:
                 return f"error: {problem}", True
             final[:] = [candidate]
@@ -308,18 +332,13 @@ class AgentExecutor:
             return ToolHandler(spec, traced(spec.name, call))
 
         handlers = [handler(spec) for spec in (toolbox.specs() if toolbox else [])]
-        handlers.append(ToolHandler(submit_spec, traced(SUBMIT, submit)))
+        handlers.append(ToolHandler(submit_spec, traced(_SUBMIT, submit)))
         usage = Usage(model=model)
 
         def spend(exc_or_outcome: LLMError | AgentLoopOutcome) -> None:
             nonlocal usage
-            tokens, usd = exc_or_outcome.usage, exc_or_outcome.usd
-            if tokens is None:
-                return
-            cost = usd if usd is not None else info.cost(tokens.input_tokens, tokens.output_tokens,
-                                                         tokens.cache_write_tokens, tokens.cache_read_tokens)
-            usage = usage + Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens,
-                                  usd=cost)
+            if exc_or_outcome.usage is not None:
+                usage = usage + _spent(info, model, exc_or_outcome.usage, exc_or_outcome.usd)
 
         attempt = 0
         while not final:
@@ -336,7 +355,7 @@ class AgentExecutor:
                 spend(exc)
                 if final:  # the result was accepted before the limit hit: keep it
                     break
-                tr.end("usage_limit", usage, error=str(exc))
+                tr.end(OUTCOME_USAGE_LIMIT, usage, error=str(exc))
                 raise UsageLimitReached(f"{agent}: {exc}", exc.resets_at, usage=usage, provider=info.provider) from exc
             except TransientLLMError as exc:
                 spend(exc)  # before the retry decision: a failed attempt's tokens count even when we give up
@@ -346,7 +365,7 @@ class AgentExecutor:
                     delay = self._retry_delay(attempt, info.provider, exc, tr, model)
                 except ProviderUnavailable as failure:
                     failure.usage = usage
-                    tr.end("provider_unavailable", usage, error=str(failure))
+                    tr.end(OUTCOME_PROVIDER_UNAVAILABLE, usage, error=str(failure))
                     raise
                 attempt += 1
                 await asyncio.sleep(delay)
@@ -356,26 +375,26 @@ class AgentExecutor:
                 spend(exc)
                 if final:
                     break
-                tr.end("provider_exhausted", usage, error=str(exc))
+                tr.end(OUTCOME_PROVIDER_EXHAUSTED, usage, error=str(exc))
                 raise ProviderExhausted(f"{agent}: {exc}", info.provider, model, exc.scope, usage=usage) from exc
             except TurnLimitError as exc:
                 spend(exc)
                 if final:
                     break
-                tr.end("turn_limit", usage, error=str(exc))
+                tr.end(OUTCOME_TURN_LIMIT, usage, error=str(exc))
                 raise TurnLimitReached(f"{agent} did not submit a valid result within {self.max_turns} turns "
                                        f"({exc})", usage=usage) from exc
             except LLMError as exc:
                 spend(exc)
-                tr.end("error", usage, error=str(exc))
+                tr.end(OUTCOME_ERROR, usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
             except Exception as exc:  # noqa: BLE001 - any provider failure ends the turn with its spend attached
-                tr.end("error", usage, error=str(exc))
+                tr.end(OUTCOME_ERROR, usage, error=str(exc))
                 raise AgentError(f"{agent} failed: {exc}", usage=usage) from exc
         if not final:
-            tr.end("error", usage, error="no valid result submitted")
+            tr.end(OUTCOME_ERROR, usage, error="no valid result submitted")
             raise AgentError(f"{agent} did not submit a valid result", usage=usage)
-        tr.end("submitted", usage)
+        tr.end(OUTCOME_SUBMITTED, usage)
         return final[0], usage
 
     async def _complete(self, provider_name: str, provider: LLMProvider, request: CompletionRequest,
@@ -410,10 +429,18 @@ class AgentExecutor:
         return delay
 
 
-TOOL_ERRORS = (ToolDenied, TypeError, ValueError, OSError)  # a tool failure the model gets back as an error result
+def _spent(info: ModelInfo, model: str, tokens: TokenUsage, usd: float | None = None) -> Usage:
+    """What one provider call adds to the usage of a turn. ``usd`` is the cost the provider reported; without it
+    the tokens are priced with the catalog."""
+    if usd is None:
+        usd = info.cost(tokens.input_tokens, tokens.output_tokens, tokens.cache_write_tokens, tokens.cache_read_tokens)
+    return Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens, usd=usd)
 
 
-async def validate_submission(output: type[T], check: Check | None, args: dict[str, Any]) -> tuple[T | None, str]:
+_TOOL_ERRORS = (ToolDenied, TypeError, ValueError, OSError)  # a tool failure the model gets back as an error result
+
+
+async def _validate_submission(output: type[T], check: Check | None, args: dict[str, Any]) -> tuple[T | None, str]:
     """Validate a ``submit`` call against the turn's output model and optional semantic ``check``.
     Returns ``(candidate, "")`` when accepted, ``(None, problem)`` otherwise (the problem is shown to the model)."""
     try:
@@ -424,7 +451,7 @@ async def validate_submission(output: type[T], check: Check | None, args: dict[s
     return (None, problem) if problem else (candidate, "")
 
 
-async def call_tool(toolbox: ToolBox | None, name: str, args: dict[str, Any]) -> tuple[str, bool]:
+async def _call_tool(toolbox: ToolBox | None, name: str, args: dict[str, Any]) -> tuple[str, bool]:
     """Run one tool call for the model; returns ``(text, is_error)`` and never raises for a tool failure."""
     try:
         if toolbox is None:
@@ -432,20 +459,16 @@ async def call_tool(toolbox: ToolBox | None, name: str, args: dict[str, Any]) ->
         if INVALID_JSON in args:
             raise ValueError("tool arguments were not valid JSON")
         return await toolbox.call(name, args), False
-    except TOOL_ERRORS as exc:
+    except _TOOL_ERRORS as exc:
         return f"error: {exc}", True
 
 
 
 async def guarded_call(guard: ToolLoopGuard, toolbox: ToolBox | None, name: str, args: dict[str, Any]
                        ) -> tuple[str, bool]:
-    """``call_tool`` behind the turn's ``ToolLoopGuard``."""
+    """``_call_tool`` behind the turn's ``ToolLoopGuard``."""
     blocked = guard.block(name, args)
     if blocked is not None:
         return blocked, True
-    text, is_error = await call_tool(toolbox, name, args)
-    return text + guard.note(name, is_error), is_error
-
-
-def dumps(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    text, is_error = await _call_tool(toolbox, name, args)
+    return keep_pictures(text, text + guard.note(name, is_error)), is_error

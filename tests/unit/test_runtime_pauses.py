@@ -7,7 +7,7 @@ import asyncio
 import time
 from datetime import UTC, datetime
 
-import adw.orchestration.runtime as runtime_module
+import adw.orchestration.pauses as pauses_module
 from adw.agents.executor import ProviderUnavailable, UsageLimitReached
 from adw.domain.envelope import MsgType
 from adw.domain.work import RunView
@@ -15,7 +15,7 @@ from adw.llm.base import TransientLLMError
 from adw.llm.catalog import ModelCatalog, ModelInfo
 from adw.llm.fake_provider import FakeProvider
 from adw.messaging.memory_transport import InMemoryMessenger
-from adw.orchestration.runtime import ProviderPause
+from adw.orchestration.pauses import ProviderPause
 from tests.conftest import ColdCacheMessenger, build_runtime
 
 
@@ -86,15 +86,20 @@ async def test_a_usage_limit_of_one_provider_resumes_after_its_reset(repo):
         async def handle(self, env):
             calls.append(env.to)
             if len(calls) == 1:
-                raise UsageLimitReached("limit", resets_at=time.time() + 0.2, provider="fake")
+                # long enough for the planner's message to be handled inside the pause on a slow machine too
+                # (0.2 s was over before that on the 1 GB test host, and the retry came first)
+                raise UsageLimitReached("limit", resets_at=time.time() + 2.0, provider="fake")
 
     rt.handlers["mgr"] = rt.handlers["pln"] = Limited()
     await rt.start()
     await _start_run(rt)
     await rt.send("r1", MsgType.WORK_ORDER, "div:engineering", "mgr:develop", work_item="W1/develop")
-    await asyncio.sleep(0.05)  # the manager fails first and pauses fake
+    for _ in range(1000):  # the manager fails first and pauses fake
+        if "fake" in rt._pauses:
+            break
+        await asyncio.sleep(0.01)
     await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
-    for _ in range(100):
+    for _ in range(400):
         await asyncio.sleep(0.05)
         if len(calls) == 3 and not RunView(await messenger.history("r1")).unacked_actionable():
             break
@@ -177,13 +182,71 @@ async def test_an_explicit_resume_lifts_a_cooldown_but_not_a_usage_limit(repo):
     await rt.stop()
 
 
+async def test_the_operator_can_end_a_usage_limit_pause_that_the_provider_set_for_later(repo):
+    """The third test run's provider said its plan limit would last 55 more hours. The limit was reset after
+    eight. A resume left the pause in place (the reset time is the provider's), a restart armed it again from the
+    run's history, and nothing short of editing the ledger could tell the runtime that the limit was gone."""
+    rt, messenger, _, _ = two_providers(repo)
+    seen: list[str] = []
+    limited = {"until": time.time() + 55 * 3600}
+
+    class Planner:
+        async def handle(self, env):
+            seen.append(env.work_item)
+            if limited["until"]:
+                raise UsageLimitReached("limit", resets_at=limited["until"], provider="gpt")
+
+    rt.handlers["pln"] = Planner()
+    await rt.start()
+    await _start_run(rt)
+    await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
+    await rt.idle()
+    assert seen == ["W1/develop"] and rt.health()["pauses"][0]["kind"] == "usage_limit"
+    assert await rt.resume("r1") == 1  # an ordinary resume: the pause stays
+    await rt.idle()
+    assert seen == ["W1/develop"] and rt.health()["paused_runs"] == ["r1"]
+    # the operator says the limit is gone, and it is still there: one turn meets it, the provider waits again
+    assert "re-dispatched 1 pending" in await rt.resume_command("r1", lift_limit=True)
+    await rt.idle()
+    assert seen == ["W1/develop"] * 2 and rt.health()["pauses"][0]["kind"] == "usage_limit"
+    # the limit really is gone: the turn runs and nothing waits
+    limited["until"] = 0
+    await rt.resume("r1", lift_limit=True)
+    await rt.idle()
+    assert seen == ["W1/develop"] * 3 and rt.health()["pauses"] == [] and rt.health()["paused_runs"] == []
+    view = RunView(await messenger.history("r1"))
+    lifts = [e for e in view.of_type(MsgType.STATUS) if e.payload.get("kind") == "usage_limit_lifted"]
+    assert len(lifts) == 2 and lifts[0].to == "user" and lifts[0].payload["provider"] == "gpt"
+    assert "lifted the usage-limit pause of provider gpt" in lifts[0].summary
+    await rt.stop()
+    # a restart: the lifted pauses are not armed again from the history; one recorded after the last lift is
+    rt2, _, _, _ = two_providers(repo, messenger=messenger)
+    rt2.handlers["pln"] = rt2.handlers["mgr"] = Stub()
+    await rt2.start()
+    await rt2.idle()
+    assert rt2.health()["pauses"] == []
+    await rt2.stop()
+    later = datetime.fromtimestamp(time.time() + 3600, UTC).isoformat()
+    await rt2.send("r1", MsgType.STATUS, "runtime", "user", summary="limit",
+                   payload={"kind": "usage_limit", "provider": "gpt", "resumes_at": later})
+    rt3, _, _, _ = two_providers(repo, messenger=messenger)
+    rt3.handlers["pln"] = rt3.handlers["mgr"] = Stub()
+    await rt3.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W2/develop")
+    await rt3.start()
+    await rt3.idle()
+    assert [p["provider"] for p in rt3.health()["pauses"]] == ["gpt"]
+    await rt3.stop()
+
+
 async def test_pauses_recorded_in_the_history_are_restored_at_start(repo):
     rt, messenger, _, _ = two_providers(repo)
     messenger.deliver = False  # the first process posts and dies before processing anything
     await _start_run(rt)
     await rt.send("r1", MsgType.WORK_ORDER, "div:engineering", "mgr:develop", work_item="W1/develop")
     await rt.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
-    resumes_at = datetime.fromtimestamp(time.time() + 0.6, UTC).isoformat()  # fractional seconds kept
+    # Far enough ahead for the second runtime to start inside the pause on a loaded machine too (with 0.6 s the
+    # third test run's host was sometimes past it, and nothing was left to restore); fractional seconds kept.
+    resumes_at = datetime.fromtimestamp(time.time() + 3.0, UTC).isoformat()
     await rt.send("r1", MsgType.STATUS, "runtime", "user", summary="limit",
                   payload={"kind": "usage_limit", "resumes_at": resumes_at})  # an older record: no provider
     past = datetime.fromtimestamp(time.time() - 60, UTC).isoformat()
@@ -197,7 +260,7 @@ async def test_pauses_recorded_in_the_history_are_restored_at_start(repo):
     await rt2.idle()
     # fake (the management provider of the older record) waits; gpt's cooldown is over: dispatched at once
     assert stub2.seen == ["pln:develop"] and list(rt2._pauses) == ["fake"] and rt2._pauses["fake"].runs == {"r1"}
-    for _ in range(40):
+    for _ in range(200):
         await asyncio.sleep(0.05)
         if stub2.seen == ["pln:develop", "mgr:develop"]:
             break
@@ -262,7 +325,7 @@ async def test_a_spent_retry_record_is_not_re_armed_but_a_live_one_is(repo):
 
 
 async def test_a_failed_re_dispatch_is_retried_by_a_new_timer(repo, monkeypatch):
-    monkeypatch.setattr(runtime_module, "RESUME_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(pauses_module, "RESUME_RETRY_SECONDS", 0.1)
     rt, messenger, _, _ = two_providers(repo)
     stub = Stub()
     rt.handlers["pln"] = stub

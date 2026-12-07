@@ -28,19 +28,28 @@ from typing import Any
 
 import yaml
 
-from adw.config import SECRET_HINTS, AdwConfig, SetupError, adw_home
+from adw.config import (
+    GITHUB_TOKEN_ENV,
+    GITLAB_TOKEN_ENV,
+    MESSENGER_DISCORD,
+    AdwConfig,
+)
+from adw.errors import SetupError
+from adw.llm.base import KIND_CLAUDE_CODE
+from adw.paths import adw_home
+from adw.secret_names import SECRET_HINTS, is_scrubbed
 
-__all__ = ["SecretStore", "adw_home", "hint_of", "redact", "secret_names"]
+__all__ = ["SecretStore", "hint_of", "load_config", "redact", "secret_names"]
 
 log = logging.getLogger(__name__)
-REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
+_REDACT_MIN_CHARS = 8  # shorter values of secret-named variables are not replaced (too many false matches)
 
-SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# A name must look like a secret (SECRET_HINTS, defined in adw.config): these are the words tools/shell.py::
+_SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# A name must look like a secret (adw.secret_names.SECRET_HINTS): these are the words tools/shell.py::
 # scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
 # them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
-MAX_VALUE_CHARS = 4096
-HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
+_MAX_VALUE_CHARS = 4096
+_HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 
 
 # What the process environment held before the store first replaced a variable (process-wide: every
@@ -57,10 +66,8 @@ def redact(text: str, environ: MutableMapping[str, str] | None = None) -> str:
     """``text`` with the value of every secret-named environment variable (the names ``tools/shell.py``
     strips from Worker commands) replaced by ``[redacted]``: for files that keep provider errors or tool
     output (the trace, the log file), where a URL or a message can carry a key."""
-    from adw.tools.shell import is_scrubbed
-
     env = os.environ if environ is None else environ
-    values = sorted({v for k, v in env.items() if v and len(v) >= REDACT_MIN_CHARS and is_scrubbed(k)},
+    values = sorted({v for k, v in env.items() if v and len(v) >= _REDACT_MIN_CHARS and is_scrubbed(k)},
                     key=len, reverse=True)
     for value in values:
         if value in text:
@@ -73,24 +80,24 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
     through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
     uses: dict[str, list[str]] = {}
     for name, provider in cfg.models.providers.items():
-        if provider.api_key_env and provider.kind != "claude_code":
+        if provider.api_key_env and provider.kind != KIND_CLAUDE_CODE:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
-    if cfg.messenger.type == "discord":
+    if cfg.messenger.type == MESSENGER_DISCORD:
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
     if not cfg.dashboard.on_loopback():
         uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
-    uses = {n: u for n, u in uses.items() if SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
+    uses = {n: u for n, u in uses.items() if _SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
         if cfg.git.hosting in ("auto", "github"):
-            uses.setdefault("GITHUB_TOKEN", []).append("git.create_pr (GitHub)")
+            uses.setdefault(GITHUB_TOKEN_ENV, []).append("git.create_pr (GitHub)")
         if cfg.git.hosting in ("auto", "gitlab"):
-            uses.setdefault("GITLAB_TOKEN", []).append("git.create_pr (GitLab)")
+            uses.setdefault(GITLAB_TOKEN_ENV, []).append("git.create_pr (GitLab)")
     return uses
 
 
 def hint_of(value: str) -> str | None:
-    return f"…{value[-4:]}" if len(value) >= HINT_MIN_CHARS else None
+    return f"…{value[-4:]}" if len(value) >= _HINT_MIN_CHARS else None
 
 
 class SecretStore:
@@ -199,7 +206,7 @@ class SecretStore:
     # ------------------------------------------------------------------ changes
     @staticmethod
     def check_name(name: str) -> str:
-        if not SECRET_NAME.fullmatch(name or ""):
+        if not _SECRET_NAME.fullmatch(name or ""):
             raise ValueError(f"invalid variable name {name!r} (upper-case letters, digits and _ only)")
         if not any(h in name for h in SECRET_HINTS):
             raise ValueError(f"{name!r} is not a secret variable name: it must contain one of {'/'.join(SECRET_HINTS)} "
@@ -212,7 +219,7 @@ class SecretStore:
         value = value.strip()
         if not value:
             raise ValueError("the value is empty")
-        if len(value) > MAX_VALUE_CHARS or any(ch < " " for ch in value):
+        if len(value) > _MAX_VALUE_CHARS or any(ch < " " for ch in value):
             raise ValueError("the value contains control characters or is too long")
         values, kept, _ = self.read()
         values[name] = value
@@ -268,3 +275,10 @@ class SecretStore:
             rows.append({"name": name, "used_by": used_by, "set": bool(value), "source": source,
                          "hint": hint_of(value) if value else None})
         return rows
+
+
+def load_config(project_root: Path, store: SecretStore) -> AdwConfig:
+    """The project configuration for a process that starts: the values ``store`` holds are put into the
+    environment first, since every key and token the configuration names is read from there."""
+    store.export()
+    return AdwConfig.load(project_root)

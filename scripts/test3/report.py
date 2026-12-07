@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import iso, ppm_to_png, run, scrub  # noqa: E402
 
+FENCE = "`" * 3
 ADW_REPO = str(Path(__file__).resolve().parents[2])  # shown as <adw> in reports: a host path tells the reader nothing
 STATE_KO = {
     "in_progress": "진행 중", "waiting_answer": "답변 대기", "paused_budget": "예산 승인 대기",
@@ -36,7 +37,8 @@ def fingerprint(state: dict, run_row: dict | None, head: str | None) -> str:
     milestones = {k: (v.get("run"), v.get("merged"), v.get("fix_runs", 0)) for k, v in sorted(state.get("milestones", {}).items())}
     row = run_row or {}
     seen = (milestones, state.get("finished"), head, row.get("state"), (row.get("work_items") or {}).get("approved"),
-            row.get("dead_letters"), row.get("paused_until"), row.get("unresolved_work_orders"))
+            row.get("dead_letters"), row.get("paused_until"), row.get("unresolved_work_orders"),
+            len(state.get("attempts") or []), bool(state.get("paused")), len(state.get("pauses") or []))
     return hashlib.sha256(json.dumps(seen, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -111,6 +113,26 @@ def render(*, number: int, plan: dict, state: dict, run_row: dict | None, change
     lines = [f"# 진행 보고 {number:04d}", "", f"- 작성 시각(UTC): {iso()}"]
     if window_end:
         lines.append(f"- 테스트 종료 예정(UTC): {window_end}")
+    attempts = state.get("attempts") or []
+    if attempts:
+        lines += ["", "### 다시 시작한 기록", "",
+                  f"이 테스트는 {len(attempts)}회 중단하고 다시 시작했습니다. 지금은 {len(attempts) + 1}번째 시작이며, 테스트 기간은 "
+                  "이번 시작에서 첫 run 을 투입한 시각부터 셉니다.", "",
+                  "| 시작 | 시작 시각(UTC) | 중단 시각(UTC) | run | 중단 사유 |", "|---|---|---|---|---|"]
+        for number_, attempt in enumerate(attempts, 1):
+            runs = ", ".join(f"`{r}`" for r in attempt.get("runs", [])) or "-"
+            lines.append(f"| {number_} | {attempt.get('started_at') or '-'} | {attempt.get('ended_at') or '-'} | {runs} | "
+                         f"{scrub(str(attempt.get('reason', ''))).replace('|', '/')} |")
+    pauses = [*(state.get("pauses") or []), *([{"from": state["paused"].get("at"), "to": None, **state["paused"]}]
+                                               if isinstance(state.get("paused"), dict) else [])]
+    if pauses:
+        lines += ["", "### 운영자가 일시정지한 기록", "",
+                  "운영자가 문제를 고치는 동안 run 시작, 병합 게이트, 병합을 멈춘 기간입니다. 테스트 기간은 그대로 흐릅니다.", "",
+                  "| 시작(UTC) | 끝(UTC) | 조직 | 사유 |", "|---|---|---|---|"]
+        for pause in pauses:
+            lines.append(f"| {pause.get('from') or '-'} | {pause.get('to') or '진행 중'} | "
+                         f"{'계속 일함' if pause.get('runtime') == 'running' else '멈춤'} | "
+                         f"{scrub(str(pause.get('reason', ''))).replace('|', '/')} |")
     lines += ["", "## 1. 마일스톤", "", "| 마일스톤 | 제목 | 상태 | run |", "|---|---|---|---|"]
     for m in plan.get("milestones", []):
         record = state.get("milestones", {}).get(m["id"], {})
@@ -171,6 +193,10 @@ def render(*, number: int, plan: dict, state: dict, run_row: dict | None, change
         lines += [f"| {r['name']}: `{r['run'].replace(ADW_REPO, '<adw>')}` | {r['exit_code']} | {r['seconds']} |"
                   for r in gate.get("results", [])]
         lines.append("")
+        for r in gate.get("results", []):
+            if r["exit_code"] != 0:  # what a failed step said: for the visual check, what the model saw in the picture
+                tail = "\n".join(str(r.get("output", "")).strip().splitlines()[-30:])
+                lines += [f"`{r['name']}` 의 출력(끝부분):", "", FENCE, scrub(tail).replace(FENCE, "(code)"), FENCE, ""]
     return "\n".join(lines).rstrip() + "\n"
 
 

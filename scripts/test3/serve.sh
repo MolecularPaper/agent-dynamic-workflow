@@ -14,7 +14,16 @@ VENV=$T3_HOME/venv
 PIDFILE=$T3_HOME/serve.pid
 LOGS=$ADW_HOME/logs
 ADW_BIN=$ADW_REPO/.venv/bin/adw
+UNIT=adw-serve.service
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 mkdir -p "$LOGS"
+
+# Where host_setup.sh installed the systemd unit, the runtime belongs to that unit: started from anywhere else
+# (the watchdog's own service, a shell) it would live in the caller's control group and be killed with it.
+# The unit runs this script with ADW_SERVE_UNIT set, which is the one caller that starts the process itself.
+through_unit() {
+  [ -z "${ADW_SERVE_UNIT:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user cat "$UNIT" >/dev/null 2>&1
+}
 
 running_pid() {  # the pid in the file, only while it is still this serve (a reused pid is not ours)
   [ -f "$PIDFILE" ] || return 1
@@ -24,6 +33,11 @@ running_pid() {  # the pid in the file, only while it is still this serve (a reu
 
 start() {
   if pid=$(running_pid); then echo "adw serve already running (pid $pid)"; return 0; fi
+  if through_unit; then
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    systemctl --user start "$UNIT" && echo "adw serve started through $UNIT"
+    return
+  fi
   rm -f "$PIDFILE"
   [ -x "$ADW_BIN" ] || { echo "adw not found at $ADW_BIN (run host_setup.sh)"; exit 1; }
   [ -d "$GAME_DIR/.git" ] || { echo "no game clone at $GAME_DIR (run host_setup.sh)"; exit 1; }
@@ -45,6 +59,10 @@ start() {
 }
 
 stop() {
+  if through_unit; then
+    systemctl --user stop "$UNIT" && echo "adw serve stopped through $UNIT"
+    return
+  fi
   if pid=$(running_pid); then
     kill "$pid" 2>/dev/null || true
     for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done

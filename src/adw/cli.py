@@ -5,57 +5,55 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import typer
 import yaml
 
-from adw.config import AdwConfig, SetupError
+from adw.config import DASHBOARD_HOST, DASHBOARD_PORT, AdwConfig
 from adw.domain.org import REGISTRY_PATH, OrgRegistry
 from adw.domain.seed import default_registry
-from adw.project import init_project
-from adw.secrets import SecretStore
+from adw.errors import SetupError
+from adw.project import init_project, is_git_root
+from adw.secrets import SecretStore, load_config
 
 if TYPE_CHECKING:
     from adw.messaging.base import Messenger
 
 app = typer.Typer(help="Agent Dynamic Workflow", no_args_is_help=True)
-org_app = typer.Typer(help="Organization registry")
-models_app = typer.Typer(help="Model catalog")
-app.add_typer(org_app, name="org")
-app.add_typer(models_app, name="models")
+_org_app = typer.Typer(help="Organization registry")
+_models_app = typer.Typer(help="Model catalog")
+app.add_typer(_org_app, name="org")
+app.add_typer(_models_app, name="models")
 
-ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
+_ProjectOpt = typer.Option(Path("."), "--project", "-C", help="Target project (git repository root)")
 
 
 def _config(root: Path) -> AdwConfig:
     """The project configuration, with the secrets saved in the dashboard exported to the environment first
     (they are read from the environment like any other key or token)."""
-    SecretStore().export()
-    return AdwConfig.load(root)
+    return load_config(root, SecretStore())
 
 
 def _root(project: Path) -> Path:
     root = project.resolve()
-    if not (root / ".git").exists():
+    if not is_git_root(root):
         raise typer.BadParameter(f"{root} is not a git repository root")
     return root
 
 
 def _serving(root: Path):
     """Runtime plus the configured messenger serving user commands (``adw serve``, ``adw run``)."""
-    from adw.agents.factory import build_runtime
+    from adw.agents.factory import build_app
     from adw.logging_setup import enable_file
     from adw.messaging.factory import build_messenger
 
     cfg = _config(root)
     enable_file(cfg.log_file(root), cfg.logging.level)
     messenger = build_messenger(cfg, project_root=root)
-    runtime = build_runtime(root, messenger, cfg)
-    messenger.commands = runtime
-    return runtime, messenger
+    return build_app(root, messenger, cfg, serve=True), messenger
 
 
 async def _shutdown(runtime) -> None:
@@ -86,15 +84,22 @@ async def _observing(root: Path, run_id: str) -> AsyncIterator[Messenger]:
         await messenger.close()
 
 
+@contextlib.contextmanager
+def _setup_errors_end_the_command() -> Iterator[None]:
+    """Configuration and startup problems end a command with one line and exit 1."""
+    try:
+        yield
+    except SetupError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
 def _reports_setup_errors(command):
-    """Synchronous commands: configuration problems end them with one line and exit 1, like ``_run``."""
+    """Synchronous commands report configuration problems like ``_run``."""
     @functools.wraps(command)
     def wrapper(*args, **kwargs):
-        try:
+        with _setup_errors_end_the_command():
             return command(*args, **kwargs)
-        except SetupError as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(1) from exc
     return wrapper
 
 
@@ -126,11 +131,8 @@ async def _known_run(messenger, run_id: str) -> None:
 
 def _run(coro) -> None:
     """Run a command's coroutine; configuration and startup problems end it with one line and exit 1."""
-    try:
+    with _setup_errors_end_the_command():
         asyncio.run(coro)
-    except SetupError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(1) from exc
 
 
 @app.callback()
@@ -141,7 +143,7 @@ def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 
 
 @app.command()
-def init(project: Path = ProjectOpt) -> None:
+def init(project: Path = _ProjectOpt) -> None:
     """Create .adw/config.yaml and the default organization registry in the project."""
     root = _root(project)
     for created in init_project(root):
@@ -150,7 +152,7 @@ def init(project: Path = ProjectOpt) -> None:
 
 
 @app.command()
-def serve(project: Path = ProjectOpt,
+def serve(project: Path = _ProjectOpt,
           dashboard: bool = typer.Option(False, "--dashboard", help="Also serve the admin page (dashboard.enabled)")) -> None:
     """Connect to Discord and process runs started with /adw run."""
     root = _root(project)
@@ -171,9 +173,9 @@ def serve(project: Path = ProjectOpt,
 
 
 @app.command()
-def dashboard(host: str | None = typer.Option(None, help="Bind address (default: dashboard.host, 127.0.0.1)"),
-              port: int | None = typer.Option(None, help="Port (default: dashboard.port, 8765)"),
-              project: Path = ProjectOpt) -> None:
+def dashboard(host: str | None = typer.Option(None, help=f"Bind address (default: dashboard.host, {DASHBOARD_HOST})"),
+              port: int | None = typer.Option(None, help=f"Port (default: dashboard.port, {DASHBOARD_PORT})"),
+              project: Path = _ProjectOpt) -> None:
     """Serve the admin page from the Discord history and git without running agents.
 
     Works next to a running `adw serve` (which processes the runs) and needs no LLM key. Runs
@@ -181,11 +183,11 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
     root = _root(project)
 
     async def go() -> None:
-        from adw.agents.factory import build_runtime
+        from adw.agents.factory import build_app
 
         cfg = _config(root)
         messenger = _messenger(root)
-        runtime = build_runtime(root, messenger, cfg, require_providers=False)
+        runtime = build_app(root, messenger, cfg, serve=False)
         await messenger.observe()  # observe only (no /adw commands): agents run in `adw serve`
         server = await _start_dashboard(runtime, host, port, live=False)
         typer.echo("Ctrl+C to stop")
@@ -201,7 +203,7 @@ def dashboard(host: str | None = typer.Option(None, help="Bind address (default:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def desktop(ctx: typer.Context,
             project: Path | None = typer.Option(None, "--project", "-C", help="Git repository to open (default: the last one)"),
-            port: int = typer.Option(8765, help="Loopback port (0 = any free port)"),
+            port: int = typer.Option(DASHBOARD_PORT, help="Loopback port (0 = any free port)"),
             browser: bool = typer.Option(False, "--browser", help="Use the system browser instead of a window")) -> None:
     """Run the dashboard as a desktop application: project choice, settings, API keys and the runtime
     are all managed from the page (a window with the `desktop` extra, otherwise the system browser)."""
@@ -216,19 +218,20 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
         local: bool = typer.Option(False, help="Use an in-process console messenger (development only)"),
         timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
         dashboard: bool = typer.Option(False, "--dashboard", help="Serve the admin page while the run executes"),
-        project: Path = ProjectOpt) -> None:
+        project: Path = _ProjectOpt) -> None:
     """Start a run from the command line; the directive is still posted to the messenger."""
     root = _root(project)
 
     async def go() -> None:
         if local:
             from adw.agents.factory import build_runtime
+            from adw.messaging.envelope_codec import ENVELOPE_FENCE
             from adw.messaging.memory_transport import InMemoryMessenger
 
             class ConsoleMessenger(InMemoryMessenger):
                 async def post(self, env):
                     mid = await super().post(env)
-                    typer.echo(self.posts[-1].split("\n```adw")[0] + "\n")
+                    typer.echo(self.posts[-1].split(f"\n{ENVELOPE_FENCE}")[0] + "\n")
                     return mid
 
             runtime = build_runtime(root, ConsoleMessenger(), _config(root))  # saved secrets exported first
@@ -252,7 +255,7 @@ def run(instruction: str, base: str = typer.Option("main", help="Branch the PR w
 @app.command()
 def resume(run_id: str,
            timeout: float = typer.Option(0, help="Seconds to wait for completion (0 = no limit)"),
-           project: Path = ProjectOpt) -> None:
+           project: Path = _ProjectOpt) -> None:
     """Continue a run from its Discord history while `adw serve` is NOT running
     (with `adw serve` running use `/adw resume` so a single process handles the run)."""
     from adw.orchestration.context import resume_wait_reason
@@ -283,7 +286,7 @@ def resume(run_id: str,
 
 @app.command()
 def status(run_id: str, export: Path | None = typer.Option(None, help="Write the status document here"),
-           project: Path = ProjectOpt) -> None:
+           project: Path = _ProjectOpt) -> None:
     """Render the status document of a run from the messenger history."""
     root = _root(project)
 
@@ -303,24 +306,25 @@ def status(run_id: str, export: Path | None = typer.Option(None, help="Write the
 
 
 @app.command()
-def cancel(run_id: str, project: Path = ProjectOpt) -> None:
+def cancel(run_id: str, project: Path = _ProjectOpt) -> None:
     """Cancel a run (posts a CANCEL message)."""
     root = _root(project)
 
     async def go() -> None:
+        from adw.domain.address import DIRECTOR, USER
         from adw.domain.envelope import Envelope, MsgType
 
         async with _observing(root, run_id) as messenger:
-            await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender="user", to="director",
+            await messenger.post(Envelope(run=run_id, type=MsgType.CANCEL, sender=USER, to=DIRECTOR,
                                           summary="cancelled by user"))
         typer.echo(f"run `{run_id}` cancelled; `adw serve` releases its worktrees")
 
     _run(go())
 
 
-@org_app.command("show")
+@_org_app.command("show")
 def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry from"),
-             project: Path = ProjectOpt) -> None:
+             project: Path = _ProjectOpt) -> None:
     """Print the organization chart stored in the registry."""
     root = _root(project)
     from adw.gitops.service import GitService
@@ -333,9 +337,9 @@ def org_show(ref: str = typer.Option("HEAD", help="Git ref to read the registry 
     _run(go())
 
 
-@models_app.command("list")
+@_models_app.command("list")
 @_reports_setup_errors
-def models_list(project: Path = ProjectOpt) -> None:
+def models_list(project: Path = _ProjectOpt) -> None:
     """List catalog models and whether their provider is available."""
     from adw.agents.factory import load_catalog
 
@@ -349,18 +353,18 @@ def models_list(project: Path = ProjectOpt) -> None:
                    f"${m.price_in}/{m.price_out} per MTok  {flag}")
 
 
-@models_app.command("sync")
+@_models_app.command("sync")
 @_reports_setup_errors
-def models_sync(project: Path = ProjectOpt) -> None:
+def models_sync(project: Path = _ProjectOpt) -> None:
     """Discover model ids from every available provider and add unknown ones (unscored) to .adw/models.yaml."""
-    from adw.agents.factory import build_providers, load_catalog
+    from adw.agents.factory import build_providers, catalog_file, load_catalog
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
     providers = build_providers(cfg, catalog)
-    path = root / (cfg.models.catalog_path or ".adw/models.yaml")
-    data = yaml.safe_load(path.read_text()) if path.exists() else {}
+    path = catalog_file(cfg, root)
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = data if isinstance(data, dict) else {}  # load_catalog above already rejected other shapes
     data["models"] = data.get("models") or []  # the operator may have emptied or dropped the list
     known = {m["id"] for m in data["models"]} | {m.id for m in catalog.all()}
@@ -382,25 +386,24 @@ def models_sync(project: Path = ProjectOpt) -> None:
 
     added = asyncio.run(go())
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     typer.echo(f"added {added} models to {path} (set performance_score, prices and context before use)")
 
 
-@models_app.command("check")
+@_models_app.command("check")
 @_reports_setup_errors
-def models_check(project: Path = ProjectOpt) -> None:
+def models_check(project: Path = _ProjectOpt) -> None:
     """Assign models to the organization and report hierarchy violations."""
-    from adw.agents.factory import build_providers, load_catalog
-    from adw.llm.router import ModelRouter, NoEligibleModel
+    from adw.agents.factory import build_providers, build_router, load_catalog
+    from adw.llm.router import NoEligibleModel
 
     root = _root(project)
     cfg = _config(root)
     catalog = load_catalog(cfg, root)
     available = set(build_providers(cfg, catalog))  # what the runtime gets: a provider whose extra is missing is out
-    router = ModelRouter(catalog, available, cfg.models.management_model, cfg.models.strategy,
-                         provider_kinds={n: p.kind for n, p in cfg.models.providers.items()})
+    router = build_router(cfg, catalog, available)
     reg = root / REGISTRY_PATH
-    org = OrgRegistry.from_yaml(reg.read_text()) if reg.exists() else default_registry()
+    org = OrgRegistry.from_yaml(reg.read_text(encoding="utf-8")) if reg.exists() else default_registry()
     if not available:
         typer.echo("no LLM provider is available: set the API key environment variable of at least one "
                    "provider (Anthropic is required for the Management agents)", err=True)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adw.config import AdwConfig
+from adw.config import MESSENGER_DISCORD, MESSENGER_FILE, MESSENGER_MEMORY, AdwConfig
 from adw.errors import SetupError
 from adw.messaging.base import CommandSink, Messenger
 
@@ -21,15 +21,15 @@ def build_messenger(cfg: AdwConfig, *, commands: CommandSink | None = None, obse
     ``messenger.commands`` after construction, as the CLI does once the runtime exists. ``project_root``
     resolves the file messenger's relative ``messenger.file.dir`` and its default ``<project>`` name."""
     kind = cfg.messenger.type
-    if kind == "discord":
+    if kind == MESSENGER_DISCORD:
         from adw.messaging.discord_transport import DiscordMessenger
 
         return DiscordMessenger(cfg.messenger.discord, commands, register_commands=not observe_only)
-    if kind == "memory":
+    if kind == MESSENGER_MEMORY:
         from adw.messaging.memory_transport import InMemoryMessenger
 
         return InMemoryMessenger()
-    if kind == "file":
+    if kind == MESSENGER_FILE:
         from adw.messaging.file_transport import FileMessenger
 
         root = project_root or Path(cfg.project)

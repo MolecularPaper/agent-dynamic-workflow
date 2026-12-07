@@ -10,12 +10,24 @@ from __future__ import annotations
 
 from adw.agents.prompting import render
 from adw.agents.schemas import DivisionPlan, FeedbackRouting, ReviewDecision
-from adw.domain.envelope import Envelope, MsgType, Verdict
-from adw.domain.org import Role
+from adw.domain.address import (
+    DIRECTOR,
+    HR,
+    KIND_DIVISION,
+    KIND_MANAGER,
+    LOG,
+    is_kind,
+    manager_address,
+    unit_of,
+)
+from adw.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
+from adw.domain.org import HR_DIVISION, Role
+from adw.domain.work import child_item, department_of, is_below, root_item
 from adw.gitops import naming
-from adw.orchestration.base import AgentHandler, history_of, routing_check
+from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, history_of, routing_check
 from adw.orchestration.context import RunContext
-from adw.orchestration.dag import normalize_path, ownership_problem, ready, validate_dag
+from adw.orchestration.dag import ready, validate_dag
+from adw.orchestration.ownership import normalize_path, ownership_problem
 
 PLANNING_RULES = (
     "Give every department order the `paths` it creates or changes (files, or directories that cover everything "
@@ -23,20 +35,21 @@ PLANNING_RULES = (
     "unless one lists the other in `depends_on` (it then starts from the other's merged result). State in "
     "`contracts` what the departments must agree on before they start: interfaces, data formats, file layout."
 )
+_MERGE_NOTE_CHARS = 1000  # characters of a department's summary kept in the MERGE_NOTICE of its merge
 
 
 class DivisionLogic(AgentHandler):
     """Division behaviour for a given head address."""
 
     def division_of(self, ctx: RunContext, head: str) -> str:
-        if head == "hr":
-            return "hr"
-        if head.startswith("div:"):
-            return head.split(":", 1)[1]
-        return ctx.org.department(head.split(":", 1)[1]).division
+        if head == HR:
+            return HR_DIVISION
+        if is_kind(head, KIND_DIVISION):
+            return unit_of(head)
+        return ctx.org.department(unit_of(head)).division
 
     def extra_role(self, head: str) -> Role | None:
-        return Role.DIVISION if head.startswith("mgr:") else None
+        return Role.DIVISION if is_kind(head, KIND_MANAGER) else None
 
     # ------------------------------------------------------------------ dispatch
     async def on_work_order(self, env: Envelope, head: str) -> None:
@@ -44,7 +57,7 @@ class DivisionLogic(AgentHandler):
         division = self.division_of(ctx, head)
         depts = [d.id for d in ctx.org.departments_of(division)]
         wo = env.payload
-        enforce = self.rt.cfg.workflow.ownership == "enforce"
+        enforce = self.rt.cfg.workflow.enforces_ownership
         contracts = str(wo.get("contracts", ""))
         if len(depts) == 1:
             orders = [{"department": depts[0], "objective": wo.get("objective", ""),
@@ -78,7 +91,7 @@ class DivisionLogic(AgentHandler):
                                             work_item=env.work_item, check=check, extra_role=self.extra_role(head))
             orders = [{**o.model_dump(), "paths": [normalize_path(p) for p in o.paths]} for o in plan.orders]
             contracts = "\n\n".join(c for c in (contracts, plan.contracts) if c.strip())
-        await self.rt.send(env.run, MsgType.DIVISION_PLAN, head, "log", work_item=env.work_item, reply_to=env.id,
+        await self.rt.send(env.run, MsgType.DIVISION_PLAN, head, LOG, work_item=env.work_item, reply_to=env.id,
                            usage=usage, summary=f"{len(orders)} department orders",
                            payload={"orders": orders, "contracts": contracts})
         await self.schedule(ctx, head, env.work_item or "")
@@ -95,24 +108,25 @@ class DivisionLogic(AgentHandler):
         view = await self.rt.view(ctx.run)
         orders = {o["department"]: o for o in self._orders(view, work_item)}
         graph = {d: o.get("depends_on", []) for d, o in orders.items()}
-        done = {d for d in orders if view.is_approved(f"{work_item}/{d}")}
-        issued = {d for d in orders if view.is_issued(f"{work_item}/{d}")}
+        done = {d for d in orders if view.is_approved(child_item(work_item, d))}
+        issued = {d for d in orders if view.is_issued(child_item(work_item, d))}
         director_wo = view.last(MsgType.WORK_ORDER, work_item=work_item)
         for dept in ready(graph, done, issued):
             order = orders[dept]
-            await self.rt.send(ctx.run, MsgType.WORK_ORDER, head, f"mgr:{dept}", work_item=f"{work_item}/{dept}",
-                               branch=naming.dept_branch(ctx.run, f"{work_item}/{dept}"),
-                               summary=order["objective"][:1500],
+            await self.rt.send(ctx.run, MsgType.WORK_ORDER, head, manager_address(dept),
+                               work_item=child_item(work_item, dept),
+                               branch=naming.dept_branch(ctx.run, child_item(work_item, dept)),
+                               summary=order["objective"][:SUMMARY_CHARS],
                                payload={**order, "contracts": self._contracts(view, work_item),
                                         "division_objective": director_wo.payload if director_wo else {}})
         if orders and done == set(orders) and view.open_for_submission(work_item):
             merges = [
-                {"department": e.work_item.split("/")[1], "commit": e.payload.get("commit"),
+                {"department": department_of(e.work_item), "commit": e.payload.get("commit"),
                  "summary": e.summary}
                 for e in view.of_type(MsgType.MERGE_NOTICE)
-                if e.work_item and e.work_item.startswith(f"{work_item}/") and e.payload.get("target") == ctx.work_branch
+                if e.work_item and is_below(e.work_item, work_item) and e.payload.get("target") == ctx.work_branch
             ]
-            await self.rt.send(ctx.run, MsgType.SUBMISSION, head, "director", work_item=work_item,
+            await self.rt.send(ctx.run, MsgType.SUBMISSION, head, DIRECTOR, work_item=work_item,
                                branch=ctx.work_branch, summary=f"Division result for {work_item}",
                                payload={"merges": merges})
 
@@ -121,28 +135,26 @@ class DivisionLogic(AgentHandler):
         ctx = await self.ctx(env)
         view = await self.view(env)
         wi = env.work_item or ""
-        parent_wi = wi.split("/")[0]
+        parent_wi = root_item(wi)
         dept_branch = naming.dept_branch(ctx.run, wi)
         # Approved before and only failed to merge (another department landed first): merged at once after
         # its synchronization, without a second review turn in which the next merge would land.
-        mine = view.last(MsgType.REVIEW, work_item=wi, sender=head)
-        approved = (mine.payload.get("approved_comments") if mine is not None and "conflict" in mine.payload
-                    and mine.verdict == Verdict.FEEDBACK else None)
-        keep = {"approved_comments": approved} if approved else {}
+        approved = self.approved_before_conflict(view, wi, head)
+        keep = {APPROVED_COMMENTS: approved} if approved else {}
         probe = await self.rt.git.can_merge(ctx.work_branch, dept_branch)
         if not probe.merged:
             verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, probe.conflicts,
-                                                 escalate_to="director", extra=keep)
+                                                 escalate_to=DIRECTOR, extra=keep)
             if verdict == Verdict.REJECT:  # the Manager's on_superior_review resets and re-dispatches
                 await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
             return
         extra: dict = {}
         if approved:
             verdict, comments, usage = Verdict.APPROVE, str(approved), None
-        elif head.startswith("mgr:") and env.sender == head:
+        elif is_kind(head, KIND_MANAGER) and env.sender == head:
             verdict, comments, usage = Verdict.APPROVE, "Single-department division: accepted for Director review.", None
         else:
-            order = next((o for o in self._orders(view, parent_wi) if o["department"] == wi.split("/")[1]), {})
+            order = next((o for o in self._orders(view, parent_wi) if o["department"] == department_of(wi)), {})
             inspect = f"view_diff(base='{ctx.work_branch}', head='{dept_branch}')"
             prompt = render(f"Department result for {wi}. Review it before it is merged into the run branch.", [
                 ("Department order", order),
@@ -153,7 +165,7 @@ class DivisionLogic(AgentHandler):
             decision, usage = await self.rt.llm(ctx, head, "division_review", prompt, ReviewDecision, work_item=wi,
                                                 extra_role=self.extra_role(head))
             ruling = await self.enforce_limits(env, view, wi, head, decision.verdict, decision.comments,
-                                               usage=usage, superior="director",
+                                               usage=usage, superior=DIRECTOR,
                                                required_changes=decision.required_changes, inspect=inspect)
             verdict, comments, usage, extra = ruling.verdict, ruling.comments, ruling.usage, ruling.extra
         commit = None
@@ -162,18 +174,18 @@ class DivisionLogic(AgentHandler):
             if not result.merged:  # raced with another merge
                 verdict = await self.conflict_review(env, view, wi, head, ctx.work_branch, result.conflicts,
                                                      comments=f"merge conflict in {result.conflicts}",
-                                                     escalate_to="director", usage=usage,
-                                                     extra={"approved_comments": comments, **extra})
+                                                     escalate_to=DIRECTOR, usage=usage,
+                                                     extra={APPROVED_COMMENTS: comments, **extra})
                 if verdict == Verdict.REJECT:
                     await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
                 return
             commit = result.commit
         await self.rt.send(env.run, MsgType.REVIEW, head, env.sender, work_item=wi, reply_to=env.id, usage=usage,
-                           summary=comments[:1500],
+                           summary=comments[:SUMMARY_CHARS],
                            payload={"verdict": verdict.value, "comments": comments, **extra})
         if verdict == Verdict.APPROVE:
-            await self.rt.send(env.run, MsgType.MERGE_NOTICE, head, "log", work_item=wi, branch=ctx.work_branch,
-                               summary=env.payload.get("summary", "")[:1000],
+            await self.rt.send(env.run, MsgType.MERGE_NOTICE, head, LOG, work_item=wi, branch=ctx.work_branch,
+                               summary=env.payload.get("summary", "")[:_MERGE_NOTE_CHARS],
                                payload={"source": dept_branch, "target": ctx.work_branch, "commit": commit})
         elif verdict == Verdict.REJECT:
             await self.rt.git.reset_branch(dept_branch, ctx.work_branch)
@@ -201,8 +213,9 @@ class DivisionLogic(AgentHandler):
                                                extra_role=self.extra_role(head))
             targets = [t.model_dump() for t in routing.targets]
         for t in targets:
-            await self.rt.send(env.run, MsgType.REVIEW, head, f"mgr:{t['child']}", work_item=f"{wi}/{t['child']}",
-                               reply_to=env.id, usage=usage, summary=t["instructions"][:1500],
+            await self.rt.send(env.run, MsgType.REVIEW, head, manager_address(t['child']),
+                               work_item=child_item(wi, t['child']), reply_to=env.id, usage=usage,
+                               summary=t["instructions"][:SUMMARY_CHARS],
                                payload={"verdict": Verdict.FEEDBACK.value, "comments": t["instructions"],
                                         "from_director": True})
             usage = None
@@ -221,5 +234,5 @@ class DivisionAgent(AgentHandler):
             await self.logic.on_work_order(env, head)
         elif env.type == MsgType.SUBMISSION:
             await self.logic.on_submission(env, head)
-        elif env.type == MsgType.REVIEW and env.sender == "director":
+        elif env.type == MsgType.REVIEW and env.sender == DIRECTOR:
             await self.logic.on_director_review(env, head)

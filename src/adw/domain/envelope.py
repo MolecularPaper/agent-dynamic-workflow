@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from adw.clock import utc_now
+from adw.domain.address import LOG, USER
+
+SUMMARY_CHARS = 1500  # characters of an envelope's summary: what a sender keeps of a longer text
+_ID_CHARS = 16  # hex characters of an envelope id
 
 
 class MsgType(StrEnum):
@@ -49,7 +54,7 @@ class Verdict(StrEnum):
 
 
 # Addresses that never have a handler: records addressed to them are informational.
-PASSIVE_ADDRESSES = frozenset({"user", "log"})
+PASSIVE_ADDRESSES = frozenset({USER, LOG})
 
 
 class Usage(BaseModel):
@@ -70,7 +75,7 @@ class Usage(BaseModel):
 class Envelope(BaseModel):
     v: int = 1
     run: str
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:16])
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:_ID_CHARS])
     type: MsgType
     sender: str
     to: str
@@ -80,7 +85,7 @@ class Envelope(BaseModel):
     summary: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
     usage: Usage | None = None
-    ts: str = Field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
+    ts: str = Field(default_factory=utc_now)
 
     @property
     def verdict(self) -> Verdict | None:
@@ -102,8 +107,15 @@ class StoredMessage(BaseModel):
 
 # Run ids: rYYYYMMDD-HHMMSS, since 2026-09-30 with a 4-hex suffix (orchestration/context.py::new_run_id). Forum thread names,
 # git ref components and the dashboard all carry them; anything else in the runs forum is not a run.
-RUN_ID_PATTERN = re.compile(r"r\d{8}-\d{6}(-[0-9a-f]{4})?")
+_RUN_ID_STEM = r"r\d{8}-\d{6}"  # rYYYYMMDD-HHMMSS
+_RUN_ID_PATTERN = re.compile(_RUN_ID_STEM + r"(-[0-9a-f]{4})?")
+# Wider than _RUN_ID_PATTERN on purpose (a hex suffix of any length): a name of this shape is refused where it
+# could be taken for a run, such as the branch of the ledger mirror, also if the suffix grows one day.
+RUN_ID_LIKE = re.compile(_RUN_ID_STEM + r"(-[0-9a-f]+)?")
+# What a run id may be where it becomes a file name or a git ref component (the file ledger, the traces, the
+# dashboard): wider again, because those places also serve runs that an older version or a test named.
+SAFE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def is_run_id(name: str) -> bool:
-    return RUN_ID_PATTERN.fullmatch(name) is not None
+    return _RUN_ID_PATTERN.fullmatch(name) is not None

@@ -1,7 +1,8 @@
 """Read models of the admin dashboard: JSON-able views derived from the messenger transcript
 (``RunView``), the organization registry, the model catalog and the configuration.
 
-Nothing here talks to the network or keeps state; the server (``server.py``) collects the inputs.
+Nothing here talks to the network or keeps state; the route handlers (``routes_pages.py``,
+``routes_actions.py``) collect the inputs.
 """
 
 from __future__ import annotations
@@ -9,13 +10,40 @@ from __future__ import annotations
 from typing import Any
 
 from adw.config import AdwConfig
+from adw.domain.address import USER
 from adw.domain.envelope import Envelope, MsgType, Verdict
 from adw.domain.org import AgentSpec, OrgRegistry
-from adw.domain.work import RunView, depth
+from adw.domain.work import (
+    BUDGET_QUESTION,
+    CLARIFICATION_QUESTION,
+    RETRY_PAUSE,
+    USAGE_LIMIT_PAUSE,
+    RunView,
+    depth,
+)
 from adw.llm.catalog import ModelCatalog
 from adw.orchestration.status import render_status
 
-SUMMARY_CHARS = 500
+SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
+_PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
+_STATUS_NOTES = 20  # newest STATUS records listed on a run's page
+_MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
+_ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
+
+# Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
+_STATE_CANCELLED = "cancelled"
+STATE_FINISHED = "finished"
+_STATE_WAITING_ANSWER = "waiting_answer"
+_STATE_PAUSED_BUDGET = "paused_budget"
+_STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
+_STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
+_STATE_STALLED = "stalled"
+_STATE_BLOCKED = "blocked"
+STATE_IN_PROGRESS = "in_progress"
+_STATE_UNKNOWN = "unknown"  # a run this process has not loaded
+_PROVIDER_PAUSE_STATES = (_STATE_PAUSED_USAGE_LIMIT, _STATE_PAUSED_PROVIDER_RETRY)
+# The states of a run that waits for the operator or for a provider.
+WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
 
 
 def open_questions(view: RunView) -> list[Envelope]:
@@ -31,19 +59,19 @@ def run_state(view: RunView, paused_for_limit: bool = False) -> str:
     more. A handler posts what follows from a message before that message is acked, so a live run always has
     one pending; this state is a lost message, never a quiet moment."""
     if view.cancelled:
-        return "cancelled"
+        return _STATE_CANCELLED
     if view.finished:
-        return "finished"
+        return STATE_FINISHED
     questions = open_questions(view)
     if questions:
-        return "paused_budget" if questions[-1].payload.get("kind") == "budget" else "waiting_answer"
+        return _STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else _STATE_WAITING_ANSWER
     if paused_for_limit:
-        return "paused_usage_limit"
+        return _STATE_PAUSED_USAGE_LIMIT
     if not view.unacked_actionable():
-        return "stalled"
+        return _STATE_STALLED
     if not view.pending():
-        return "blocked"
-    return "in_progress"
+        return _STATE_BLOCKED
+    return STATE_IN_PROGRESS
 
 
 def envelope_row(env: Envelope) -> dict[str, Any]:
@@ -91,7 +119,7 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
 
 
 def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
-                paused_kind: str = "usage_limit", items: list[dict[str, Any]] | None = None,
+                paused_kind: str = USAGE_LIMIT_PAUSE, items: list[dict[str, Any]] | None = None,
                 paused_until: str | None = None) -> dict[str, Any]:
     """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
 
@@ -99,20 +127,20 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
     or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``)."""
     directive = view.directive
     if directive is None:
-        return {"run": run, "loaded": False, "state": "unknown", "messages": len(view.envelopes)}
+        return {"run": run, "loaded": False, "state": _STATE_UNKNOWN, "messages": len(view.envelopes)}
     usage = view.total_usage()
     items = work_items(view) if items is None else items
     report = view.last(MsgType.FINAL_REPORT)
     questions = open_questions(view)
     state = run_state(view, paused_for_limit)
-    if state == "paused_usage_limit" and paused_kind == "retry":
-        state = "paused_provider_retry"
+    if state == _STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
+        state = _STATE_PAUSED_PROVIDER_RETRY
     return {
         "run": run, "loaded": True, "state": state,
         # named only while the pause is what the run waits for (an open question outranks it in run_state)
-        "paused_provider": paused_provider if state in ("paused_usage_limit", "paused_provider_retry") else None,
+        "paused_provider": paused_provider if state in _PROVIDER_PAUSE_STATES else None,
         # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
-        "paused_until": paused_until if state in ("paused_usage_limit", "paused_provider_retry") else None,
+        "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
         "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
         "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
@@ -121,11 +149,11 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         "messages": len(view.envelopes),
         "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "cost_usd": usage.usd,
         "budget_increase_usd": view.approved_budget_increase(),
-        "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == "user"),
+        "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == USER),
         "escalations": len(view.of_type(MsgType.ESCALATION)),
         "work_items": {"total": len(items), "approved": sum(1 for i in items if i["approved"])},
         "open_question": ({**envelope_row(questions[-1]),
-                           "kind": questions[-1].payload.get("kind", "clarification")} if questions else None),
+                           "kind": questions[-1].payload.get("kind", CLARIFICATION_QUESTION)} if questions else None),
         "pr_url": report.payload.get("pr_url") if report else None,
         "checks_passed": report.payload.get("checks_passed") if report else None,
         "unresolved_work_orders": report.payload.get("unresolved_work_orders", []) if report else [],
@@ -135,8 +163,8 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
 
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
-               paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = "usage_limit",
-               message_limit: int = 200, paused_until: str | None = None) -> dict[str, Any]:
+               paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = USAGE_LIMIT_PAUSE,
+               message_limit: int = _MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
     detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
                          paused_kind=paused_kind, items=items, paused_until=paused_until)
@@ -148,7 +176,7 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
     detail.update({
         "work_item_rows": items,
         "usage_by_agent": usage_by_agent(view),
-        "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", "clarification")}
+        "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", CLARIFICATION_QUESTION)}
                       for q in view.of_type(MsgType.QUESTION)],
         "escalations": [envelope_row(e) for e in view.of_type(MsgType.ESCALATION)],
         "arbitration_rows": [{**envelope_row(e), "decision": e.payload.get("decision"),
@@ -156,7 +184,7 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
         "dead_letter_rows": [{**envelope_row(m.envelope), **{k: v for k, v in failures.get(m.envelope.id, {}).items()
                                                                if k in ("attempts", "error")}}
                              for m in view.dead_letters()],
-        "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-20:]],
+        "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-_STATUS_NOTES:]],
         "error_rows": [envelope_row(e) for e in view.of_type(MsgType.ERROR)],
         "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
                                                               "checks_passed", "unresolved_work_orders",
@@ -169,10 +197,10 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
     return detail
 
 
-def agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
+def _agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
     score = catalog.score(spec.model) if spec.model and catalog.has(spec.model) else None
     return {"id": spec.id, "role": spec.role.value, "name": spec.name, "model": spec.model, "score": score,
-            "quality": spec.requirement.quality, "domain": spec.requirement.domain, "persona": spec.persona[:200]}
+            "quality": spec.requirement.quality, "domain": spec.requirement.domain, "persona": spec.persona[:_PERSONA_CHARS]}
 
 
 def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
@@ -180,18 +208,18 @@ def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
     for div in org.divisions:
         divisions.append({
             "id": div.id, "name": div.name, "specialty": div.specialty, "head": org.division_head(div.id),
-            "agent": agent_row(div.agent, catalog) if div.agent else None,
+            "agent": _agent_row(div.agent, catalog) if div.agent else None,
             "departments": [{
                 "id": dept.id, "name": dept.name, "specialty": dept.specialty,
-                "manager": agent_row(dept.manager, catalog), "planner": agent_row(dept.planner, catalog),
+                "manager": _agent_row(dept.manager, catalog), "planner": _agent_row(dept.planner, catalog),
                 "teams": [{
                     "id": team.id, "name": team.name, "specialty": team.specialty,
-                    "leader": agent_row(team.leader, catalog),
-                    "workers": [agent_row(w, catalog) for w in team.workers],
+                    "leader": _agent_row(team.leader, catalog),
+                    "workers": [_agent_row(w, catalog) for w in team.workers],
                 } for team in dept.teams],
             } for dept in org.departments_of(div.id)],
         })
-    return {"version": org.version, "divisions": divisions, "history": org.history[-30:],
+    return {"version": org.version, "divisions": divisions, "history": org.history[-_ORG_CHANGES:],
             "agents": len(org.all_agents())}
 
 

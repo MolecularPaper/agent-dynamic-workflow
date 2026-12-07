@@ -27,34 +27,53 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from adw.config import DiscordConfig, SetupError
+from adw.config import DiscordConfig
+from adw.domain.address import DIRECTOR, HR
 from adw.domain.envelope import Envelope, StoredMessage, is_run_id
+from adw.domain.work import child_item, department_of, is_root_item, root_item
+from adw.errors import SetupError
 from adw.messaging.base import CommandSink, MessageHandler, Messenger
-from adw.messaging.envelope_codec import decode, display_name, encode
+from adw.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
 from adw.messaging.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
-ACK_EMOJI = "✅"
+_ACK_EMOJI = "✅"
+_WEBHOOK_NAME = "adw"  # the webhook this bot creates in a channel and posts through
+_THREAD_SEPARATOR = " · "  # between the run id and the rest of a thread name
+_ORG_THREAD = "org"  # follows the run id in the name of a run's organization thread
+_KIND_ORG = "org"  # Destination.kind
+_KIND_RUN = "run"
+_KIND_DEPT = "dept"
+_READY_TIMEOUT = 60  # seconds start() waits for the gateway
+_REPLY_LIMIT = 1990  # characters of a slash-command reply that are sent
+_USERNAME_LIMIT = 80  # characters of the sender's display name used as the webhook username
+_AUTO_ARCHIVE_MINUTES = 10080  # 7 days
 
 
 @dataclass(frozen=True)
 class Destination:
     """Where an envelope is posted: a container channel and a thread inside it."""
 
-    kind: str  # "org" | "run" | "dept"
+    kind: str  # _KIND_ORG | _KIND_RUN | _KIND_DEPT
     channel_name: str
     thread_name: str
+
+
+def _thread_name(run: str, rest: str) -> str:
+    """Name of a thread of ``run``; ``run_of_thread`` reads the run id back from it."""
+    return f"{run}{_THREAD_SEPARATOR}{rest}"
 
 
 def resolve_destination(env: Envelope, cfg: DiscordConfig) -> Destination:
     """Pure routing rule from envelope to channel/thread (unit tested)."""
     wi = env.work_item
-    if wi is None and "hr" in (env.sender, env.to) and "director" in (env.sender, env.to):
-        return Destination("org", cfg.org_channel, f"{env.run} · org")
-    if wi is None or "/" not in wi:
-        return Destination("run", cfg.runs_forum, env.run)
-    parts = wi.split("/")
-    return Destination("dept", f"{cfg.dept_channel_prefix}{parts[1]}", f"{env.run} · {parts[0]}/{parts[1]}")
+    if wi is None and HR in (env.sender, env.to) and DIRECTOR in (env.sender, env.to):
+        return Destination(_KIND_ORG, cfg.org_channel, _thread_name(env.run, _ORG_THREAD))
+    if wi is None or is_root_item(wi):
+        return Destination(_KIND_RUN, cfg.runs_forum, env.run)
+    dept = department_of(wi)
+    return Destination(_KIND_DEPT, f"{cfg.dept_channel_prefix}{dept}",
+                       _thread_name(env.run, child_item(root_item(wi), dept)))
 
 
 def is_trusted_origin(guild_id: int | None, webhook_id: int | None, expected_guild: int | None,
@@ -69,8 +88,14 @@ def is_trusted_origin(guild_id: int | None, webhook_id: int | None, expected_gui
         and webhook_id in trusted_webhooks
 
 
+def _is_own_webhook(hook: Any, bot_user: Any) -> bool:
+    """``hook`` is the ``adw`` webhook that ``bot_user`` (this bot; ``None`` before login) created."""
+    return (hook.name == _WEBHOOK_NAME and hook.user is not None and bot_user is not None
+            and hook.user.id == bot_user.id)
+
+
 def run_of_thread(thread_name: str) -> str:
-    return thread_name.split(" · ", 1)[0].strip()
+    return thread_name.split(_THREAD_SEPARATOR, 1)[0].strip()
 
 
 class DiscordMessenger(Messenger):
@@ -116,14 +141,14 @@ class DiscordMessenger(Messenger):
         # Keep a reference: an unreferenced task may be garbage-collected while it runs.
         self._client_task = asyncio.create_task(self.client.start(token))
         ready = asyncio.create_task(self._ready.wait())
-        done, _ = await asyncio.wait({ready, self._client_task}, timeout=60,
+        done, _ = await asyncio.wait({ready, self._client_task}, timeout=_READY_TIMEOUT,
                                      return_when=asyncio.FIRST_COMPLETED)
         if ready not in done:
             ready.cancel()
             if self._client_task.done():  # login failed or the gateway closed before on_ready
                 exc = None if self._client_task.cancelled() else self._client_task.exception()
                 raise SetupError(f"Discord client stopped before it was ready: {exc!r}") from exc
-            raise SetupError("Discord did not become ready within 60s")
+            raise SetupError(f"Discord did not become ready within {_READY_TIMEOUT}s")
         if self._startup_error is not None:
             raise SetupError(f"Discord setup failed: {self._startup_error!r}") from self._startup_error
 
@@ -182,7 +207,7 @@ class DiscordMessenger(Messenger):
         async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:
             await interaction.response.defer(thinking=True)
             text = await self._require_commands().status(run)
-            await interaction.followup.send(text[:1990])
+            await interaction.followup.send(text[:_REPLY_LIMIT])
 
         self.tree.add_command(group)
 
@@ -201,7 +226,7 @@ class DiscordMessenger(Messenger):
         assert self._guild is not None
         me = self.client.user
         for hook in await self._guild.webhooks():
-            if hook.name == "adw" and hook.user is not None and me is not None and hook.user.id == me.id:
+            if _is_own_webhook(hook, me):
                 self._trusted_webhooks.add(hook.id)
 
     async def _ingest(self, message: discord.Message, deliver: bool) -> StoredMessage | None:
@@ -210,12 +235,12 @@ class DiscordMessenger(Messenger):
             return None
         attachments: dict[str, bytes] = {}
         for att in message.attachments:
-            if att.filename == "envelope.json":
+            if att.filename == ATTACHMENT_NAME:
                 attachments[att.filename] = await att.read()
         env = decode(message.content, attachments)
         if env is None:
             return None
-        acked = any(str(r.emoji) == ACK_EMOJI and r.me for r in message.reactions)
+        acked = any(str(r.emoji) == _ACK_EMOJI and r.me for r in message.reactions)
         stored = StoredMessage(envelope=env, message_id=str(message.id), acked=acked)
         self._channel_of[env.id] = message.channel.id
         if env.id not in self._seen:
@@ -244,7 +269,7 @@ class DiscordMessenger(Messenger):
         avatar = f"{self.cfg.avatar_base_url.rstrip('/')}/{env.sender.split(':')[0]}.png" if self.cfg.avatar_base_url else None
         sent = await webhook.send(
             content=wire.content,
-            username=display_name(env.sender)[:80],
+            username=display_name(env.sender)[:_USERNAME_LIMIT],
             avatar_url=avatar,
             thread=thread,
             files=files or discord.utils.MISSING,
@@ -267,7 +292,7 @@ class DiscordMessenger(Messenger):
                 channel = self.client.get_channel(channel_id) or await self.client.fetch_channel(channel_id)
                 partial = channel.get_partial_message(int(msg.message_id))  # type: ignore[union-attr]
                 await self._limiter.acquire(f"ack:{channel_id}")
-                await partial.add_reaction(ACK_EMOJI)
+                await partial.add_reaction(_ACK_EMOJI)
                 msg.acked = True
 
     async def history(self, run: str) -> list[StoredMessage]:
@@ -323,7 +348,7 @@ class DiscordMessenger(Messenger):
         async with self._thread_lock:
             if key in self._threads:
                 return self._threads[key]
-            channel = await self._channel(dest.channel_name, forum=dest.kind == "run")
+            channel = await self._channel(dest.channel_name, forum=dest.kind == _KIND_RUN)
             found = await find_thread(channel, dest.thread_name, self._archived)
             if found is not None:
                 self._threads[key] = found
@@ -333,7 +358,8 @@ class DiscordMessenger(Messenger):
                 thread = created.thread
             else:
                 thread = await channel.create_thread(  # type: ignore[union-attr]
-                    name=dest.thread_name, type=discord.ChannelType.public_thread, auto_archive_duration=10080
+                    name=dest.thread_name, type=discord.ChannelType.public_thread,
+                    auto_archive_duration=_AUTO_ARCHIVE_MINUTES,
                 )
             self._threads[key] = thread
             return thread
@@ -345,8 +371,8 @@ class DiscordMessenger(Messenger):
             return self._webhooks[channel.id]
         hooks = await channel.webhooks()  # type: ignore[union-attr]
         me = self.client.user
-        own = [h for h in hooks if h.name == "adw" and h.user is not None and me is not None and h.user.id == me.id]
-        hook = own[0] if own else await channel.create_webhook(name="adw")  # type: ignore[union-attr]
+        own = [h for h in hooks if _is_own_webhook(h, me)]
+        hook = own[0] if own else await channel.create_webhook(name=_WEBHOOK_NAME)  # type: ignore[union-attr]
         self._webhooks[channel.id] = hook
         self._trusted_webhooks.add(hook.id)
         return hook
@@ -357,7 +383,7 @@ async def report_command_error(interaction: Any, error: Exception) -> None:
     follow-up the failure would leave that indicator hanging with no explanation."""
     cause = getattr(error, "original", error)  # CommandInvokeError wraps the handler's exception
     log.error("slash command failed: %r", cause, exc_info=cause)
-    text = f"error: {cause}"[:1990]
+    text = f"error: {cause}"[:_REPLY_LIMIT]
     if interaction.response.is_done():
         await interaction.followup.send(text)
     else:

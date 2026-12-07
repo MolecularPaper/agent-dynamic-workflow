@@ -1,0 +1,35 @@
+"""Locations outside the project: the operator's ADW directory and the Claude Code CLI its SDK ships."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+from pathlib import Path
+
+CLAUDE_COMMAND = "claude"  # the Claude Code CLI as found on PATH
+_HOME_ENV = "ADW_HOME"  # environment variable that names the operator's ADW directory
+_DEFAULT_HOME = "~/.adw"
+_CLAUDE_SDK = "claude_agent_sdk"  # the package of the 'claude-code' extra
+_BUNDLED_DIR = "_bundled"  # directory of that package that holds its CLI
+_CLAUDE_BINARIES = (CLAUDE_COMMAND, f"{CLAUDE_COMMAND}.exe")  # file names of that CLI
+
+
+def adw_home() -> Path:
+    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): worktrees, secrets, ledger, traces."""
+    return Path(os.environ.get(_HOME_ENV, _DEFAULT_HOME)).expanduser()
+
+
+def bundled_claude_cli() -> str | None:
+    """The Claude Code CLI that ships inside claude-agent-sdk (the 'claude-code' extra), or None."""
+    try:
+        spec = importlib.util.find_spec(_CLAUDE_SDK)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    for root in spec.submodule_search_locations:
+        for name in _CLAUDE_BINARIES:
+            path = Path(root) / _BUNDLED_DIR / name
+            if path.is_file():
+                return str(path)
+    return None

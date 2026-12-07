@@ -16,8 +16,8 @@
     {"name": "stb", "version": "master", "license": "MIT OR Unlicense",
      "url": "https://github.com/nothings/stb/archive/refs/heads/master.zip",
      "strip": "stb-master/", "to": "third_party/stb", "keep": ["stb_image.h", "stb_image_write.h", "stb_truetype.h", "stb_rect_pack.h", "LICENSE"]},
-    {"name": "moltenvk-macos-prebuilt", "version": "1.2.11", "license": "Apache-2.0",
-     "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.2.11/MoltenVK-macos.tar",
+    {"name": "moltenvk-macos-prebuilt", "version": "1.4.2", "license": "Apache-2.0",
+     "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar",
      "find": ["dylib/macOS/libMoltenVK.dylib", "LICENSE"], "to": "third_party/prebuilt/macos/moltenvk"}
   ]
 }

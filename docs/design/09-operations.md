@@ -108,7 +108,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 보안: 인증이 없다. 기본값인 루프백 주소에서만 쓴다. `Host` 헤더가 루프백 이름·바인드 주소·`dashboard.allowed_hosts` 중 어느 것도 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다. 네트워크에 노출하려면 `host: 0.0.0.0`과 함께 브라우저가 접속에 쓰는 주소를 `allowed_hosts`에 적어야 하며(없으면 시작을 거부), 이때 시작 로그에 경고가 남는다. 네트워크에 노출된 대시보드는 조회 전용이다: run 시작·답변·취소·재전달·목록 새로고침은 `dashboard.token_env`(기본 `ADW_DASHBOARD_TOKEN`) 변수의 값을 `X-ADW-Token` 헤더로 보내야 받고(변수가 없으면 403), 페이지는 처음 거부될 때 토큰을 한 번 묻는다. 설정·비밀값 쓰기는 토큰이 있어도 거부한다(08 문서 4절). 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시).
 
-API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백이 아닌 `dashboard.host`를 뜻한다. 런타임이 없을 때(데스크톱 앱에서 시작 전) run·조직·모델 경로는 409를 돌려준다.
+API 경로(라우트 표는 `src/adw/dashboard/server.py`, 핸들러는 `src/adw/dashboard/routes_*.py`). "네트워크 바인드"는 루프백이 아닌 `dashboard.host`를 뜻한다. 런타임이 없을 때(데스크톱 앱에서 시작 전) run·조직·모델 경로는 409를 돌려준다.
 
 | 경로 | 메서드 | 데이터 원천 | 네트워크 바인드에서 | 런타임 없을 때 |
 |---|---|---|---|---|
@@ -130,7 +130,7 @@ API 경로(`src/adw/dashboard/server.py`). "네트워크 바인드"는 루프백
 |---|---|---|
 | 진입점 | `src/adw/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
 | 앱 컨트롤러 | `src/adw/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
-| 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/server.py`의 `/api/app/*`, `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
+| 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
 | 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `adw/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다 |
 
 ### 실행 방식

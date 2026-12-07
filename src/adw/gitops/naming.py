@@ -4,7 +4,7 @@ Leaves of integration branches start with ``_`` so that no branch name is a
 prefix directory of another one (git stores refs as files; ``a/b`` and ``a/b/c``
 cannot coexist):
 
-    adw/<run>/_base                                  작업용 branch
+    adw/<run>/_base                                  Run (the work branch)
     adw/<run>/<dept>.<W>/_dept                       Department
     adw/<run>/<dept>.<W>/<team>/_team                Team
     adw/<run>/<dept>.<W>/<team>/<worker>.<K>         Worker
@@ -13,6 +13,15 @@ cannot coexist):
 from __future__ import annotations
 
 import re
+
+from adw.domain.work import item_path
+
+HEADS_PREFIX = "refs/heads/"  # the full ref name of a local branch is this followed by the branch name
+_REMOTES_PREFIX = "refs/remotes/"  # a remote-tracking branch is this, the remote's name, "/" and the branch name
+BRANCH_NAMESPACE = "adw/"  # every branch the runtime creates lives under it
+_BASE_LEAF = "_base"
+_DEPT_LEAF = "_dept"
+_TEAM_LEAF = "_team"
 
 _COMPONENT = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 
@@ -23,30 +32,47 @@ def _check(*components: str) -> None:
             raise ValueError(f"invalid branch component {c!r}")
 
 
+def branch_ref(branch: str) -> str:
+    """``refs/heads/<branch>``: the full ref name of a local branch."""
+    return HEADS_PREFIX + branch
+
+
+def branch_of(ref: str) -> str | None:
+    """The branch a full ref name stands for; None when the ref is not a local branch."""
+    return ref[len(HEADS_PREFIX):] if ref.startswith(HEADS_PREFIX) else None
+
+
+def tracked_branch_of(ref: str, remote: str) -> str | None:
+    """The branch of ``remote`` a full ref name tracks; None when the ref is not a remote-tracking branch of it."""
+    prefix = f"{_REMOTES_PREFIX}{remote}/"
+    return ref[len(prefix):] if ref.startswith(prefix) else None
+
+
 def run_prefix(run: str) -> str:
     """``adw/<run>/``: every branch of a run lives under it (listing, cleanup, the read-only git tools)."""
     _check(run)
-    return f"adw/{run}/"
+    return f"{BRANCH_NAMESPACE}{run}/"
 
 
 def base_branch(run: str) -> str:
-    return run_prefix(run) + "_base"
+    return run_prefix(run) + _BASE_LEAF
 
 
 def dept_branch(run: str, work_item: str) -> str:
     """``W1/develop`` → ``adw/<run>/develop.W1/_dept``."""
-    wo, dept = work_item.split("/")[:2]
-    _check(run, dept, wo.lower())
-    return f"adw/{run}/{dept}.{wo.lower()}/_dept"
+    wo, dept = item_path(work_item)[:2]
+    prefix = run_prefix(run)
+    _check(dept, wo.lower())
+    return f"{prefix}{dept}.{wo.lower()}/{_DEPT_LEAF}"
 
 
 def team_branch(run: str, work_item: str) -> str:
-    wo, dept, team = work_item.split("/")[:3]
+    _, _, team = item_path(work_item)[:3]
     _check(team)
-    return f"{dept_branch(run, f'{wo}/{dept}').rsplit('/', 1)[0]}/{team}/_team"
+    return f"{dept_branch(run, work_item).rsplit('/', 1)[0]}/{team}/{_TEAM_LEAF}"
 
 
 def worker_branch(run: str, work_item: str, worker_id: str) -> str:
-    wo, dept, team, task = work_item.split("/")[:4]
+    _, _, _, task = item_path(work_item)[:4]
     _check(worker_id, task.lower())
-    return f"{team_branch(run, f'{wo}/{dept}/{team}').rsplit('/', 1)[0]}/{worker_id}.{task.lower()}"
+    return f"{team_branch(run, work_item).rsplit('/', 1)[0]}/{worker_id}.{task.lower()}"

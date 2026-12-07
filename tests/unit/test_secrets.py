@@ -7,8 +7,10 @@ import pytest
 import yaml
 
 from adw import secrets
-from adw.config import SECRET_HINTS, AdwConfig, ProviderConfig, SetupError
-from adw.secrets import SecretStore, secret_names
+from adw.config import AdwConfig, ProviderConfig
+from adw.errors import SetupError
+from adw.secret_names import SCRUB_WORDS, SECRET_HINTS, is_scrubbed
+from adw.secrets import SecretStore, load_config, secret_names
 
 
 @pytest.fixture(autouse=True)
@@ -95,16 +97,16 @@ def test_store_rejects_bad_names_and_values(tmp_path):
 def test_every_storable_secret_name_is_scrubbed_from_child_processes(monkeypatch):
     from adw.tools import shell
 
-    assert set(SECRET_HINTS) <= set(shell.SCRUB_WORDS)  # the store's words are a subset of the scrub list
+    assert set(SECRET_HINTS) <= set(SCRUB_WORDS)  # the store's words are a subset of the scrub list
     for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN", "ADW_DASHBOARD_TOKEN", "DB_PASSWORD", "MY_SECRET"):
-        assert SecretStore.check_name(name) == name and shell.is_scrubbed(name)
+        assert SecretStore.check_name(name) == name and is_scrubbed(name)
     # other credentials commonly found in a shell go too; the variables tools need stay
     for name in ("GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG", "DATABASE_URL", "SSH_AUTH_SOCK", "PG_PASSWD",
                  "GH_OAUTH", "DEPLOY_PRIVATE_KEY", "kubeconfig"):
-        assert shell.is_scrubbed(name), name
+        assert is_scrubbed(name), name
     for name in ("PATH", "HOME", "LANG", "VIRTUAL_ENV", "PYTHONPATH", "TMPDIR", "GOPATH", "npm_config_cache",
                  "HTTPS_PROXY", "CI"):
-        assert not shell.is_scrubbed(name), name
+        assert not is_scrubbed(name), name
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/sa.json")
     monkeypatch.setenv("PATH", "/bin")
     env = shell.scrubbed_env()
@@ -178,3 +180,16 @@ def test_a_failed_write_leaves_no_temp_file_or_open_descriptor(tmp_path, monkeyp
     assert not list(store.path.parent.glob(".secrets-*")) and not store.path.exists()
     if before is not None:
         assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_starting_process_reads_its_configuration_with_the_saved_secrets_in_effect(tmp_path, monkeypatch):
+    store = SecretStore(tmp_path / "home/secrets.yaml")
+    store.set("OPENAI_API_KEY", "sk-stored-0123456789", environ={})
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)  # also removes the exported value after the test
+    project = tmp_path / "project"
+    project.mkdir()
+
+    cfg = load_config(project, store)
+
+    assert cfg.project == "project"
+    assert cfg.models.providers["openai"].api_key() == "sk-stored-0123456789"

@@ -20,6 +20,7 @@ import pytest
 
 import adw.orchestration.runtime as runtime_module
 from adw.agents.executor import (
+    AgentError,
     AgentExecutor,
     ProviderExhausted,
     ProviderUnavailable,
@@ -72,6 +73,21 @@ class Failing:
 class Stub:
     async def handle(self, env):
         return None
+
+
+async def until(condition, timeout: float = 30.0):
+    """Wait until ``condition()`` (plain or async) is true and return its value. A fixed sleep turned a slow
+    machine into a failed test (the 1 GB test host of the third run)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = condition()
+        if asyncio.iscoroutine(value):
+            value = await value
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError("the awaited condition did not become true")
+        await asyncio.sleep(0.01)
 
 
 def catalog() -> ModelCatalog:
@@ -198,6 +214,87 @@ async def test_a_worker_out_of_turns_on_every_attempt_hands_its_partial_work_to_
     await rt.stop()
 
 
+async def test_a_worker_that_delivers_nothing_acceptable_does_not_stop_the_run(repo):
+    """Out of turns is one way not to deliver; a submission refused every time is another. In both the Leader
+    gets what there is, inside the paths of the task: the run does not wait for an operator on one task."""
+    rt, messenger, ctx = await staffed(repo)
+    rt.cfg.workflow.max_handler_attempts, rt.cfg.workflow.ownership = 2, "enforce"
+    leader = rt.handlers["ldr"] = Failing()
+    worker = rt.handlers["wkr"]
+    me = "wkr:develop/core/alice"
+
+    async def never_accepted(env):
+        tree = await rt.git.ensure_worktree(env.branch)
+        (tree / "docs" / "qa").mkdir(parents=True, exist_ok=True)
+        (tree / "docs" / "qa" / "REPORT.md").write_text("# report\n")  # the deliverable, inside the paths
+        (tree / "-").write_text("# 1 CXX-DetectStdlib.h\n")  # left by a build command
+        (tree / "README.md").write_text("# changed by the worker\n")  # a tracked file of somebody else
+        (tree / "notes.txt").write_text("mine\n")
+        rt.audit.record(me, "write_file", "notes.txt")  # a new file the Worker wrote outside its paths
+        raise AgentError(f"{me} did not submit a valid result")
+
+    worker.execute = never_accepted
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await rt.git.create_branch(branch, ctx.work_branch)
+    task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", me, work_item="W1/develop/core/K1", branch=branch,
+                         payload={"instructions": "write the report", "kind": "work", "paths": ["docs/qa/REPORT.md"]})
+    await rt.idle()
+    view = await view_of(messenger)
+    submission = view.last(MsgType.SUBMISSION, work_item="W1/develop/core/K1")
+    assert submission is not None and submission.to == "ldr:develop/core" and submission.payload["outcome"] == "incomplete"
+    assert "did not submit a valid result" in submission.payload["notes"]
+    assert "undid changes outside the paths of the task: ['README.md', 'notes.txt']" in submission.payload["notes"]
+    assert submission.payload["byproducts_removed"] == ["-"]
+    assert (await rt.git.out("show", "--name-only", "--format=", submission.payload["commit"])).split() == ["docs/qa/REPORT.md"]
+    assert (await rt.git.out("show", f"{branch}:README.md")) == "# demo"  # the other file is as it was
+    errors = [e for e in view.of_type(MsgType.ERROR) if e.reply_to == task.id]
+    assert [e.payload.get("partial", False) for e in errors] == [False, True] and view.dead_letters() == []
+    assert leader.calls == 1 and view.unacked_actionable() == []
+    await rt.stop()
+
+
+async def test_unfinished_work_keeps_a_change_inside_a_path_the_reviewer_added_to_the_task(repo):
+    """The paths that bind unfinished work are those that bind a submission: a path a reviewer added with its
+    FEEDBACK is the Worker's to change, so what the Worker did there is committed and not undone."""
+    rt, messenger, ctx = await staffed(repo)
+    rt.cfg.workflow.max_handler_attempts, rt.cfg.workflow.ownership = 2, "enforce"
+    rt.handlers["ldr"] = Failing()
+    worker = rt.handlers["wkr"]
+    me, leader, item = "wkr:develop/core/alice", "ldr:develop/core", "W1/develop/core/K1"
+
+    async def first_round(env):
+        return None  # the round before the review is not what is looked at here
+
+    async def never_accepted(env):
+        tree = await rt.git.ensure_worktree(env.branch)
+        (tree / "docs" / "qa").mkdir(parents=True, exist_ok=True)
+        (tree / "docs" / "qa" / "REPORT.md").write_text("# report\n")  # inside the paths of the task
+        (tree / "notes.txt").write_text("as the review asked\n")  # inside the path the review added
+        rt.audit.record(me, "write_file", "notes.txt")
+        (tree / "README.md").write_text("# changed by the worker\n")  # outside both
+        raise AgentError(f"{me} did not submit a valid result")
+
+    worker.execute = first_round
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await rt.git.create_branch(branch, ctx.work_branch)
+    await rt.send("r1", MsgType.TASK, leader, me, work_item=item, branch=branch,
+                  payload={"instructions": "write the report", "kind": "work", "paths": ["docs/qa/REPORT.md"]})
+    await rt.idle()
+    worker.execute = never_accepted
+    review = await rt.send("r1", MsgType.REVIEW, leader, me, work_item=item, branch=branch,
+                           payload={"verdict": "FEEDBACK", "comments": "record the result in notes.txt as well",
+                                    "add_paths": ["notes.txt"]})
+    await rt.idle()
+    view = await view_of(messenger)
+    submission = view.last(MsgType.SUBMISSION, work_item=item)
+    assert submission is not None and submission.reply_to == review.id and submission.payload["outcome"] == "incomplete"
+    assert (await rt.git.out("show", "--name-only", "--format=", submission.payload["commit"])).split() == \
+        ["docs/qa/REPORT.md", "notes.txt"]
+    assert "undid changes outside the paths of the task: ['README.md']" in submission.payload["notes"]
+    assert (await rt.git.out("show", f"{branch}:README.md")) == "# demo"
+    await rt.stop()
+
+
 # ---------------------------------------------------------------------------- providers that cannot serve
 async def test_an_exhausted_provider_is_taken_out_and_its_agents_move_to_another_model(repo):
     rt, messenger, ctx = await staffed(repo)
@@ -236,10 +333,9 @@ async def test_an_agent_with_nowhere_to_go_waits_for_its_provider_instead_of_los
     await rt.start()
     directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
                               payload={"instruction": "x", "base_branch": "main"})
-    await asyncio.sleep(0.2)
+    pause = await until(lambda: rt._pauses.get("fake"))
     view = await view_of(messenger)
     assert director.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [directive.id]
-    pause = rt._pauses["fake"]
     assert pause.kind == "retry" and 250 < pause.until - time.time() <= 300  # the first cooldown step
     assert "no other eligible model" in view.of_type(MsgType.ERROR)[0].summary
     await rt.stop()
@@ -267,10 +363,13 @@ async def test_a_manager_whose_model_left_the_catalog_does_not_break_the_reassig
     assert await rt._move_agents("r1", "team-model is blocked") == []
     worker = rt.handlers["wkr"] = Failing(ProviderExhausted("limit: 0 for this model", "gpt", "team-model", "model"))
     task = await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
-    await asyncio.sleep(0.2)
+
+    async def reported():
+        return any(e.reply_to == task.id for e in (await view_of(messenger)).of_type(MsgType.ERROR))
+
+    await until(reported)
     view = await view_of(messenger)
     assert worker.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [task.id]
-    assert any(e.reply_to == task.id for e in view.of_type(MsgType.ERROR))
     await rt.stop()
 
 
@@ -291,7 +390,7 @@ async def test_without_failover_the_provider_is_parked_for_the_wait_it_named(rep
     worker = rt.handlers["wkr"] = Failing(
         ProviderUnavailable("provider gpt asked to retry in 12240s", "gpt", model="team-model", retry_after=12240.0))
     await rt.send("r1", MsgType.TASK, "ldr:develop/core", "wkr:develop/core/alice", work_item="W1/develop/core/K1")
-    await asyncio.sleep(0.2)
+    await until(lambda: rt._pauses.get("gpt"))
     assert worker.calls == 1 and rt.spec_for(ctx, "wkr:develop/core/alice").model == "team-model"
     assert 12000 < rt._pauses["gpt"].until - time.time() <= 12240  # not the one-minute schedule step
     assert rt.health()["paused_until"]["r1"] == rt.health()["pauses"][0]["until"]
@@ -610,3 +709,16 @@ async def test_claude_code_names_the_turn_limit():
     with pytest.raises(TurnLimitError) as info:
         await _claude(max_turns)
     assert info.value.usage.input_tokens == 10 and info.value.usd == 0.001
+
+
+def test_the_claude_code_provider_is_available_through_the_cli_bundled_in_the_sdk(monkeypatch):
+    """A systemd service runs with a PATH that lacks ~/.local/bin, where the Claude Code installer puts `claude`.
+    The runtime calls Claude through the CLI that claude-agent-sdk ships, so that one makes the provider usable."""
+    import adw.config as config
+
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    provider = ProviderConfig(kind="claude_code")
+    monkeypatch.setattr(config, "bundled_claude_cli", lambda: None)
+    assert not provider.available()
+    monkeypatch.setattr(config, "bundled_claude_cli", lambda: "/sdk/_bundled/claude")
+    assert provider.available()

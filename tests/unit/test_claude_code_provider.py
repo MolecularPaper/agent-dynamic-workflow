@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from adw.domain.envelope import MsgType, Verdict
 from adw.domain.work import RunView
 from adw.llm.base import AgentLoopOutcome, AgentLoopProvider, TokenUsage, TransientLLMError, UsageLimitError
 from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.claude_code_provider import ClaudeCodeProvider
+from adw.llm.claude_code_provider import ClaudeCodeProvider, foreign_tools
 from adw.tools.base import Tool, ToolBox, schema
 from tests.conftest import build_runtime
 from tests.integration.scenario import Scenario
@@ -148,8 +149,55 @@ async def test_claude_code_provider_options_nudge_and_usage():
     o = rec.options
     assert o.tools == [] and o.allowed_tools == ["mcp__adw__submit"] and o.setting_sources == []
     assert o.permission_mode == "default" and o.system_prompt == "sys" and o.model == "m"
+    # the MCP servers of the logged-in account stay out: only ADW's own server is loaded (see the next test)
+    assert o.strict_mcp_config is True and o.env == {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+    assert list(o.mcp_servers) == ["adw"]
     assert rec.prompts[0] == "do it" and "submit" in rec.prompts[1]
     assert usage.input_tokens == 30 and usage.usd == pytest.approx(0.002)
+
+
+def test_the_sdk_does_not_start_the_cli_a_second_time_only_to_read_its_version(monkeypatch):
+    """Before every session the SDK ran `claude -v` with two seconds to answer. On the test host that start was
+    mostly abandoned half way: 280 "exit status already read" warnings in three days, one more CLI start a turn."""
+    sdk_types()
+    monkeypatch.delenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", raising=False)
+    sdk, _ = fake_sdk(None)
+    ClaudeCodeProvider(sdk=sdk)
+    assert os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] == "1"
+    monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "")  # an operator who wants the check keeps it
+    ClaudeCodeProvider(sdk=sdk)
+    assert os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] == ""
+    # the name is the one the SDK reads
+    import claude_agent_sdk._internal.transport.subprocess_cli as transport
+    assert "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK" in Path(transport.__file__).read_text(encoding="utf-8")
+
+
+async def test_a_session_that_carries_tools_adw_did_not_give_it_is_reported(caplog):
+    """On the third test run's host every agent session loaded the claude.ai connectors of the logged-in account:
+    108 tools of Notion, Google Drive and others. The agents could not call them, but each model call carried
+    111,000 input tokens of their definitions (900 without them); 717 million input tokens in 558 turns."""
+    real = sdk_types()
+    connectors = ["mcp__claude_ai_Notion__notion-search", "mcp__claude_ai_Google_Drive__search_files"]
+
+    def init(tools):
+        return real.SystemMessage(subtype="init", data={"type": "system", "subtype": "init", "tools": tools})
+
+    assert foreign_tools(init(["mcp__adw__submit", *connectors])) == sorted(connectors)
+    assert foreign_tools(init(["mcp__adw__submit", "mcp__adw__read_file"])) == []
+    assert foreign_tools(real.SystemMessage(subtype="status", data={"tools": connectors})) == [] and foreign_tools(result()) == []
+
+    async def script(rec, n):
+        await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
+        return [init(["mcp__adw__submit", *connectors]), result()]
+
+    sdk, _ = fake_sdk(script)
+    provider = ClaudeCodeProvider(sdk=sdk)
+    with caplog.at_level("WARNING", logger="adw.llm.claude_code_provider"):
+        for _ in range(2):  # the turn goes on; the warning is written once, not once per turn
+            out, _ = await AgentExecutor({"cc": provider}, CAT).run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+            assert out.verdict == Verdict.APPROVE
+    warnings = [r.getMessage() for r in caplog.records if "did not give it" in r.getMessage()]
+    assert len(warnings) == 1 and "2 tool(s)" in warnings[0] and "mcp__claude_ai_Notion__notion-search" in warnings[0]
 
 
 async def test_a_rejected_rate_limit_event_on_a_successful_turn_is_not_a_failure():
@@ -254,10 +302,12 @@ async def test_live_claude_code_turn():
         agent="a", model="claude-haiku-4-5", system="You review changes.",
         prompt="The change is trivially correct. Approve it with a one-word comment.", output=ReviewDecision)
     assert out.verdict == Verdict.APPROVE and usage.input_tokens > 0
+    # a turn carries ADW's prompt and tools and nothing else (with the account's connectors it was over 200,000)
+    assert usage.input_tokens < 20_000
 
 
 async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
-    from adw.orchestration.runtime import ProviderPause
+    from adw.orchestration.pauses import ProviderPause
 
     rt, messenger, provider, pr = build_runtime(repo, Scenario())
     rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time() + 3600)

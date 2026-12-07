@@ -6,60 +6,66 @@ received from the messenger, and it communicates only by posting messages.
 Messages are processed serially per recipient address (one mailbox per agent)
 and marked processed with a messenger ack; unacked messages are re-dispatched
 on resume.
+
+``Runtime`` owns the mailboxes, the process lifecycle, the re-dispatch of
+unprocessed messages and the entry points the handlers share (``view``,
+``send``, ``context``, ``llm``). It delegates the rest and keeps the method
+names its callers use:
+
+- ``pauses.ProviderPauses``: the pauses of a provider (usage limit, cooldown).
+- ``failures.FailurePolicy``: what happens to a message whose handler failed.
+- ``orgops.OrgOperations``: the context and the organization of a run.
+- ``delivery.Delivery``: the final checks, push and PR, worktree cleanup.
+- ``commands.UserCommands``: the operator's commands.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
-import copy
 import logging
 import math
-import shlex
-import shutil
-import tempfile
 import time
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict, TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from adw.agents.executor import (
-    AgentError,
-    AgentExecutor,
-    Check,
-    ProviderExhausted,
-    ProviderUnavailable,
-    TurnLimitReached,
-    UsageLimitReached,
-)
-from adw.agents.prompting import ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
+from adw.agents.executor import AgentExecutor, Check, UsageLimitReached
+from adw.agents.prompting import COMMON_PROMPT, ROLE_PROMPT, RULES_FILE_CHARS, RULES_TOTAL_CHARS, prompt_text
+from adw.clock import utc_iso
 from adw.config import AdwConfig
+from adw.domain.address import (
+    DIRECTOR,
+    HR,
+    KIND_DIVISION,
+    KIND_LEADER,
+    KIND_MANAGER,
+    KIND_PLANNER,
+    KIND_WORKER,
+    LOG,
+    RUNTIME,
+    USER,
+    kind_of,
+)
 from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
-from adw.domain.org import REGISTRY_PATH, AgentSpec, OrgRegistry, Role
-from adw.domain.seed import default_registry
-from adw.domain.work import RunView
-from adw.gitops import naming
+from adw.domain.org import AgentSpec, OrgRegistry, Role
+from adw.domain.work import BUDGET_QUESTION, REDELIVER_STATUS, RunView
 from adw.gitops.pr import PullRequestCreator
-from adw.gitops.service import GitError, GitService
-from adw.llm.base import TransientLLMError
+from adw.gitops.service import GitService
 from adw.llm.router import ModelRouter
 from adw.messaging.base import Messenger
-from adw.orchestration.context import (
-    REQUIRED_DEPARTMENTS,
-    BudgetPaused,
-    RunCancelled,
-    RunContext,
-    new_run_id,
-    resume_wait_reason,
-)
+from adw.orchestration.commands import UserCommands
+from adw.orchestration.context import BudgetPaused, RunCancelled, RunContext
+from adw.orchestration.delivery import CheckResult, Delivery
 from adw.orchestration.department import ManagerAgent, PlannerAgent
 from adw.orchestration.director import DirectorAgent
 from adw.orchestration.division import DivisionAgent
+from adw.orchestration.failures import FailurePolicy, retry_note
 from adw.orchestration.hr import HRAgent
 from adw.orchestration.mirror import LedgerMirror
+from adw.orchestration.orgops import OrgOperations
+from adw.orchestration.pauses import ProviderPause, ProviderPauses
 from adw.orchestration.team import LeaderAgent, WorkerAgent
 from adw.tools.base import ToolAudit, ToolBox
 from adw.tools.permissions import toolbox_for
@@ -67,48 +73,23 @@ from adw.tools.shell import command_runner
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
-AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
-RESUME_RETRY_SECONDS = 60.0  # a provider resume that failed to re-dispatch a run is tried again after this
-PAUSE_KINDS = ("usage_limit", "retry")  # STATUS payload kinds that record a provider pause
-SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
+_AUTO_RESUME_MAX_RUNS = 50  # newest runs looked at by the automatic resume at start
+_SHUTDOWN_GRACE_SECONDS = 20.0  # how long stop() waits for cancelled handlers before it goes on
+_HEALTH_ERRORS = 50  # newest errors of this process that health() reports
+_IDLE_POLL_SECONDS = 0.01  # idle(): time between two looks at the mailboxes
+_IDLE_SETTLE_SECONDS = 0.05  # idle(): how long the mailboxes must stay empty
+_BLOCKED_UNTIL_RESTART = "until restart"  # health(): a model or provider blocked without an end time
+_SWEEP_TASK = "sweep:"  # key prefix in ``_tasks`` of a run's background sweep of merged worktrees
 # The message a handler is processing, and the note its turns get when an earlier attempt at it failed. Set
 # per mailbox task in `_process`, read in `llm()`: the handlers need not pass either along.
 _CURRENT: contextvars.ContextVar[Envelope | None] = contextvars.ContextVar("adw_current_envelope", default=None)
 _RETRY_NOTE: contextvars.ContextVar[str | None] = contextvars.ContextVar("adw_retry_note", default=None)
 
 
-def _iso(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")
-
-
-@dataclass
-class ProviderPause:
-    """Messages for agents of ``provider`` wait until ``until`` (epoch seconds): a plan usage limit
-    (``usage_limit``) or a cooldown after the provider kept failing (``retry``). Only that provider's
-    mailboxes are held back; agents on the other providers keep working."""
-
-    provider: str
-    kind: str
-    until: float
-    attempt: int = 0
-    runs: set[str] = field(default_factory=set)  # runs with parked messages
-    timer: asyncio.TimerHandle | None = None
-    task: asyncio.Task | None = None
-
-
-class CheckResult(TypedDict):
-    """One final-check command as reported in the FINAL_REPORT payload."""
-
-    command: str
-    exit_code: int
-    output: str
-
-
 # Address prefix -> handler class. The prefix is the first segment of an envelope's ``to`` address.
-HANDLERS = {
-    "director": DirectorAgent, "hr": HRAgent, "div": DivisionAgent,
-    "mgr": ManagerAgent, "pln": PlannerAgent, "ldr": LeaderAgent, "wkr": WorkerAgent,
+_HANDLERS = {
+    DIRECTOR: DirectorAgent, HR: HRAgent, KIND_DIVISION: DivisionAgent,
+    KIND_MANAGER: ManagerAgent, KIND_PLANNER: PlannerAgent, KIND_LEADER: LeaderAgent, KIND_WORKER: WorkerAgent,
 }
 
 class Runtime:
@@ -124,7 +105,7 @@ class Runtime:
         self.pr_creator = pr_creator
         self.mirror = mirror
         self.audit = audit or ToolAudit()
-        self.handlers = {prefix: cls(self) for prefix, cls in HANDLERS.items()}
+        self.handlers = {prefix: cls(self) for prefix, cls in _HANDLERS.items()}
         self._contexts: dict[str, RunContext] = {}
         self._rules_cache: dict[str, tuple[tuple[str, ...], str]] = {}  # run -> (rule tree ids, text)
         self._context_locks: dict[str, asyncio.Lock] = {}
@@ -144,11 +125,11 @@ class Runtime:
         self.errors: list[str] = []
         if mirror is not None:
             mirror.errors = self.errors
-        # Provider pauses: a plan usage limit (e.g. the Claude subscription) or a cooldown after a provider kept
-        # failing holds back the messages of that provider's agents only; the other providers go on.
-        self.limit_resume_margin = 30.0  # seconds added after the announced reset time
-        self._pauses: dict[str, ProviderPause] = {}
-        self._retry_attempts: dict[str, int] = {}  # provider -> consecutive cooldowns (reset by a successful turn)
+        self.provider_pauses = ProviderPauses(self)
+        self._failures = FailurePolicy(self)
+        self._orgs = OrgOperations(config=config, git=git, router=router)
+        self.delivery = Delivery(config=config, git=git, pr_creator=pr_creator)
+        self._commands = UserCommands(self)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, *, auto_resume: bool | None = None) -> None:
@@ -171,23 +152,18 @@ class Runtime:
         for timer in self._retry_timers:
             timer.cancel()
         self._retry_timers.clear()
-        for pause in self._pauses.values():
-            if pause.timer is not None:
-                pause.timer.cancel()
-            if pause.task is not None:
-                pause.task.cancel()
+        resuming = self.provider_pauses.cancel()
         for task in self._tasks.values():
             task.cancel()
-        pending = [*self._tasks.values()] + [p.task for p in self._pauses.values() if p.task is not None]
+        pending = [*self._tasks.values()] + resuming
         if pending:
             # Bounded: a turn that does not end when cancelled (a provider's CLI that is slow to exit) must not
             # hold the shutdown. What it was working on stays unacked and is re-dispatched at the next start.
-            _, late = await asyncio.wait([asyncio.ensure_future(t) for t in pending], timeout=SHUTDOWN_GRACE_SECONDS)
+            _, late = await asyncio.wait([asyncio.ensure_future(t) for t in pending], timeout=_SHUTDOWN_GRACE_SECONDS)
             if late:
                 log.warning("stop: %d handler task(s) did not end within %.0fs; continuing the shutdown",
-                            len(late), SHUTDOWN_GRACE_SECONDS)
-        for pause in self._pauses.values():
-            pause.task = None
+                            len(late), _SHUTDOWN_GRACE_SECONDS)
+        self.provider_pauses.release_tasks()
         self._tasks.clear()
         self._queues.clear()
         self._queued.clear()
@@ -203,34 +179,24 @@ class Runtime:
     async def idle(self) -> None:
         """Wait until every mailbox is empty and no message is being processed."""
         while True:
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(_IDLE_POLL_SECONDS)
             if not self._inflight and not self._retry_timers and all(q.empty() for q in self._queues.values()):
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(_IDLE_SETTLE_SECONDS)
                 if not self._inflight and not self._retry_timers and all(q.empty() for q in self._queues.values()):
                     return
 
     def health(self) -> dict[str, Any]:
         """Snapshot of this process for the admin dashboard (no secrets)."""
-        pauses = sorted(self._pauses.values(), key=lambda p: p.provider)
-        limits = [p for p in pauses if p.kind == "usage_limit"]
         active = set(self._queued.values()) | set(self._inflight.values())
         return {
             "live": True,
             "stopped": self._stopped,
             "mailboxes": [{"address": a, "queued": q.qsize()} for a, q in sorted(self._queues.items())],
             "inflight": len(self._inflight),
-            "errors": list(self.errors[-50:]),
-            "usage_limits": {p.provider: _iso(p.until) for p in limits},
-            "usage_limit_until": _iso(max(p.until for p in limits)) if limits else None,
-            "pauses": [{"provider": p.provider, "kind": p.kind, "until": _iso(p.until), "attempt": p.attempt,
-                        "runs": sorted(p.runs)} for p in pauses],
-            # runs that only wait for a provider (nothing of theirs is queued or running)
-            "paused_runs": sorted({r for p in pauses for r in p.runs if r not in active}),
-            # run -> when the last provider it waits for comes back (what an operator or a watchdog plans by)
-            "paused_until": {run: _iso(max(p.until for p in pauses if run in p.runs))
-                             for run in sorted({r for p in pauses for r in p.runs})},
+            "errors": list(self.errors[-_HEALTH_ERRORS:]),
+            **self.provider_pauses.snapshot(active),
             "retrying": len(self._retry_timers),
-            "blocked_models": {key: ("until restart" if math.isinf(until) else _iso(until))
+            "blocked_models": {key: (_BLOCKED_UNTIL_RESTART if math.isinf(until) else utc_iso(until))
                                for key, until in sorted(self.router.blocked.items()) if until > time.time()},
             "loaded_runs": sorted(self._loaded),
             "ledger_mirror": self.mirror.status() if self.mirror is not None else None,
@@ -246,7 +212,7 @@ class Runtime:
         env = stored.envelope
         # Only a FINAL_REPORT completes a run for wait_finished: an ERROR leaves it resumable (/adw resume
         # re-dispatches the failed message), so a waiting CLI must not return on it.
-        if env.type == MsgType.FINAL_REPORT and env.to == "user":
+        if env.type == MsgType.FINAL_REPORT and env.to == USER:
             self.finished_event(env.run).set()
         if env.type == MsgType.CANCEL:
             self._abort_run(env.run)
@@ -302,12 +268,7 @@ class Runtime:
         letting a turn of many minutes finish for a run nobody wants costs more), and stop waiting for cooldowns
         on its behalf. Handlers outside a model turn (git operations of milliseconds) finish; they find the run
         cancelled before their next turn (`_check_budget`)."""
-        for provider, pause in list(self._pauses.items()):
-            pause.runs.discard(run)
-            if not pause.runs and pause.kind == "retry":  # a cooldown nobody waits for: a new run starts fresh
-                if pause.timer is not None:
-                    pause.timer.cancel()
-                del self._pauses[provider]
+        self.provider_pauses.forget_run(run)
         for env_id, task in list(self._running.items()):
             if self._inflight.get(env_id) == run and env_id in self._in_llm and not task.done():
                 self._aborted.add(env_id)
@@ -319,38 +280,21 @@ class Runtime:
         view = await self.view(env.run)
         if any(m.envelope.id == env.id and m.acked for m in view.messages):
             return
-        kind = env.to.split(":", 1)[0]
+        kind = kind_of(env.to)
         handler = self.handlers.get(kind)
         if handler is None or (view.cancelled and env.type != MsgType.CANCEL):
             await self.messenger.ack(env.run, env.id)
             return
-        if self._pauses and env.type != MsgType.CANCEL:
-            provider = await self._provider_of(env)
-            pause = self._pauses.get(provider) if provider else None
-            if pause is not None and pause.timer is None and pause.until <= time.time():
-                del self._pauses[pause.provider]  # expired with nothing armed to lift it: never a permanent hold
-                pause = None
-            if pause is not None:  # this agent's provider is paused: wait; other providers' mailboxes go on
-                pause.runs.add(env.run)
-                return  # left unacked; re-dispatched by _resume_provider
-        tokens = (_CURRENT.set(env), _RETRY_NOTE.set(self._retry_note(view, env)))
+        if env.type != MsgType.CANCEL and await self.provider_pauses.holds(env):
+            return  # left unacked; re-dispatched when the provider is resumed
+        tokens = (_CURRENT.set(env), _RETRY_NOTE.set(retry_note(view, env)))
         try:
             await handler.handle(env)
         except BudgetPaused:
             log.info("run %s paused on budget; %s left unacked", env.run, env.id)
             return
         except UsageLimitReached as exc:
-            provider = exc.provider or await self._provider_of(env) or self._management_provider() or "unknown"
-            reset = exc.resets_at if exc.resets_at and exc.resets_at > time.time() else time.time() + 300
-            await self._pause_provider(env, provider, reset + self.limit_resume_margin, kind="usage_limit",
-                                       usage=exc.usage)
-            if self.cfg.workflow.failover_on_usage_limit:
-                before = await self._model_of(env)
-                self.router.block(provider=provider, until=reset)
-                if await self._move_agents(env.run, f"usage limit on provider {provider}"):
-                    if await self._model_of(env) != before:
-                        self._redispatch(stored, 0.0)  # this agent moved: its message need not wait
-                    await self.resume_pending(env.run)  # nor those of the other agents that moved
+            await self._failures.on_usage_limit(stored, exc)
             return
         except asyncio.CancelledError:
             raise
@@ -364,7 +308,7 @@ class Runtime:
                 return
             log.exception("handler %s failed on %s", env.to, env.type)
             self.errors.append(f"{env.to} {env.type}: {exc}")
-            if await self._on_failure(stored, exc):
+            if await self._failures.on_failure(stored, exc):
                 return  # left pending: a retry, a cooldown, a move to another model, or a dead letter
         finally:
             _CURRENT.reset(tokens[0])
@@ -373,19 +317,7 @@ class Runtime:
             await self._release_cancelled(env.run)  # the run was cancelled while this handler ran
         await self.messenger.ack(env.run, env.id)
 
-    # ------------------------------------------------------------------ failed handlers
-    def _retry_note(self, view: RunView, env: Envelope) -> str | None:
-        """What the turns of a retried message are told about the attempt(s) before."""
-        failed = view.failures().get(env.id)
-        if not failed:
-            return None
-        return (f"This is attempt {failed['attempts'] + 1} at this message. The previous attempt ended without "
-                f"a result: {str(failed['error'])[:400]}\nAnything it changed in your working tree is still "
-                "there (uncommitted). Look at the current state first, do only what is still missing, take "
-                "fewer steps, and call `submit` well before the step limit. If the work cannot be finished in "
-                "this turn, submit what is done and say exactly what is left.")
-
-    def _redispatch(self, stored: StoredMessage, delay: float) -> None:
+    def redispatch(self, stored: StoredMessage, delay: float) -> None:
         """Queue ``stored`` again after ``delay`` seconds (it is still unacked). A timer, never a direct
         enqueue: the message is in ``_inflight`` until its failed handler has returned."""
         if self._stopped:
@@ -401,263 +333,52 @@ class Runtime:
         handle = asyncio.get_running_loop().call_later(max(0.0, delay), fire)
         self._retry_timers.add(handle)
 
-    async def _model_of(self, env: Envelope) -> str | None:
-        try:
-            return self.spec_for(await self.context(env.run), env.to).model
-        except Exception:  # noqa: BLE001 - an unknown address or run: nothing to compare
-            return None
-
+    # ------------------------------------------------------------------ failed handlers
     async def _move_agents(self, run: str, reason: str) -> list[str]:
-        """Move the run's agents off blocked models (``ModelRouter.reassign_blocked``), commit the registry and
-        record the move. Returns the change log; empty when nothing could move."""
-        ctx = await self.context(run)
-        changes: list[str] = []
-        try:
-            # the dry run on a copy is inside the guard too: this is called while a failed handler is being
-            # dealt with, and an exception here would skip the report, the retry and the dead letter
-            if not self.router.reassign_blocked(copy.deepcopy(ctx.org)):
-                return []
-            await self.apply_org(ctx, lambda org: changes.extend(self.router.reassign_blocked(org)),
-                                 f"models reassigned: {reason}"[:200])
-        except (ValueError, KeyError, GitError) as exc:
-            log.warning("%s: agents could not be moved off blocked models: %s", run, exc)
-            return []
-        await self.send(run, MsgType.STATUS, "runtime", "log",
-                        summary=f"Agents moved to other models ({reason}): " + "; ".join(changes),
-                        payload={"kind": "reassign", "reason": reason, "changes": changes})
-        return changes
-
-    async def _on_failure(self, stored: StoredMessage, exc: Exception) -> bool:
-        """Decide what happens to a message whose handler failed. Returns True when it stays pending (unacked),
-        False when it was dealt with and is acked. A failed message is never acked just because it failed: the
-        sender is waiting for its answer, and an acked failure stalls the run for good with nothing pending.
-
-        1. The provider or model cannot serve this account at all (``ProviderExhausted``): it is taken out of
-           the routing and its agents move to another model; the message is retried at once on the new model.
-           An agent that cannot move (the Management agents, or nothing else is eligible) waits like 2.
-        2. The provider keeps failing or named a wait (``TransientLLMError``): a wait of
-           ``workflow.failover_after_minutes`` or more blocks the model until then and moves its agents;
-           otherwise the provider is parked for the wait it named or for the next cooldown step.
-        3. Anything else (the turn limit, a tool loop, a refusal, a failing git command, a bug): a fresh attempt
-           after ``workflow.handler_retry_seconds``, ``workflow.max_handler_attempts`` in all. Then a Worker
-           that ran out of turns hands its partial work to its Leader, and any other message becomes a dead
-           letter: pending, visible, never retried on its own (``redeliver``)."""
-        env = stored.envelope
-        wf = self.cfg.workflow
-        usage = exc.usage if isinstance(exc, AgentError) else None
-
-        async def report(note: str, **payload: Any) -> None:
-            await self.send(env.run, MsgType.ERROR, "runtime", "user", work_item=env.work_item, reply_to=env.id,
-                            summary=f"{env.to} failed while handling {env.type}: {exc}{note}",
-                            payload={"error": str(exc), **payload}, usage=usage)
-
-        waiting = (" (the message stays pending: retried automatically after a cooldown)"
-                   if wf.retry_backoff_minutes else " (the message stays pending: /adw resume retries it)")
-        if isinstance(exc, ProviderExhausted):
-            before = await self._model_of(env)
-            what = f"model {exc.model}" if exc.scope == "model" else f"provider {exc.provider}"
-            if exc.scope == "model":
-                self.router.block(model=exc.model)
-            else:
-                self.router.block(provider=exc.provider)
-            await self._move_agents(env.run, f"{what} cannot be used")
-            after = await self._model_of(env)
-            if after != before:
-                await report(f" ({what} was taken out of the routing; {env.to} now runs on {after} and the "
-                             "message is retried)", kind="provider", retryable=True, moved_to=after)
-                self._redispatch(stored, 0.0)
-                return True
-            await report(f" ({what} cannot be used and {env.to} has no other eligible model: fix the provider's "
-                         f"credentials or enable another provider){waiting}", kind="provider", retryable=True)
-            await self._cooldown(env, exc)
-            return True
-        if isinstance(exc, ProviderUnavailable) or (isinstance(exc, AgentError)
-                                                     and isinstance(exc.__cause__, TransientLLMError)):
-            hint = getattr(exc, "retry_after", None)
-            provider = getattr(exc, "provider", None)
-            if hint and provider and wf.failover_after_minutes and hint >= wf.failover_after_minutes * 60:
-                before = await self._model_of(env)
-                model = getattr(exc, "model", None)
-                if model:
-                    self.router.block(model=model, until=time.time() + hint)
-                else:
-                    self.router.block(provider=provider, until=time.time() + hint)
-                await self._move_agents(env.run, f"{model or provider} asked to wait {hint / 60:.0f} minutes")
-                after = await self._model_of(env)
-                if after != before:
-                    await report(f" ({env.to} now runs on {after} and the message is retried)", kind="provider",
-                                 retryable=True, moved_to=after)
-                    self._redispatch(stored, 0.0)
-                    return True
-            await report(waiting, kind="provider", retryable=True)
-            # The provider kept failing (429/5xx): the message is left unacked and the provider parked for the
-            # wait it named or for a cooldown step (workflow.retry_backoff_minutes), after which it is
-            # re-dispatched; with an empty schedule it waits for `resume`. The run does not stop for good.
-            await self._cooldown(env, exc)
-            return True
-        attempt = int((await self.view(env.run)).failures().get(env.id, {}).get("attempts", 0)) + 1
-        limit = wf.max_handler_attempts
-        if attempt < limit:
-            await report(f" (attempt {attempt} of {limit}; the message stays pending and is retried)",
-                         kind="handler", retryable=True, attempt=attempt)
-            self._redispatch(stored, wf.handler_retry_seconds)
-            return True
-        if isinstance(exc, TurnLimitReached) and env.to.startswith("wkr:"):
-            try:
-                await self.handlers["wkr"].submit_partial(env, str(exc))
-            except Exception:  # noqa: BLE001 - fall through to the dead letter
-                log.exception("partial submission of %s for %s failed", env.to, env.id)
-            else:
-                await report(f" (attempt {attempt} of {limit}; the unfinished work was submitted to the Leader)",
-                             kind="handler", retryable=False, attempt=attempt, partial=True)
-                return False
-        await report(f" (attempt {attempt} of {limit}; it is not retried again: the message stays pending as "
-                     "undeliverable until it is redelivered from the dashboard or with `adw resume`)",
-                     kind="handler", retryable=False, attempt=attempt, dead_letter=True)
-        return True
+        return await self._failures.move_agents(run, reason)
 
     # ------------------------------------------------------------------ provider pauses
-    async def _provider_of(self, env: Envelope) -> str | None:
-        """The provider the recipient of ``env`` runs on (its model's provider in the catalog); None when the
-        address has no agent or model (the handler reports that itself)."""
-        try:
-            ctx = await self.context(env.run)
-            model = self.spec_for(ctx, env.to).model
-            return self.catalog.get(model).provider if model else None
-        except Exception:  # noqa: BLE001 - an unknown address, model or run is the handler's error to report
-            return None
+    @property
+    def _pauses(self) -> dict[str, ProviderPause]:
+        return self.provider_pauses.active
 
-    def _management_provider(self) -> str | None:
-        try:
-            return self.catalog.get(self.cfg.models.management_model).provider
-        except KeyError:
-            return None
+    @property
+    def limit_resume_margin(self) -> float:
+        return self.provider_pauses.limit_resume_margin
+
+    @limit_resume_margin.setter
+    def limit_resume_margin(self, seconds: float) -> None:
+        self.provider_pauses.limit_resume_margin = seconds
 
     def _pause_at(self, provider: str, until: float, kind: str, attempt: int, run: str) -> ProviderPause:
-        """Hold ``provider``'s messages until ``until`` (merged with an existing pause) and arm its timer."""
-        pause = self._pauses.get(provider)
-        if pause is None:
-            pause = self._pauses[provider] = ProviderPause(provider=provider, kind=kind, until=until, attempt=attempt)
-        else:
-            pause.until = max(pause.until, until)
-            pause.attempt = max(pause.attempt, attempt)
-            if kind == "usage_limit":
-                pause.kind = kind  # a plan limit outranks a cooldown in what the dashboard shows
-        pause.runs.add(run)
-        if pause.timer is not None:
-            pause.timer.cancel()
-        delay = max(0.0, pause.until - time.time())
-        pause.timer = asyncio.get_running_loop().call_later(delay, self._start_provider_resume, provider)
-        return pause
-
-    async def _pause_provider(self, env: Envelope, provider: str, until: float, *, kind: str, attempt: int = 0,
-                              error: str | None = None, usage: Usage | None = None) -> None:
-        """Park ``env`` (left unacked) with every later message of ``provider`` until ``until``, and record the
-        pause in the run's history so that a restarted process re-arms the timer (``_restore_pauses``)."""
-        existing = self._pauses.get(provider)
-        first_for_run = existing is None or env.run not in existing.runs
-        pause = self._pause_at(provider, until, kind, attempt, env.run)
-        resume_at = datetime.fromtimestamp(pause.until, UTC)
-        log.warning("%s: provider %s paused until %s (%s)", env.run, provider, resume_at.isoformat(), kind)
-        if kind == "usage_limit":
-            if first_for_run or (usage is not None and usage.usd > 0):  # notify once; keep any spend
-                await self.send(env.run, MsgType.STATUS, "runtime", "user", work_item=env.work_item, usage=usage,
-                                summary=f"Model usage limit reached on provider {provider}; its agents resume "
-                                        f"automatically at {resume_at:%Y-%m-%d %H:%M} UTC.",
-                                payload={"kind": "usage_limit", "provider": provider,
-                                         "resumes_at": resume_at.isoformat()})
-            return
-        # a cooldown: bookkeeping for the restart path, not a user notice (the ERROR already went to the user)
-        await self.send(env.run, MsgType.STATUS, "runtime", "log", work_item=env.work_item,
-                        summary=f"Provider {provider} keeps failing; retry {attempt} at {resume_at:%Y-%m-%d %H:%M} UTC.",
-                        payload={"kind": "retry", "provider": provider, "attempt": attempt,
-                                 "resumes_at": resume_at.isoformat(), "message_id": env.id,
-                                 "error": (error or "")[:500]})
-
-    async def _cooldown(self, env: Envelope, exc: Exception) -> None:
-        """After a transient failure exhausted the executor's retries: park the provider for the next entry of
-        ``workflow.retry_backoff_minutes`` (the attempt counter resets on a successful turn)."""
-        schedule = self.cfg.workflow.retry_backoff_minutes
-        provider = getattr(exc, "provider", None) or await self._provider_of(env)
-        if not schedule or not provider:
-            return  # left unacked for /adw resume
-        attempt = self._retry_attempts.get(provider, 0) + 1
-        self._retry_attempts[provider] = attempt
-        delay = schedule[min(attempt, len(schedule)) - 1] * 60
-        hint = getattr(exc, "retry_after", None)
-        if hint:  # the provider said when it will answer again: never earlier than that
-            delay = max(delay, float(hint))
-        await self._pause_provider(env, provider, time.time() + delay, kind="retry", attempt=attempt, error=str(exc))
-
-    def _start_provider_resume(self, provider: str) -> None:
-        pause = self._pauses.get(provider)
-        if pause is not None:
-            pause.task = asyncio.get_running_loop().create_task(self._resume_provider(provider))
+        return self.provider_pauses.pause_at(provider, until, kind, attempt, run)
 
     async def _resume_provider(self, provider: str) -> None:
-        pause = self._pauses.pop(provider, None)
-        if pause is None:
-            return
-        pause.timer = None
-        for run in sorted(pause.runs):
-            try:
-                count = await self.resume_pending(run)
-            except asyncio.CancelledError:
-                kept = self._pause_at(provider, time.time(), pause.kind, pause.attempt, run)  # stop(): keep the rest
-                kept.runs |= {r for r in pause.runs if r >= run}
-                if kept.timer is not None:
-                    kept.timer.cancel()
-                raise
-            except Exception as exc:  # noqa: BLE001 - one run's failure must not lose the others' resume
-                # The run stays paused (health()) with its messages unacked, and the provider is re-armed with a
-                # timer so the re-dispatch is tried again shortly; /adw resume lifts a cooldown at once.
-                self._pause_at(provider, time.time() + RESUME_RETRY_SECONDS, pause.kind, pause.attempt, run)
-                self.errors.append(f"{run}: re-dispatch after the {provider} pause failed: {exc}")
-                log.exception("provider %s resumed: re-dispatch of run %s failed", provider, run)
-                continue
-            log.info("provider %s resumed: re-dispatched %d messages of run %s", provider, count, run)
+        await self.provider_pauses.resume_provider(provider)
 
     # ------------------------------------------------------------------ start-up resume
     async def _auto_resume(self) -> None:
         """Re-dispatch the pending messages of every unfinished run the messenger knows (a restarted process),
         after re-arming the provider pauses their histories record."""
-        runs = (await self.messenger.list_runs())[-AUTO_RESUME_MAX_RUNS:]
+        runs = (await self.messenger.list_runs())[-_AUTO_RESUME_MAX_RUNS:]
         for run in reversed(runs):
             try:
                 view = await self.loaded_view(run)
                 if view.directive is None or view.finished:
                     continue  # a finished run is never re-run (finalize would open a second PR)
                 if not view.cancelled:  # a cancelled run waits for nothing: its cooldowns end with it
-                    self._restore_pauses(run, view)
+                    self.provider_pauses.restore(run, view)
                 count = await self.resume_pending(run)
                 if count:
                     log.info("auto-resume: %d pending message(s) of run %s", count, run)
+                if not view.cancelled:  # in the background: hundreds of build trees take minutes to delete
+                    self._tasks[f"{_SWEEP_TASK}{run}"] = asyncio.create_task(
+                        self.sweep_merged_worktrees(run, view))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one run must not block the others
                 self.errors.append(f"{run}: auto-resume failed: {exc}")
                 log.exception("auto-resume of run %s failed", run)
-
-    def _restore_pauses(self, run: str, view: RunView) -> None:
-        """Re-arm the provider pauses a run's history records (``STATUS`` of kind usage_limit or retry) whose
-        resume time is still ahead, so a restart does not retry a limited provider at once. A ``retry`` record
-        whose message was acked since (the cooldown ended, or the operator lifted it) is spent: not re-armed."""
-        now = time.time()
-        acked = {m.envelope.id for m in view.messages if m.acked}
-        for env in view.of_type(MsgType.STATUS):
-            if env.sender != "runtime" or env.payload.get("kind") not in PAUSE_KINDS:
-                continue
-            if env.payload["kind"] == "retry" and str(env.payload.get("message_id")) in acked:
-                continue
-            try:
-                until = datetime.fromisoformat(str(env.payload.get("resumes_at"))).timestamp()
-            except (TypeError, ValueError):
-                continue
-            if until <= now:
-                continue
-            provider = env.payload.get("provider") or self._management_provider()  # older records: Claude only
-            if provider:
-                self._pause_at(str(provider), until, str(env.payload["kind"]), int(env.payload.get("attempt") or 0), run)
 
     async def _release_cancelled(self, run: str) -> None:
         try:
@@ -691,73 +412,17 @@ class Runtime:
             return ctx
 
     async def _build_context(self, run: str) -> RunContext:
-        view = await self.view(run)
-        directive = view.directive
-        if directive is None:
-            raise RuntimeError(f"run {run} has no DIRECTIVE")
-        base = str(directive.payload["base_branch"])
-        work_branch = naming.base_branch(run)
-        await self.git.create_branch(work_branch, base)
-        text = await self.git.read_file(work_branch, REGISTRY_PATH)
-        org = OrgRegistry.from_yaml(text) if text else default_registry()
-        org.normalize()
-        changes = self.router.assign(org)
-        ctx = RunContext(run=run, base_branch=base, work_branch=work_branch, org=org,
-                         remote_url=directive.payload.get("remote_url"), pr_base=directive.payload.get("pr_base"))
-        if text is None or changes:
-            await self.commit_registry(work_branch, org, "chore(adw): initialize organization registry" if text is None
-                                       else "chore(adw): assign agent models")
-        return ctx
+        return await self._orgs.build_context(run, await self.view(run))
 
     async def commit_registry(self, work_branch: str, org: OrgRegistry, message: str) -> str:
-        return await self.git.commit_file(work_branch, REGISTRY_PATH, org.to_yaml(), message)
+        return await self._orgs.commit_registry(work_branch, org, message)
 
     async def apply_org(self, ctx: RunContext, mutate, note: str) -> OrgRegistry:
-        """Apply an approved organization change atomically (validated on a copy)."""
-        async with ctx.lock:
-            candidate = copy.deepcopy(ctx.org)
-            mutate(candidate)
-            candidate.normalize()
-            missing = [d for d in REQUIRED_DEPARTMENTS if not candidate.has_department(d)]
-            if missing:
-                raise ValueError(f"required departments would be removed: {missing}")
-            self.router.assign(candidate)
-            problems = self.router.validate_hierarchy(candidate)
-            if problems:
-                raise ValueError("model hierarchy violated: " + "; ".join(problems))
-            candidate.history.append(f"{datetime.now(UTC).isoformat(timespec='seconds')} {ctx.run}: {note}")
-            # Commit first: a failed commit leaves the in-memory organization equal to the committed one, so a
-            # retry of the same message (it stays unacked) starts from a consistent state.
-            await self.commit_registry(ctx.work_branch, candidate, f"chore(adw): {note}")
-            ctx.org = candidate
-            return candidate
+        return await self._orgs.apply_org(ctx, mutate, note)
 
     # ------------------------------------------------------------------ agents
     def spec_for(self, ctx: RunContext, address: str) -> AgentSpec:
-        mgmt = self.cfg.models.management_model
-        if address == "director":
-            return AgentSpec(id="director", role=Role.DIRECTOR, name="Director", model=mgmt)
-        if address == "hr":
-            return AgentSpec(id="hr", role=Role.HR, name="HR", model=mgmt)
-        kind, rest = address.split(":", 1)
-        parts = rest.split("/")
-        org = ctx.org
-        if kind == "div":
-            agent = org.division(parts[0]).agent
-            if agent is None:
-                raise KeyError(f"division {parts[0]} has no division agent")
-            return agent
-        dept = org.department(parts[0])
-        if kind == "mgr":
-            return dept.manager
-        if kind == "pln":
-            return dept.planner
-        team = dept.team(parts[1])
-        if kind == "ldr":
-            return team.leader
-        if kind == "wkr":
-            return team.worker(parts[2])
-        raise KeyError(address)
+        return self._orgs.spec_for(ctx, address)
 
     async def rules_text(self, ctx: RunContext) -> str:
         """The rule files of the run branch for the prompt. Read once per change: the tree/blob ids of the
@@ -793,18 +458,37 @@ class Runtime:
         self._rules_cache[ctx.run] = (key, text)
         return text
 
+    def worker_limits(self) -> str:
+        """What every role is told about the Workers' commands. A Leader or a Manager that does not know what a
+        Worker can run asks for the output of a command the Worker cannot run, and approves output that was
+        written down for it without running anything."""
+        allowed = ", ".join(f"`{c}`" for c in self.cfg.tools.allowed_commands) or "none"
+        return ("What a Worker can run: its `run_command` tool accepts only commands that begin with one of "
+                f"{allowed}. Nothing else: no `git`, no shell operators (`&&`, `|`, `>`), no other program. A task, "
+                "a review or an acceptance criterion must not ask for the output of any other command: a Worker "
+                "cannot run it, and output written down for a command that was not run is not evidence. A review "
+                "of a Worker's result shows the commands the runtime recorded in that round; trust that record "
+                "over the Worker's own account.\n"
+                "What a Worker can change: when its task names `paths`, only files inside them. The runtime refuses "
+                "a submission with a change anywhere else, whoever told the Worker to make it. A reviewer or an "
+                "arbiter who needs another file changed lists it in `add_paths` of the verdict; without that the "
+                "instruction cannot be carried out, however binding it is.")
+
     async def llm(self, ctx: RunContext, address: str, turn: str, prompt: str, output: type[T], *,
                   work_item: str | None = None, worktree: Path | None = None, check: Check | None = None,
-                  extra_role: Role | None = None) -> tuple[T, Usage]:
+                  extra_role: Role | None = None, commands: list[dict[str, str]] | None = None) -> tuple[T, Usage]:
+        """One model turn of ``address``. ``commands``, when given, receives the commands the agent ran in the
+        turn as the tool layer recorded them (``ToolBox.commands``)."""
         await self._check_budget(ctx)
         spec = self.spec_for(ctx, address)
         if not spec.model:
             raise RuntimeError(f"{address} has no model assigned")
-        system_parts = [prompt_text("common.md"), prompt_text(ROLE_PROMPT[spec.role])]
+        system_parts = [prompt_text(COMMON_PROMPT), prompt_text(ROLE_PROMPT[spec.role])]
         if extra_role is not None:
             system_parts.append(prompt_text(ROLE_PROMPT[extra_role]))
         if spec.persona:
             system_parts.append(f"Your persona:\n{spec.persona}")
+        system_parts.append(self.worker_limits())
         toolbox: ToolBox = toolbox_for(
             spec.role, address, git=self.git, run=ctx.run, base_branch=ctx.base_branch, worktree=worktree,
             allowed_commands=self.cfg.tools.allowed_commands, command_timeout=self.cfg.tools.command_timeout,
@@ -836,8 +520,9 @@ class Runtime:
         finally:
             if current is not None:
                 self._in_llm.discard(current.id)
-        if self._retry_attempts and self.catalog.has(spec.model):
-            self._retry_attempts.pop(self.catalog.get(spec.model).provider, None)  # the provider works again
+            if commands is not None:
+                commands.extend(toolbox.commands)
+        self.provider_pauses.turn_succeeded(spec.model)
         return result
 
     async def _check_budget(self, ctx: RunContext) -> None:
@@ -856,74 +541,42 @@ class Runtime:
             spent = view.total_usage().usd
             if spent < limit:
                 return
-            if not view.open_questions(kind="budget"):
-                await self.send(ctx.run, MsgType.QUESTION, "director", "user",
+            if not view.open_questions(kind=BUDGET_QUESTION):
+                await self.send(ctx.run, MsgType.QUESTION, DIRECTOR, USER,
                                 summary=f"Budget reached: ${spent:.2f} of ${limit:.2f}. Answer with "
                                         f"`/adw answer` and budget_usd to continue.",
-                                payload={"kind": "budget", "spent_usd": spent, "limit_usd": limit})
+                                payload={"kind": BUDGET_QUESTION, "spent_usd": spent, "limit_usd": limit})
         raise BudgetPaused()
 
     # ------------------------------------------------------------------ checks / delivery
     async def run_checks(self, ref: str) -> list[CheckResult]:
-        commands = self.cfg.checks.commands
-        if not commands:
-            return []
-        path = Path(tempfile.mkdtemp(prefix="adw-checks-"))
-        results: list[CheckResult] = []
-        runner = command_runner(self.cfg.tools.sandbox)  # the checks run where the Workers' commands run
-        try:
-            await self.git.worktree_run("add", "--detach", str(path), ref)
-            for cmd in commands:
-                code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
-                results.append({"command": cmd, "exit_code": code, "output": output[-CHECK_OUTPUT_CHARS:]})
-        finally:
-            # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the
-            # empty mkdtemp directory behind, a failed `remove` the checkout).
-            await self.git.worktree_run("remove", "--force", str(path), check=False)
-            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
-        return results
+        return await self.delivery.run_checks(ref)
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:
-        """Push the run branch and open the PR (run branch → user's base branch)."""
-        if not self.cfg.git.push:
-            return None
-        remote = await self.git.remote_url(self.cfg.git.remote)
-        if remote is None:
-            return None
-        if ctx.remote_url is not None and remote != ctx.remote_url:
-            raise GitError(f"remote {self.cfg.git.remote!r} changed while the run was in progress "
-                           f"({ctx.remote_url} -> {remote}): the branch was not pushed; check .git/config")
-        await self.git.push(self.cfg.git.remote, ctx.work_branch)
-        if not self.cfg.git.create_pr or self.pr_creator is None:
-            return None
-        return await self.pr_creator.create(remote, ctx.work_branch, ctx.pr_base or ctx.base_branch, title, body)
+        return await self.delivery.deliver(ctx, title, body)
+
+    async def release_worktree(self, branch: str) -> None:
+        await self.delivery.release_worktree(branch)
+
+    async def sweep_merged_worktrees(self, run: str, view: RunView) -> int:
+        return await self.delivery.sweep_merged_worktrees(run, view)
 
     async def cleanup_run(self, ctx: RunContext) -> None:
-        """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
-        intermediate branches that are already merged into the run branch. Unmerged branches (e.g. of
-        a cancelled run) and the run branch itself are always kept."""
-        branches = await self.git.list_branches(naming.run_prefix(ctx.run))
-        await self.git.remove_worktrees(branches)
-        await self.git.worktree_run("prune", check=False)
-        if not self.cfg.git.keep_branches:
-            for branch in branches:
-                if branch != ctx.work_branch and await self.git.is_ancestor(branch, ctx.work_branch):
-                    await self.git.delete_branch(branch)
+        await self.delivery.cleanup_run(ctx)
 
-    # ------------------------------------------------------------------ resume / commands
-    async def resume(self, run: str) -> int:
+    # ------------------------------------------------------------------ resume
+    async def resume(self, run: str, *, lift_limit: bool = False) -> int:
         """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
         history this process already holds is used as is, so running handlers are not disturbed. An explicit
         resume lifts the provider cooldowns the run waits for (the operator asked for a retry now); a plan
-        usage limit stays, its reset time being the provider's, not ours."""
+        usage limit stays, its reset time being the provider's, not ours.
+
+        ``lift_limit`` ends a usage-limit pause as well: the operator knows that the limit is gone before the
+        time the provider gave (the plan was changed, the limit was reset by hand), which the runtime cannot
+        learn by itself. The lift is recorded, so a restart does not arm the old pause again. If the limit
+        still holds, the next turn meets it and the provider is paused until the time it gives then."""
         await self._ensure_loaded(run)
-        for provider, pause in list(self._pauses.items()):
-            if pause.kind == "retry" and run in pause.runs:
-                if pause.timer is not None:
-                    pause.timer.cancel()
-                del self._pauses[provider]
-                for other in sorted(pause.runs - {run}):
-                    await self.resume_pending(other)
+        await self.provider_pauses.lift(run, lift_limit=lift_limit)
         await self.redeliver(run)  # the operator asked for a retry now: the undeliverable messages too
         return await self.resume_pending(run)
 
@@ -934,24 +587,12 @@ class Runtime:
         dead = [m for m in (await self.view(run)).dead_letters() if message_id in (None, m.envelope.id)]
         for stored in dead:
             env = stored.envelope
-            await self.send(run, MsgType.STATUS, "runtime", "log", work_item=env.work_item, reply_to=env.id,
+            await self.send(run, MsgType.STATUS, RUNTIME, LOG, work_item=env.work_item, reply_to=env.id,
                             summary=f"Redelivering {env.type} to {env.to} (it had failed on every attempt).",
-                            payload={"kind": "redeliver", "message_id": env.id})
+                            payload={"kind": REDELIVER_STATUS, "message_id": env.id})
             if env.id not in self._inflight:
                 self._enqueue(stored)
         return len(dead)
-
-    async def redeliver_command(self, run: str, message_id: str | None = None) -> str:
-        count = await self.redeliver(run, message_id)
-        if not count:
-            return (f"message `{message_id}` of run `{run}` is not an undeliverable message" if message_id
-                    else f"run `{run}` has no undeliverable messages")
-        return f"redelivered {count} message(s) of run `{run}`"
-
-    async def resume_command(self, run: str) -> str:
-        count = await self.resume(run)
-        reason = resume_wait_reason(await self.view(run), count)
-        return f"re-dispatched {count} pending messages of run `{run}`" + (f" ({reason})" if reason else "")
 
     async def resume_pending(self, run: str) -> int:
         """Queue the run's unprocessed messages again, except its dead letters (a message that failed on every
@@ -963,36 +604,6 @@ class Runtime:
             if stored.envelope.id not in self._inflight:
                 self._enqueue(stored)
         return len(pending)
-
-    async def start_run(self, base_branch: str, instruction: str, requested_by: str = "user") -> str:
-        run = new_run_id()
-        await self.git.rev(base_branch)  # fail fast on unknown branches
-        # base_branch stays the revision as given: _build_context creates the run branch from it (`git branch`
-        # resolves `origin/feature` but not a bare `feature` without a local branch). pr_base is the branch
-        # name the PR API wants, resolved here so an impossible PR base fails before the DIRECTIVE is posted.
-        pr_base = await self._pr_base(base_branch)
-        # The remote is recorded in the ledger: a Worker command can rewrite the shared .git/config, and the
-        # final push (with the host's git credentials) must not follow it to another server (deliver).
-        remote_url = await self.git.remote_url(self.cfg.git.remote)
-        await self.send(run, MsgType.DIRECTIVE, "user", "director", summary=instruction[:1500],
-                        payload={"instruction": instruction, "base_branch": base_branch, "pr_base": pr_base,
-                                 "requested_by": requested_by, "remote_url": remote_url})
-        return run
-
-    async def _pr_base(self, base: str) -> str:
-        """The branch name the run's PR targets. A local branch is used as given; a remote-tracking branch
-        (``origin/feature``, no local branch) is recorded by its branch name, which is what the PR API wants;
-        any other revision (HEAD, a SHA, a tag) is fine for a local run but cannot be a PR base."""
-        full = await self.git.out("rev-parse", "--symbolic-full-name", base)
-        if full.startswith("refs/heads/"):
-            return full[len("refs/heads/"):]  # `HEAD` on a checked-out branch means that branch
-        prefix = f"refs/remotes/{self.cfg.git.remote}/"
-        if full.startswith(prefix):
-            return full[len(prefix):]
-        if self.cfg.git.push and self.cfg.git.create_pr:
-            raise GitError(f"base {base!r} is not a branch: the PR base must be a branch (set git.create_pr to "
-                           "false to run on a commit or tag without a PR)")
-        return base
 
     async def _ensure_loaded(self, run: str) -> None:
         """Fetch a run's history from the messenger once per process when this process does not hold
@@ -1013,43 +624,21 @@ class Runtime:
         await self._ensure_loaded(run)
         return await self.view(run)
 
+    # ------------------------------------------------------------------ user commands
+    async def start_run(self, base_branch: str, instruction: str, requested_by: str = USER) -> str:
+        return await self._commands.start_run(base_branch, instruction, requested_by)
+
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
-        if budget_usd is not None and not (math.isfinite(budget_usd) and budget_usd > 0):
-            raise ValueError(f"budget_usd must be a positive amount, not {budget_usd!r}")
-        runs = [run] if run else await self.messenger.list_runs()  # the Discord messenger lists run threads only
-        for i, candidate in enumerate(reversed(runs)):
-            # Only the named or newest run is fetched from the server; older runs are checked in the
-            # cache, since loading a run's history scans the whole guild.
-            view = await (self.loaded_view(candidate) if i == 0 else self.view(candidate))
-            open_q = view.open_questions()
-            if open_q:
-                q = open_q[-1]
-                payload: dict[str, Any] = {"text": text}
-                if budget_usd:
-                    payload["approve_budget_usd"] = budget_usd
-                await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=q.id,
-                                summary=text[:1500], payload=payload)
-                if budget_usd and q.payload.get("kind") == "budget":
-                    # Older ledgers hold duplicate budget questions (asked by two mailboxes at once): one
-                    # approval answers them all, or the run stays "paused on budget" behind the other.
-                    for other in view.open_questions(kind="budget"):
-                        if other.id != q.id:
-                            await self.send(candidate, MsgType.ANSWER, "user", "director", reply_to=other.id,
-                                            summary=f"covered by the budget approval of question {q.id}",
-                                            payload={"text": f"covered by the approval of question {q.id}"})
-                return f"answer recorded for run `{candidate}`"
-        return "no open question" if run else ("no open question in the latest run "
-                                              f"({runs[-1] if runs else 'none'}); pass run:<id> for another run")
+        return await self._commands.answer(run, text, budget_usd)
 
     async def cancel(self, run: str) -> str:
-        await self.loaded_view(run)
-        await self.send(run, MsgType.CANCEL, "user", "director", summary="cancelled by user")
-        return f"run `{run}` cancelled"
+        return await self._commands.cancel(run)
 
     async def status(self, run: str | None) -> str:
-        from adw.orchestration.status import render_status
+        return await self._commands.status(run)
 
-        runs = [run] if run else (await self.messenger.list_runs())[-1:]
-        if not runs:
-            return "no runs"
-        return render_status(await self.loaded_view(runs[0]))
+    async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
+        return await self._commands.resume_command(run, lift_limit=lift_limit)
+
+    async def redeliver_command(self, run: str, message_id: str | None = None) -> str:
+        return await self._commands.redeliver_command(run, message_id)

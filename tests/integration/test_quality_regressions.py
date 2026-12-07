@@ -71,7 +71,7 @@ async def test_a_failed_re_dispatch_after_the_usage_limit_keeps_the_run_paused(r
         return 0
 
     rt.resume_pending = resume_pending  # type: ignore[method-assign]
-    from adw.orchestration.runtime import ProviderPause
+    from adw.orchestration.pauses import ProviderPause
 
     rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time(), runs={"r-bad", "r-good"})
     await rt._resume_provider("fake")

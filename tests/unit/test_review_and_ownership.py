@@ -9,20 +9,23 @@ parts of a plan declare their paths: parts that share one are ordered, and a wor
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
-from adw.domain.envelope import Envelope, MsgType, Verdict
+from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
 from adw.domain.org import REGISTRY_PATH
 from adw.domain.work import RunView
 from adw.gitops import naming
-from adw.orchestration.dag import (
-    join_contracts,
+from adw.orchestration.dag import join_contracts
+from adw.orchestration.ownership import (
     normalize_path,
     ownership_problem,
     owns,
     paths_overlap,
     shared_paths,
+    task_paths,
+    usable_paths,
 )
 from adw.tools.base import ToolBox
 from adw.tools.fs import fs_tools
@@ -422,8 +425,20 @@ async def test_a_plan_with_overlapping_tasks_is_sent_back_and_dependent_tasks_wa
 
 
 async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo):
+    """What the Worker wrote or changed outside its paths is refused, by name. What a command of its left there
+    is not its change: it is removed and the submission says so.
+
+    The third test run stopped on this for fourteen hours. CMake asked the Zig compiler to write to ``-``, Zig
+    created a file of that name in the worktree, and every submission of a Worker that had never touched it was
+    refused with "outside the paths of this task ['docs/qa/REPORT.md']: ['-']". The Worker read that as its
+    own report being outside and reverted the report, six attempts in a row."""
+    worktree: list[Path] = []
+
     def execute(request, step):
         if step == 0:
+            (worktree[0] / "-").write_text("# 1 CXX-DetectStdlib.h\n")  # by-products of a build command
+            (worktree[0] / "Testing" / "Temporary").mkdir(parents=True)
+            (worktree[0] / "Testing" / "Temporary" / "LastTest.log").write_text("ok\n")
             return [("write_file", {"path": "sim/model.py", "content": "class Item: ...\n"}),
                     ("write_file", {"path": "docs/CHANGELOG.md", "content": "mine\n"}),
                     ("delete_file", {"path": "README.md"})]
@@ -431,14 +446,17 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
             return [("submit", {"summary": "done", "files_changed": ["sim/model.py"]})]
         if step == 2:
             refusal = request.messages[-1].content
-            assert "outside the paths of this task ['sim']" in refusal and "revert_file" in refusal
-            assert "README.md" in refusal and "docs/CHANGELOG.md" in refusal and "sim/model.py" not in refusal.split(":", 2)[2]
+            # the files to undo come first and by name; the Worker's own path is named as what not to revert
+            assert refusal.index("`README.md`") < refusal.index("Do not revert the files inside your paths (sim)")
+            assert "`docs/CHANGELOG.md`" in refusal and "revert_file" in refusal
+            assert "sim/model.py" not in refusal and "`-`" not in refusal and "LastTest.log" not in refusal
             return [("revert_file", {"path": "docs/CHANGELOG.md"}), ("revert_file", {"path": "README.md"})]
         return [("submit", {"summary": "done", "files_changed": ["sim/model.py"], "notes": "CHANGELOG needs an entry"})]
 
     script = Script(worker_execute=execute)
     rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
     branch = naming.worker_branch(run, KWI, "alice")
+    worktree.append(await rt.git.ensure_worktree(branch))
     task = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
                          payload={"instructions": "write the model", "kind": "work", "paths": ["sim"],
                                   "contracts": "class Item(name, stack)"})
@@ -447,6 +465,9 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
     done = view.last(MsgType.SUBMISSION, work_item=KWI)
     assert done.payload["notes"] == "CHANGELOG needs an entry"
     assert (await rt.git.out("show", "--name-only", "--format=", done.payload["commit"])).split() == ["sim/model.py"]
+    assert done.payload["byproducts_removed"] == ["-", "Testing/Temporary/LastTest.log"]
+    assert not (worktree[0] / "-").exists() and not (worktree[0] / "Testing" / "Temporary" / "LastTest.log").exists()
+    assert await rt.git.changed_files(worktree[0]) == []
     assert "Paths you own" in script.prompts["worker_execute"] and "class Item(name, stack)" in script.prompts["worker_execute"]
     # resolving a conflict is not bound to the task's paths: the files of the other side are its subject
     script.turns["worker_execute"] = lambda request, step: (
@@ -455,6 +476,208 @@ async def test_a_worker_cannot_submit_changes_outside_the_paths_of_its_task(repo
                              payload={"kind": "conflict", "conflicts": [], "instructions": "resolve", "paths": ["sim"]})
     await rt.handlers["wkr"].execute(conflict)
     assert "other/x.py" in await rt.git.out("show", "--name-only", "--format=", branch)
+
+
+async def test_a_reviewer_sees_which_commands_the_worker_really_ran_and_every_role_knows_what_a_worker_can_run(repo):
+    """In the third test run a Leader asked a Worker for the output of `git status --porcelain` and `git rev-parse
+    HEAD`. Both were refused by the allow-list, and the Worker said so. The Leader answered "there is no allow-list
+    that blocks these commands", and the next submission quoted both outputs, made up. The Leader approved them as
+    "now addressed" and the Manager as "now real". Neither knew what a Worker can run, and neither was shown what
+    it had run."""
+    def execute(request, step):
+        if step == 0:
+            return [("run_command", {"command": "python3 -c print(6*7)"}),
+                    ("run_command", {"command": "git status --porcelain"}),
+                    ("run_command", {"command": "python3 -c pass && git rev-parse HEAD"}),
+                    ("write_file", {"path": "a.py", "content": "x = 1\n"})]
+        refused = [m.content for m in request.messages[-4:]]
+        assert refused[0].startswith("exit code 0\n42") and "command not in the allow-list" in refused[1]
+        assert "shell operators are not allowed" in refused[2]
+        return [("submit", {"summary": "done; git status --porcelain: (empty)", "files_changed": ["a.py"],
+                            "tests_run": ["python3 -c print(6*7)", "git status --porcelain"]})]
+
+    systems: dict[str, str] = {}
+
+    def review(request, step):
+        systems["leader_review"] = request.system
+        return [("submit", {"verdict": "REJECT", "comments": "git status was never run"})]
+
+    def worker(request, step):
+        systems["worker_execute"] = request.system
+        return execute(request, step)
+
+    script = Script(worker_execute=worker, leader_review=review)
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.tools.allowed_commands = ["python3 -c"]
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=KWI)
+    await rt.handlers["wkr"].execute(task)
+    done = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert done.payload["commands_recorded"] == [
+        "python3 -c print(6*7) -> exit code 0",
+        "git status --porcelain -> refused, not run: command not in the allow-list",
+        "python3 -c pass && git rev-parse HEAD -> refused, not run: shell operators are not allowed; pass a single command"]
+    assert done.payload["tests_run"] == ["python3 -c print(6*7)", "git status --porcelain"]  # its own account, as given
+    await rt.handlers["ldr"].on_worker_submission(done)
+    review_prompt = script.prompts["leader_review"]
+    account, record = review_prompt.split("Commands the worker ran in this round, as the runtime recorded them")
+    assert "Submission (the worker's own account)" in account and "commands_recorded" not in account
+    assert "git status --porcelain -> refused, not run" in record and "was not produced by running it" in record
+    # every role is told what a Worker can run: the one that writes the task and the one that reviews the result
+    assert set(systems) == {"worker_execute", "leader_review"}
+    for system in systems.values():
+        assert "What a Worker can run: its `run_command` tool accepts only commands that begin with one of `python3 -c`." in system
+        assert "no `git`" in system and "trust that record" in system
+    # a submission of an earlier version carries no record: the review has no such section
+    old = submission(run, naming.worker_branch(run, KWI, "alice"))
+    assert "commands_recorded" not in old.payload
+    await rt.handlers["ldr"].on_worker_submission(old)
+    assert "as the runtime recorded them" not in script.prompts["leader_review"]
+    # a long turn: the last commands are shown and what was left out is said
+    from adw.orchestration.team import MAX_COMMANDS, recorded_commands
+    many = recorded_commands([{"command": f"ctest -R t{i}", "outcome": "exit code 0"} for i in range(MAX_COMMANDS + 5)])
+    assert many[0] == "(5 earlier commands left out)" and many[1].startswith("ctest -R t5 ->") and len(many) == MAX_COMMANDS + 1
+    assert recorded_commands([]) == []
+
+
+async def test_a_reviewer_or_an_arbiter_can_let_a_worker_change_a_file_outside_the_paths_of_its_task(repo):
+    """In the third test run a task named `src/render/world_renderer.cpp` as its paths and, in its contracts, an
+    assertion to add to a test file. The Worker fixed the renderer and reported that the test file was outside its
+    paths. The Leader rejected that twice; the Manager ruled twice with binding instructions to edit the test file
+    ("there is no technical restriction preventing edits"). There was: the runtime refused that change each time.
+    A ruling could say what to do and could not make it possible."""
+    assert usable_paths(["./tests/test_model.py", "docs/", "`sim/a.py`", "tests/test_model.py", "../x", "/etc/passwd",
+                         ".git/config", "", 7]) == ["tests/test_model.py", "docs", "sim/a.py", "7"]
+    assert usable_paths(None) == [] and usable_paths("tests") == []
+
+    def execute(request, step):
+        prompt = request.messages[0].content
+        if "tests/test_model.py" not in prompt.split("Instructions")[0] + prompt.split("Paths you own")[1][:200]:
+            # first round: only `sim` is the Worker's; the change the task also asks for is refused and undone
+            if step == 0:
+                return [("write_file", {"path": "sim/model.py", "content": "class Item: ...\n"}),
+                        ("write_file", {"path": "tests/test_model.py", "content": "assert True\n"})]
+            if step == 1:
+                return [("submit", {"summary": "done", "files_changed": ["sim/model.py", "tests/test_model.py"]})]
+            if step == 2:
+                assert "`tests/test_model.py`" in request.messages[-1].content
+                return [("revert_file", {"path": "tests/test_model.py"})]
+            return [("submit", {"summary": "model done", "notes": "the assertion in tests/test_model.py is outside my paths"})]
+        # second round: the Leader added the file
+        if step == 0:
+            return [("write_file", {"path": "tests/test_model.py", "content": "assert True\n"}),
+                    ("write_file", {"path": "docs/notes.md", "content": "still not mine\n"})]
+        if step == 1:
+            return [("submit", {"summary": "with the assertion"})]
+        if step == 2:
+            assert "`docs/notes.md`" in request.messages[-1].content and "tests/test_model.py" not in request.messages[-1].content.split("Do not revert")[0]
+            return [("revert_file", {"path": "docs/notes.md"})]
+        return [("submit", {"summary": "with the assertion"})]
+
+    seen: dict[str, str] = {}
+
+    def review(request, step):
+        seen["system"] = request.system
+        return [("submit", {"verdict": "FEEDBACK", "comments": "add the assertion to tests/test_model.py",
+                            "add_paths": ["tests/test_model.py", "../outside", "/etc/passwd", ".git/hooks"]})]
+
+    script = Script(worker_execute=execute, leader_review=review)
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    branch = naming.worker_branch(run, KWI, "alice")
+    task = await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                         payload={"instructions": "write the model and assert it in tests/test_model.py", "kind": "work",
+                                  "paths": ["sim"]})
+    await rt.handlers["wkr"].execute(task)
+    first = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert (await rt.git.out("show", "--name-only", "--format=", first.payload["commit"])).split() == ["sim/model.py"]
+    await rt.handlers["ldr"].on_worker_submission(first)
+    view = await view_of(messenger, run)
+    feedback = view.last(MsgType.REVIEW, work_item=KWI)
+    assert feedback.payload["add_paths"] == ["tests/test_model.py"]  # what is no path of the repository is left out
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py"]
+    assert "Paths the worker may change (the runtime refuses a submission that changes anything else" in script.prompts["leader_review"]
+    assert "What a Worker can change: when its task names `paths`, only files inside them." in seen["system"]
+    await rt.handlers["wkr"].execute(feedback)
+    second = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    assert "tests/test_model.py" in (await rt.git.out("show", "--name-only", "--format=", second.payload["commit"])).split()
+    assert "docs/notes.md" not in await rt.git.out("ls-tree", "-r", "--name-only", second.payload["commit"])
+    assert "sim" in script.prompts["worker_execute"] and "tests/test_model.py" in script.prompts["worker_execute"].split("Paths you own")[1][:200]
+
+    # a rejection restarts the task: the new attempt carries the task's paths and everything that was added
+    script.turns["leader_review"] = {"verdict": "REJECT", "comments": "wrong approach; document it in docs/notes.md",
+                                     "add_paths": ["docs/notes.md", "sim"]}
+    await rt.handlers["ldr"].on_worker_submission(second)
+    view = await view_of(messenger, run)
+    rejected = view.last(MsgType.REVIEW, work_item=KWI)
+    assert rejected.verdict == Verdict.REJECT and rejected.payload["add_paths"] == ["docs/notes.md"]  # `sim` was the task's already
+    again = view.last(MsgType.TASK, work_item=KWI)
+    assert again.summary.startswith("Redo from scratch") and again.payload["paths"] == ["sim", "tests/test_model.py", "docs/notes.md"]
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py", "docs/notes.md"]
+
+    # at the round limit the superior rules, and its ruling can add a path too
+    script.turns["leader_review"] = FEEDBACK
+    script.turns["arbitrate"] = {"decision": "revise", "instructions": "read the rate from assets/balance.cfg",
+                                 "add_paths": ["assets/balance.cfg"]}
+    await spend_rounds(rt, run, LDR, WKR, KWI)
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    assert "Paths the submitter may change" in script.prompts["arbitrate"] and "docs/notes.md" in script.prompts["arbitrate"]
+    ruled = view.last(MsgType.REVIEW, work_item=KWI)
+    assert ruled.verdict == Verdict.FEEDBACK and ruled.summary.startswith(f"Binding instructions from {MGR}")
+    assert ruled.payload["add_paths"] == ["assets/balance.cfg"]
+    assert task_paths(view, KWI) == ["sim", "tests/test_model.py", "docs/notes.md", "assets/balance.cfg"]
+
+
+async def test_a_task_without_paths_is_not_restricted_by_paths_a_reviewer_adds(repo):
+    script = Script(leader_review={"verdict": "FEEDBACK", "comments": "also fix b.py", "add_paths": ["b.py"]})
+    rt, messenger, run, ctx = await team_run(repo, script, ownership="enforce")
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    view = await view_of(messenger, run)
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict.FEEDBACK and "add_paths" not in review.payload and task_paths(view, KWI) == []
+    assert "Paths the worker may change" not in script.prompts["leader_review"]
+
+
+async def test_the_worktree_of_a_task_goes_when_its_result_is_merged_and_old_ones_are_swept_at_a_start(repo):
+    """A run of the third test was in its fourth day with a worktree for each of its 205 tasks, every one holding
+    a C++ build of its own: 10 GB on a disk with 11 GB left. Worktrees were removed when a run ended."""
+    def execute(request, step):
+        if step == 0:
+            return [("write_file", {"path": "a.py", "content": "x = 1\n"})]
+        return [("submit", {"summary": "a.py written", "files_changed": ["a.py"]})]
+
+    script = Script(worker_execute=execute, leader_review={"verdict": "APPROVE", "comments": "ok"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    branch = naming.worker_branch(run, KWI, "alice")
+    task = (await view_of(messenger, run)).last(MsgType.TASK, work_item=KWI)
+    await rt.handlers["wkr"].execute(task)
+    tree = rt.git.worktree_path(branch)
+    (tree / "build").mkdir()
+    (tree / "build" / "big.o").write_bytes(bytes(1000))  # what a build leaves, untracked
+    assert tree.is_dir() and await rt.git.worktree_of(branch) == tree
+    done = (await view_of(messenger, run)).last(MsgType.SUBMISSION, work_item=KWI)
+    await rt.handlers["ldr"].on_worker_submission(done)
+    view = await view_of(messenger, run)
+    assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is not None and view.is_approved(KWI)
+    assert not tree.exists() and await rt.git.worktree_of(branch) is None  # the tree is gone ...
+    assert await rt.git.rev(branch) == done.payload["commit"]  # ... the branch and its work are not
+    assert "a.py" in await rt.git.out("ls-tree", "-r", "--name-only", naming.team_branch(run, TWI))
+    assert (await rt.git.ensure_worktree(branch) / "a.py").read_text() == "x = 1\n"  # and a tree is made again when needed
+
+    # what an earlier process left: the worktrees of merged branches go, the one of work in progress stays
+    other = naming.worker_branch(run, f"{TWI}/K2", "alice")
+    await rt.git.create_branch(other, naming.team_branch(run, TWI))
+    open_tree = await rt.git.ensure_worktree(other)
+    assert tree.is_dir() and open_tree.is_dir()
+    assert await rt.sweep_merged_worktrees(run, await view_of(messenger, run)) == 1
+    assert not tree.exists() and open_tree.is_dir() and await rt.git.worktree_of(other) == open_tree
+    assert await rt.sweep_merged_worktrees(run, await view_of(messenger, run)) == 0
+    # a worktree that cannot be removed is no reason to fail a review: it is a cache of its branch
+    async def broken(branch):
+        raise OSError("device busy")
+
+    rt.git.remove_worktree = broken
+    await rt.release_worktree(other)
+    assert open_tree.is_dir()
 
 
 async def test_changed_files_and_revert_file_cover_new_changed_deleted_and_renamed_files(repo):
@@ -649,3 +872,36 @@ async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_d
     edited.department("develop").id = "build"
     assert not edited.has_department("develop") and fix_division(edited) not in ("hr", None)
     assert fix_division(edited) == next(d.id for d in edited.divisions if d.id != "hr")
+
+
+# ---------------------------------------------------------------------- conflict reviews
+def _team_review(seq: int, sender: str, payload: dict) -> StoredMessage:
+    """A REVIEW of the team's work item as the ledger holds it."""
+    env = Envelope(run="r1", type=MsgType.REVIEW, sender=sender, to=LDR, work_item=TWI, payload=payload)
+    return StoredMessage(envelope=env, message_id=str(seq))
+
+
+def test_a_conflict_review_names_the_branch_to_synchronize_with_and_its_verdict():
+    from adw.orchestration.base import conflict_review_payload
+
+    assert conflict_review_payload("adw/r1/_base", ["a.py"]) == {
+        "verdict": "FEEDBACK", "comments": "merge conflict",
+        "conflict": {"sync_ref": "adw/r1/_base", "files": ["a.py"]}}
+    assert conflict_review_payload("b", [], "note", Verdict.REJECT) == {
+        "verdict": "REJECT", "comments": "note", "conflict": {"sync_ref": "b", "files": []}}
+
+
+def test_an_approval_that_only_failed_to_merge_is_found_again_after_the_synchronization():
+    from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, conflict_review_payload
+
+    conflict = conflict_review_payload("adw/r1/_base", ["a.py"])
+    approved = _team_review(1, MGR, {**conflict, APPROVED_COMMENTS: "looks right"})
+    find = AgentHandler.approved_before_conflict
+    assert APPROVED_COMMENTS == "approved_comments"  # a payload key of the ledger: runs in progress carry it
+    assert find(RunView([approved]), TWI, MGR) == "looks right"
+    assert find(RunView([approved]), TWI, "mgr:other") is None and find(RunView([approved]), WI, MGR) is None
+    assert find(RunView([_team_review(1, MGR, conflict)]), TWI, MGR) is None  # the conflict came before a review
+    quality = _team_review(2, MGR, {"verdict": "FEEDBACK", "comments": "rename it"})
+    assert find(RunView([approved, quality]), TWI, MGR) is None  # a later review of the content replaces it
+    restarted = _team_review(2, MGR, {**conflict, "verdict": "REJECT", APPROVED_COMMENTS: "looks right"})
+    assert find(RunView([approved, restarted]), TWI, MGR) is None  # the restarted work is reviewed again

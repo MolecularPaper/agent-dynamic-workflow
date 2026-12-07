@@ -14,19 +14,71 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from adw.errors import SetupError
+from adw.gitops import naming
+
 log = logging.getLogger(__name__)
 
-CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
+_CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.MULTILINE)
 RUNTIME_AUTHOR = ("adw-runtime", "adw-runtime@users.noreply.local")
-LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
+_LIST_RETRIES = 3  # worktrees_snapshot(): attempts at `worktree list` against an entry git is still writing
+MIN_GIT = (2, 38)  # `git merge-tree --write-tree` (the merge of every integration branch) exists since 2.38
+_AGENT_EMAIL = "adw@users.noreply.local"  # author and committer address of a commit made in an agent's name
+_VERSION = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")  # the numbers in the answer of `git --version`
+_VERSION_TIMEOUT = 30  # seconds `git --version` may take
+_NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}  # git fails instead of asking for credentials on the terminal
+_WORKTREE_LINE = "worktree "  # `worktree list --porcelain`: the line that starts an entry with its path
+_BRANCH_LINE = "branch " + naming.HEADS_PREFIX  # the line of an entry that names its branch
+_PARTIAL_ENTRY = "/worktrees/"  # part of git's error about an entry it is still writing; that error is retried
+_LIST_RETRY_DELAY = 0.05  # seconds before the first retry of `worktree list`; each later one waits that much longer
+_DIR_SEPARATOR = "__"  # stands for "/" of a branch name in the name of its checkout directory
+_ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree fails
+_FILE_MODE = "100644"  # a regular file that is not executable
+_INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
+_LOG_LIMIT = 30  # commits `log` lists unless the caller asks for another number
+_GIT = "git"  # the executable every command is run with
+HEAD = "HEAD"  # the commit a working tree is on
+_MERGE_HEAD = "MERGE_HEAD"  # the commit being merged into a working tree while a merge is in progress
 
 
 class GitError(RuntimeError):
-    pass
+    """A git command failed. ``said`` is what git itself printed, when the error comes from ``run``."""
+
+    def __init__(self, message: str, said: str = ""):
+        super().__init__(message)
+        self.said = said
+
+
+def git_version(text: str | None = None) -> tuple[int, ...] | None:
+    """The version of the host's ``git`` as numbers (``git version 2.39.3 (Apple Git-146)`` -> ``(2, 39, 3)``);
+    None when git cannot be run or its answer cannot be read. ``text`` is that answer, for callers that have it."""
+    if text is None:
+        try:
+            text = subprocess.run([_GIT, "--version"], capture_output=True, text=True,
+                                  timeout=_VERSION_TIMEOUT).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    found = _VERSION.search(text or "")
+    return tuple(int(part) for part in found.groups() if part is not None) if found else None
+
+
+def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> None:
+    """Refuse to start on a git that cannot merge: on an older git a run plans and works, and fails only when
+    the first result of a Worker is merged."""
+    version = found if found is not None or not probe else git_version()
+    if version is None:
+        raise SetupError("`git` was not found or did not answer `git --version`; ADW needs git "
+                         f"{MIN_GIT[0]}.{MIN_GIT[1]} or newer")
+    if version[:2] < MIN_GIT:
+        raise SetupError(f"git {'.'.join(map(str, version))} is too old: ADW merges integration branches with "
+                         f"`git merge-tree --write-tree`, which needs git {MIN_GIT[0]}.{MIN_GIT[1]} or newer. "
+                         "Upgrade git before starting (Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && "
+                         "sudo apt-get update && sudo apt-get install git`)")
 
 
 @dataclass
@@ -53,9 +105,9 @@ class GitService:
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
                   check: bool = True, input_text: str | None = None) -> tuple[int, str, str]:
-        full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+        full_env = {**os.environ, **_NO_PROMPT, **(env or {})}
         proc = await asyncio.create_subprocess_exec(
-            "git", *args, cwd=str(cwd or self.repo), env=full_env,
+            _GIT, *args, cwd=str(cwd or self.repo), env=full_env,
             stdin=asyncio.subprocess.PIPE if input_text is not None else None,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
@@ -63,14 +115,15 @@ class GitService:
         code = proc.returncode or 0
         stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         if check and code != 0:
-            raise GitError(f"git {' '.join(args)} failed ({code}): {stderr.strip() or stdout.strip()}")
+            said = stderr.strip() or stdout.strip()
+            raise GitError(f"git {' '.join(args)} failed ({code}): {said}", said)
         return code, stdout, stderr
 
     async def out(self, *args: str, cwd: Path | None = None) -> str:
         return (await self.run(*args, cwd=cwd))[1].strip()
 
     @staticmethod
-    def author_env(name: str, email: str = "adw@users.noreply.local") -> dict[str, str]:
+    def author_env(name: str, email: str = _AGENT_EMAIL) -> dict[str, str]:
         return {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
                 "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
 
@@ -79,7 +132,7 @@ class GitService:
         return await self.out("rev-parse", "--verify", f"{ref}^{{commit}}")
 
     async def branch_exists(self, branch: str) -> bool:
-        code, _, _ = await self.run("show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False)
+        code, _, _ = await self.run("show-ref", "--verify", "--quiet", naming.branch_ref(branch), check=False)
         return code == 0
 
     async def is_ancestor(self, a: str, b: str) -> bool:
@@ -103,7 +156,7 @@ class GitService:
         async with self._branch_locks.setdefault(branch, asyncio.Lock()):
             if not self.worktree_path(branch).exists():
                 async with self.lock:
-                    await self.run("update-ref", f"refs/heads/{branch}", await self.rev(to))
+                    await self.run("update-ref", naming.branch_ref(branch), await self.rev(to))
                 return
             async with self._worktree_lock, self.lock:
                 target = await self.rev(to)
@@ -113,19 +166,19 @@ class GitService:
                     await self.run("reset", "--hard", target, cwd=wt)
                     await self.run("clean", "-fd", cwd=wt)
                 else:
-                    await self.run("update-ref", f"refs/heads/{branch}", target)
+                    await self.run("update-ref", naming.branch_ref(branch), target)
 
     async def delete_branch(self, branch: str) -> None:
         async with self.lock:
             await self.run("branch", "-D", branch, check=False)
 
     async def list_branches(self, prefix: str) -> list[str]:
-        text = await self.out("for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}")
+        text = await self.out("for-each-ref", "--format=%(refname:short)", naming.branch_ref(prefix))
         return [line for line in text.splitlines() if line]
 
     # ------------------------------------------------------------------ worktrees
     def worktree_path(self, branch: str) -> Path:
-        return self.worktree_root / branch.replace("/", "__")
+        return self.worktree_root / branch.replace("/", _DIR_SEPARATOR)
 
     async def _list_worktrees(self) -> dict[str, Path]:
         """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
@@ -136,10 +189,10 @@ class GitService:
         paths: dict[str, Path] = {}
         current: Path | None = None
         for line in text.splitlines():
-            if line.startswith("worktree "):
-                current = Path(line[len("worktree "):])
-            elif line.startswith("branch refs/heads/") and current is not None:
-                paths[line[len("branch refs/heads/"):]] = current
+            if line.startswith(_WORKTREE_LINE):
+                current = Path(line[len(_WORKTREE_LINE):])
+            elif line.startswith(_BRANCH_LINE) and current is not None:
+                paths[line[len(_BRANCH_LINE):]] = current
         return paths
 
     async def worktrees(self) -> dict[str, Path]:
@@ -152,13 +205,13 @@ class GitService:
         seconds). Without the lock it can meet the few milliseconds in which git has written only part of a new
         entry and fails with "failed to read .git/worktrees/<id>/commondir"; that failure is retried, any other
         GitError is raised at once."""
-        for attempt in range(LIST_RETRIES):
+        for attempt in range(_LIST_RETRIES):
             try:
                 return await self._list_worktrees()
             except GitError as exc:
-                if "/worktrees/" not in str(exc) or attempt == LIST_RETRIES - 1:
+                if _PARTIAL_ENTRY not in str(exc) or attempt == _LIST_RETRIES - 1:
                     raise
-                await asyncio.sleep(0.05 * (attempt + 1))
+                await asyncio.sleep(_LIST_RETRY_DELAY * (attempt + 1))
         raise AssertionError("unreachable")  # the loop returns or raises
 
     async def worktree_of(self, branch: str) -> Path | None:
@@ -219,18 +272,19 @@ class GitService:
         """
         async with self.lock:
             await self.run("add", "-A", cwd=worktree)
-            merging = (await self.run("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree, check=False))[0] == 0
-            ref = "MERGE_HEAD" if merging else "HEAD"
+            merging = (await self.run("rev-parse", "-q", "--verify", _MERGE_HEAD, cwd=worktree, check=False))[0] == 0
+            ref = _MERGE_HEAD if merging else HEAD
             if protected:  # one diff for every protected path instead of one per path
                 changed = await self.out("diff", "--cached", "--name-only", ref, "--", *protected, cwd=worktree)
                 for path in changed.splitlines():
                     if path.strip():
-                        await self._restore(worktree, path.strip(), ref)
+                        log.warning("discarding a change to runtime-owned %s in %s", path.strip(), worktree)
+                        await self.restore_file(worktree, path.strip(), ref)
             code, _, _ = await self.run("diff", "--cached", "--quiet", cwd=worktree, check=False)
             if code == 0 and not merging:
                 return None
             await self.run("commit", "--no-verify", "-m", message, cwd=worktree, env=self.author_env(author))
-            return await self.out("rev-parse", "HEAD", cwd=worktree)
+            return await self.out("rev-parse", HEAD, cwd=worktree)
 
     async def changed_files(self, worktree: Path) -> list[str]:
         """Every path ``commit_all`` would commit from ``worktree`` right now: modified, deleted, renamed (both
@@ -250,14 +304,31 @@ class GitService:
                 i += 1
         return sorted(files)
 
-    async def _restore(self, worktree: Path, path: str, ref: str) -> None:
-        log.warning("discarding a change to runtime-owned %s in %s", path, worktree)
-        exists = (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
-        if exists:
+    async def untracked_files(self, worktree: Path) -> list[str]:
+        """The new files of ``worktree`` that git does not know and does not ignore."""
+        out = (await self.run("ls-files", "--others", "--exclude-standard", "-z", cwd=worktree))[1]
+        return sorted(name for name in out.split("\0") if name)
+
+    async def discard(self, worktree: Path, paths: list[str]) -> None:
+        """Undo the uncommitted change to each of ``paths``: a tracked file returns to its committed version, a
+        new one is removed."""
+        for path in paths:
+            await self.restore_file(worktree, path)
+
+    async def holds(self, worktree: Path, path: str, ref: str = HEAD) -> bool:
+        """True when ``ref``, as ``worktree`` resolves it, has ``path``."""
+        return (await self.run("cat-file", "-e", f"{ref}:{path}", cwd=worktree, check=False))[0] == 0
+
+    async def restore_file(self, worktree: Path, path: str, ref: str = HEAD) -> bool:
+        """Put ``path`` of ``worktree`` back to what ``ref`` holds, in the index and on disk: the version of
+        ``ref``, or no file when ``ref`` has none. Returns whether ``ref`` holds it."""
+        held = await self.holds(worktree, path, ref)
+        if held:
             await self.run("checkout", ref, "--", path, cwd=worktree)
         else:
             await self.run("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, cwd=worktree)
             (worktree / path).unlink(missing_ok=True)
+        return held
 
     # ------------------------------------------------------------------ merging
     async def merge(self, target: str, source: str, message: str) -> MergeResult:
@@ -273,7 +344,7 @@ class GitService:
             commit = await self.out_env(
                 RUNTIME_AUTHOR, "commit-tree", tree, "-p", target_head, "-p", source_head, "-m", message
             )
-            await self.run("update-ref", f"refs/heads/{target}", commit, target_head)
+            await self.run("update-ref", naming.branch_ref(target), commit, target_head)
             return MergeResult(merged=True, commit=commit)
 
     async def can_merge(self, target: str, source: str) -> MergeResult:
@@ -289,14 +360,17 @@ class GitService:
     async def _merge_tree(self, target: str, target_head: str, source: str, source_head: str
                           ) -> tuple[str | None, list[str]]:
         """``(tree, [])`` when the two heads merge cleanly, ``(None, conflicted paths)`` when not."""
-        code, stdout, _ = await self.run(
+        code, stdout, stderr = await self.run(
             "merge-tree", "--write-tree", "--name-only", "--no-messages", target_head, source_head, check=False
         )
         lines = stdout.splitlines()
-        if code == 1:
+        if code == 1 and lines:  # conflicts: the tree id, then the conflicted paths
             return None, [p for p in lines[1:] if p.strip()]
-        if code != 0 or not lines:
-            raise GitError(f"merge-tree failed for {target} <- {source}")
+        if code != 0 or not lines:  # also exit code 1 without a tree: a head that is "not something we can merge"
+            # what git said belongs in the error: "merge-tree failed" alone hid an unknown option for 81 failures
+            said = (stderr.strip() or stdout.strip()).splitlines()
+            raise GitError(f"merge-tree failed for {target} <- {source} (exit code {code})"
+                           + (f": {said[0][:_ERROR_LINE_MAX]}" if said else ""))
         return lines[0].strip(), []
 
     async def merge_into_worktree(self, worktree: Path, ref: str, author: str) -> list[str]:
@@ -322,7 +396,7 @@ class GitService:
         bad = []
         for p in paths:
             f = worktree / p
-            if f.exists() and CONFLICT_MARKER.search(f.read_text(encoding="utf-8", errors="replace")):
+            if f.exists() and _CONFLICT_MARKER.search(f.read_text(encoding="utf-8", errors="replace")):
                 bad.append(p)
         return bad
 
@@ -334,19 +408,19 @@ class GitService:
         """Commit one file onto ``branch`` without a working tree (runtime system commit)."""
         async with self.lock:
             head = await self.rev(branch)
-            fd, index = tempfile.mkstemp(prefix="adw-index-")
+            fd, index = tempfile.mkstemp(prefix=_INDEX_PREFIX)
             os.close(fd)
             os.unlink(index)
             env = {"GIT_INDEX_FILE": index, **self.author_env(*RUNTIME_AUTHOR)}
             try:
                 await self.run("read-tree", head, env=env)
                 blob = (await self.run("hash-object", "-w", "--stdin", input_text=content))[1].strip()
-                await self.run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+                await self.run("update-index", "--add", "--cacheinfo", f"{_FILE_MODE},{blob},{path}", env=env)
                 tree = (await self.run("write-tree", env=env))[1].strip()
                 if tree == await self.out("rev-parse", f"{head}^{{tree}}"):
                     return head
                 commit = (await self.run("commit-tree", tree, "-p", head, "-m", message, env=env))[1].strip()
-                await self.run("update-ref", f"refs/heads/{branch}", commit, head)
+                await self.run("update-ref", naming.branch_ref(branch), commit, head)
                 return commit
             finally:
                 if os.path.exists(index):
@@ -370,7 +444,7 @@ class GitService:
         code, stdout, _ = await self.run("grep", "-n", "-I", "-e", pattern, ref, "--", check=False)
         return stdout if code == 0 else ""
 
-    async def log(self, rev_range: str, limit: int = 30) -> str:
+    async def log(self, rev_range: str, limit: int = _LOG_LIMIT) -> str:
         return await self.out("log", "--oneline", f"-{limit}", rev_range)
 
     # ------------------------------------------------------------------ remote

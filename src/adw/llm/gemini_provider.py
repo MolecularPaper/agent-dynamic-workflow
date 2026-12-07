@@ -5,11 +5,16 @@ Not exercised against the live API in this repository's test-suite.
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import Any
 
 import httpx
 
 from adw.llm.base import (
+    REJECTED_CREDENTIAL_STATUSES,
+    SCOPE_MODEL,
+    STOP_END_TURN,
+    STOP_TOOL_USE,
     ChatMessage,
     Completion,
     CompletionRequest,
@@ -19,10 +24,12 @@ from adw.llm.base import (
     TokenUsage,
     ToolCall,
     TransientLLMError,
+    is_retryable_status,
     retry_after_from_text,
 )
 
-RETRYABLE = frozenset({408, 409, 429})
+_NO_QUOTA_TEXT = "limit: 0"  # in a 429 for a model the account's tier may not use at all
+_REJECTED_KEY_TEXTS = ("api key not valid", "api_key_invalid")  # in an error for a rejected key, whatever its status
 
 
 def classify_api_error(code: int, text: str) -> Exception | None:
@@ -31,15 +38,15 @@ def classify_api_error(code: int, text: str) -> Exception | None:
     A 429 names how long to wait (``retryDelay``); a free-tier quota of ``limit: 0`` means the account may not
     use that model at all, which no wait clears. 401/403 and a rejected key are the provider's, 404 the model's."""
     lowered = text.lower()
-    if code == 429:
-        if "limit: 0" in lowered:
-            return ProviderExhaustedError(text, scope="model")
+    if code == HTTPStatus.TOO_MANY_REQUESTS:
+        if _NO_QUOTA_TEXT in lowered:
+            return ProviderExhaustedError(text, scope=SCOPE_MODEL)
         return TransientLLMError(text, retry_after=retry_after_from_text(text))
-    if code in (401, 403) or "api key not valid" in lowered or "api_key_invalid" in lowered:
+    if code in REJECTED_CREDENTIAL_STATUSES or any(marker in lowered for marker in _REJECTED_KEY_TEXTS):
         return ProviderExhaustedError(text)
-    if code == 404:
-        return ProviderExhaustedError(text, scope="model")
-    if code in RETRYABLE or code >= 500:
+    if code == HTTPStatus.NOT_FOUND:
+        return ProviderExhaustedError(text, scope=SCOPE_MODEL)
+    if is_retryable_status(code):  # nothing besides the statuses every provider retries
         return TransientLLMError(text)
     return None
 
@@ -104,7 +111,7 @@ class GeminiProvider(LLMProvider):
         return Completion(
             text=resp.text or "" if not calls else "",
             tool_calls=calls,
-            stop_reason="tool_use" if calls else "end_turn",
+            stop_reason=STOP_TOOL_USE if calls else STOP_END_TURN,
             usage=TokenUsage(getattr(meta, "prompt_token_count", 0) or 0,
                              getattr(meta, "candidates_token_count", 0) or 0),
             raw=raw,

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
 
+from adw.config import ToolsConfig
 from adw.domain.org import Role
+from adw.errors import SetupError
 from adw.gitops import naming
 from adw.gitops.pr import parse_github_remote
-from adw.gitops.service import GitService
-from adw.tools.base import ToolAudit, ToolDenied
+from adw.gitops.service import GitError, GitService, git_version, require_git
+from adw.tools.base import ToolAudit, ToolBox, ToolDenied
 from adw.tools.fs import Sandbox, fs_tools
 from adw.tools.permissions import toolbox_for
 from tests.conftest import sh
@@ -78,6 +81,19 @@ async def test_only_workers_get_write_tools(git: GitService, repo: Path):
     for bad in ("rm -rf /", "python -c print(1); rm x", "pytest | cat"):
         with pytest.raises(ToolDenied):
             await worker.call("run_command", {"command": bad})
+    # what was asked for and how it ended is kept for the reviewer of the turn; file tools are not commands
+    assert worker.commands == [
+        {"command": "python -c print(42)", "outcome": "exit code 0"},
+        {"command": "rm -rf /", "outcome": "refused, not run: command not in the allow-list"},
+        {"command": "python -c print(1); rm x", "outcome": "refused, not run: shell operators are not allowed; pass a single command"},
+        {"command": "pytest | cat", "outcome": "refused, not run: shell operators are not allowed; pass a single command"}]
+    await worker.call("run_command", {"command": "python -c raise(SystemExit(3))"})
+    assert worker.commands[-1] == {"command": "python -c raise(SystemExit(3))", "outcome": "exit code 3"}
+
+
+def test_a_toolbox_runs_commands_with_the_configured_default_timeout_unless_told_otherwise():
+    default = inspect.signature(toolbox_for).parameters["command_timeout"].default
+    assert default == ToolsConfig().command_timeout
 
 
 async def test_gitread_restricts_refs(git: GitService):
@@ -102,6 +118,24 @@ def test_branch_names_never_collide():
             assert a == b or not b.startswith(a + "/"), f"{a} is a directory prefix of {b}"
     with pytest.raises(ValueError):
         naming.dept_branch("r1", "W1/Bad Name")
+
+
+def test_branch_names_and_their_refs_keep_their_form():
+    assert naming.run_prefix("r1") == "adw/r1/"
+    assert naming.base_branch("r1") == "adw/r1/_base"
+    assert naming.dept_branch("r1", "W1/develop") == "adw/r1/develop.w1/_dept"
+    assert naming.team_branch("r1", "W1/develop/core") == "adw/r1/develop.w1/core/_team"
+    assert naming.worker_branch("r1", "W1/develop/core/K1", "alice") == "adw/r1/develop.w1/core/alice.k1"
+    assert all(naming.base_branch(run).startswith(naming.BRANCH_NAMESPACE) for run in ("r1", "20261204-0001"))
+    for bad_run in ("Bad Run", "a..b", "x.lock", ""):
+        with pytest.raises(ValueError):
+            naming.dept_branch(bad_run, "W1/develop")
+    assert naming.branch_ref("adw/r1/_base") == "refs/heads/adw/r1/_base"
+    assert naming.branch_of("refs/heads/adw/r1/_base") == "adw/r1/_base"
+    assert naming.branch_of("refs/tags/v1") is None and naming.branch_of("adw/r1/_base") is None
+    assert naming.tracked_branch_of("refs/remotes/origin/feature/x", "origin") == "feature/x"
+    assert naming.tracked_branch_of("refs/remotes/upstream/main", "origin") is None
+    assert naming.tracked_branch_of("refs/heads/main", "origin") is None
 
 
 async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
@@ -200,7 +234,7 @@ def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
 
 
 async def test_commit_discards_worker_changes_to_the_configuration(git: GitService, repo: Path):
-    from adw.domain.org import RUNTIME_OWNED_PATHS
+    from adw.project import RUNTIME_OWNED_PATHS
 
     await git.commit_file("main", ".adw/config.yaml", "project: demo\n", "config")
     await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
@@ -280,3 +314,129 @@ async def test_pull_request_creation_is_idempotent_and_reports_github_errors():
     rejected = GitHubPullRequests("tok", transport=github([]))
     with pytest.raises(RuntimeError, match="A pull request already exists"):
         await rejected.create(remote, "adw/r1/_base", "main", "t", "b")
+
+
+def test_a_git_that_cannot_merge_is_refused_before_a_run_starts(repo: Path, monkeypatch):
+    """The third test run started on git 2.34 (Ubuntu 22.04): `merge-tree --write-tree` needs 2.38, and the first
+    merge failed an hour into the run. The version is checked when a runtime that will merge is built."""
+    assert git_version("git version 2.34.1") == (2, 34, 1)
+    assert git_version("git version 2.39.3 (Apple Git-146)") == (2, 39, 3)
+    assert git_version("git version 2.45.GIT") == (2, 45) and git_version("no version here") is None
+    require_git((2, 38))
+    require_git((2, 56, 1))
+    with pytest.raises(SetupError, match="git 2.34.1 is too old.*needs git 2.38"):
+        require_git((2, 34, 1))
+    with pytest.raises(SetupError, match="was not found"):
+        require_git(None, probe=False)
+
+    import adw.agents.factory as factory
+    from adw.messaging.memory_transport import InMemoryMessenger
+    from adw.project import init_project
+
+    init_project(repo)
+    monkeypatch.setattr(factory, "require_git", lambda: require_git((2, 34, 1)))
+    with pytest.raises(SetupError, match="too old"):
+        factory.build_runtime(repo, InMemoryMessenger())
+    # a runtime that only reads and posts messages (the standalone dashboard) never merges: it still starts
+    factory.build_runtime(repo, InMemoryMessenger(), require_providers=False)
+
+
+async def test_a_failing_merge_tree_says_what_git_said(git: GitService):
+    head = await git.rev("main")
+    with pytest.raises(GitError, match=r"merge-tree failed for a <- b \(exit code \d+\): .+"):
+        await git._merge_tree("a", head, "b", "0" * 40)
+
+
+async def test_undoing_a_change_leaves_the_file_and_the_index_as_committed(git: GitService, repo: Path):
+    """A committed file returns to its committed version whether its change is staged or not, and a new file
+    goes whether it is staged or not: ``GitService.discard`` and the ``revert_file`` tool leave the same state."""
+    committed = ["edited.py", "staged.py", "deleted.py", "removed.py"]
+    for name in committed:
+        (repo / name).write_text("x = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "files", cwd=repo)
+
+    def change() -> list[str]:
+        (repo / "edited.py").write_text("x = 2\n")  # changed, not staged
+        (repo / "staged.py").write_text("x = 3\n")
+        sh("git", "add", "staged.py", cwd=repo)  # changed and staged
+        (repo / "deleted.py").unlink()  # deleted, not staged
+        sh("git", "rm", "-q", "removed.py", cwd=repo)  # deleted and staged
+        (repo / "new.py").write_text("n = 1\n")  # new, not staged
+        (repo / "added.py").write_text("a = 1\n")
+        sh("git", "add", "added.py", cwd=repo)  # new and staged
+        return [*committed, "new.py", "added.py"]
+
+    def as_committed() -> bool:
+        return (sh("git", "status", "--porcelain", cwd=repo) == ""
+                and all((repo / name).read_text() == "x = 1\n" for name in committed)
+                and not (repo / "new.py").exists() and not (repo / "added.py").exists())
+
+    await git.discard(repo, [*change(), "never.py"])  # a path that is neither committed nor there is passed over
+    assert as_committed()
+
+    box = ToolBox("wkr:x", fs_tools(repo, writable=True))
+    answers = [await box.call("revert_file", {"path": path}) for path in change()]
+    assert [answer.split()[0] for answer in answers] == ["reverted"] * 4 + ["removed"] * 2
+    assert as_committed()
+    assert "does not exist" in await box.call("revert_file", {"path": "never.py"})
+
+
+async def test_a_file_is_restored_to_what_the_given_commit_holds(git: GitService, repo: Path):
+    """``restore_file`` brings back the version of the commit it is given, removes a file that commit does not
+    hold, and says which of the two it did. ``holds`` answers the same question without changing anything."""
+    (repo / "kept.py").write_text("v = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "first", cwd=repo)
+    first = await git.rev("HEAD")
+    (repo / "kept.py").write_text("v = 2\n")
+    (repo / "later.py").write_text("n = 1\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "second", cwd=repo)
+
+    assert await git.holds(repo, "kept.py") and await git.holds(repo, "later.py")
+    assert await git.holds(repo, "kept.py", first) and not await git.holds(repo, "later.py", first)
+    assert not await git.holds(repo, "never.py")
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+
+    assert await git.restore_file(repo, "kept.py", first) is True
+    assert await git.restore_file(repo, "later.py", first) is False
+    assert (repo / "kept.py").read_text() == "v = 1\n" and not (repo / "later.py").exists()
+    assert sh("git", "diff", "--cached", "--name-status", cwd=repo).split() == ["M", "kept.py", "D", "later.py"]
+
+    assert await git.restore_file(repo, "kept.py") and await git.restore_file(repo, "later.py")
+    assert (repo / "kept.py").read_text() == "v = 2\n" and (repo / "later.py").read_text() == "n = 1\n"
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+
+
+async def test_a_failed_git_command_carries_what_git_said(git: GitService, repo: Path):
+    with pytest.raises(GitError, match=r"git checkout no-such-branch failed \(\d+\): ") as failure:
+        await git.run("checkout", "no-such-branch", cwd=repo)
+    said = failure.value.said
+    assert "no-such-branch" in said and str(failure.value).endswith(said)
+    assert GitError("not from a command").said == ""
+
+
+async def test_revert_file_undoes_through_the_git_service_of_the_run(git: GitService, repo: Path, monkeypatch):
+    """The worker's file tools undo a change through the ``GitService`` the toolbox was built with; a git failure
+    reaches the model in git's own words and the file stays."""
+    restored: list[tuple[Path, str]] = []
+    restore_file = git.restore_file
+
+    async def recording(worktree: Path, path: str, ref: str = "HEAD") -> bool:
+        restored.append((worktree, path))
+        return await restore_file(worktree, path, ref)
+
+    monkeypatch.setattr(git, "restore_file", recording)
+    worker = toolbox_for(Role.WORKER, "wkr:d/t/w", git=git, run="r1", base_branch="main", worktree=repo)
+    (repo / "README.md").write_text("# changed\n")
+    assert await worker.call("revert_file", {"path": "README.md"}) == "reverted README.md to the committed version"
+    assert restored == [(repo.resolve(), "README.md")] and (repo / "README.md").read_text() == "# demo\n"
+
+    async def failing(worktree: Path, path: str, ref: str = "HEAD") -> bool:
+        raise GitError("git rm failed (128): fatal: index is locked", "fatal: index is locked")
+
+    monkeypatch.setattr(git, "restore_file", failing)
+    (repo / "new.py").write_text("n = 1\n")
+    assert await worker.call("revert_file", {"path": "new.py"}) == "error: fatal: index is locked"
+    assert (repo / "new.py").exists()

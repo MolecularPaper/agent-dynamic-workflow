@@ -41,6 +41,10 @@ class ReviewDecision(BaseModel):
     verdict: Verdict = Field(description="APPROVE, FEEDBACK (revise the same work) or REJECT (discard and redo)")
     comments: str
     required_changes: list[str] = Field(default_factory=list)
+    add_paths: list[str] = Field(default_factory=list, description=(
+        "Only when you send a worker's task back (FEEDBACK or REJECT): files or directories outside the paths of the task that "
+        "the worker has to change to do what you ask. The runtime refuses a submission that changes anything "
+        "outside the paths of its task; a path listed here is added to them."))
 
 
 class WorkOrderSpec(BaseModel):
@@ -147,6 +151,10 @@ class ArbitrationDecision(BaseModel):
     instructions: str = Field(description=(
         "revise/redo: the concrete, complete steps that end the disagreement. accept: the open issues you accept"))
     rationale: str = ""
+    add_paths: list[str] = Field(default_factory=list, description=(
+        "Only when you send a worker's task back (revise or redo): files or directories outside the paths of the task that "
+        "the worker has to change to do what you ask. The runtime refuses a submission that changes anything "
+        "outside the paths of its task; a path listed here is added to them."))
 
 
 class WorkerResult(BaseModel):

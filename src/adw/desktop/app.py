@@ -16,13 +16,19 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from adw.config import SetupError
+from adw.config import DASHBOARD_HOST, DASHBOARD_PORT
 from adw.desktop.controller import AppController
+from adw.errors import SetupError
 from adw.logging_setup import configure_stderr
-from adw.project import init_project
+from adw.project import init_project, is_git_root
 
-DEFAULT_PORT = 8765
-TITLE = "ADW 관리자 대시보드"
+_TITLE = "ADW 관리자 대시보드"
+_WINDOW_SIZE = (1360, 900)  # width and height of the window when it opens, in pixels
+_WINDOW_MIN_SIZE = (900, 600)
+_START_TIMEOUT = 60  # seconds the server and the controller may take to start
+_SHUTDOWN_TIMEOUT = 30  # seconds the controller may take to stop the runtime after the window closes
+_SERVER_STOP_TIMEOUT = 10  # seconds the dashboard server may take to stop
+_LOOP_JOIN_TIMEOUT = 5  # seconds waited for the event loop's thread to end
 
 
 def _webview():
@@ -38,12 +44,12 @@ def _webview():
     return webview
 
 
-def build_server(controller: AppController, port: int):
+def _build_server(controller: AppController, port: int):
     from adw.dashboard.server import DashboardServer
 
     # The remembered (or --project) project is known before any runtime exists: settings and secrets must
     # open right away, e.g. to enter the key a failed auto-start is missing.
-    server = DashboardServer(None, host="127.0.0.1", port=port, live=False, controller=controller,
+    server = DashboardServer(None, host=DASHBOARD_HOST, port=port, live=False, controller=controller,
                              project_root=controller.project)
     controller.server = server
     return server
@@ -52,13 +58,13 @@ def build_server(controller: AppController, port: int):
 async def start_all(controller: AppController, port: int) -> str:
     """Start the HTTP server (falling back to a free port when the configured one is taken) and, when a
     project is remembered, the runtime."""
-    server = build_server(controller, port)
+    server = _build_server(controller, port)
     try:
         url = await server.start()
     except SetupError:
         if port == 0:
             raise
-        server = build_server(controller, 0)
+        server = _build_server(controller, 0)
         url = await server.start()
     controller.export_secrets()
     if controller.project is not None:
@@ -85,29 +91,30 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
     thread = threading.Thread(target=loop.run_forever, name="adw-loop", daemon=True)
     thread.start()
     try:
-        url = asyncio.run_coroutine_threadsafe(start_all(controller, port), loop).result(timeout=60)
+        url = asyncio.run_coroutine_threadsafe(start_all(controller, port), loop).result(timeout=_START_TIMEOUT)
     except Exception as exc:  # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)
         loop.call_soon_threadsafe(loop.stop)
         return 1
-    window = webview.create_window(TITLE, url, width=1360, height=900, min_size=(900, 600))
+    window = webview.create_window(_TITLE, url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
     controller.window = window
     webview.start()  # blocks until the window is closed
     controller.window = None
     try:
-        asyncio.run_coroutine_threadsafe(controller.shutdown(), loop).result(timeout=30)
-        asyncio.run_coroutine_threadsafe(controller.server.stop(), loop).result(timeout=10)
+        asyncio.run_coroutine_threadsafe(controller.shutdown(), loop).result(timeout=_SHUTDOWN_TIMEOUT)
+        asyncio.run_coroutine_threadsafe(controller.server.stop(), loop).result(timeout=_SERVER_STOP_TIMEOUT)
     except Exception as exc:  # noqa: BLE001
         print(f"shutdown: {exc}", file=sys.stderr)
     loop.call_soon_threadsafe(loop.stop)
-    thread.join(timeout=5)
+    thread.join(timeout=_LOOP_JOIN_TIMEOUT)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"loopback port (default {DEFAULT_PORT}; 0 = any free port)")
+    parser.add_argument("--port", type=int, default=DASHBOARD_PORT,
+                        help=f"loopback port (default {DASHBOARD_PORT}; 0 = any free port)")
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
     parser.add_argument("--verbose", "-v", action="store_true")
@@ -119,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     controller.export_secrets()  # saved keys are in effect (and shown as set) before any runtime starts
     if args.project is not None:
         root = args.project.expanduser().resolve()
-        if not (root / ".git").exists():
+        if not is_git_root(root):
             print(f"error: {root} is not a git repository root", file=sys.stderr)
             return 2
         controller.project = root

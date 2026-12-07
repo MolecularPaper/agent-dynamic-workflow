@@ -33,18 +33,19 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
+import preflight  # noqa: E402
 import report  # noqa: E402
-from lib import iso, now, run, scrub  # noqa: E402
+from lib import PAUSE, iso, look_criteria, now, pause_in_force, run, scrub  # noqa: E402
 
 DASHBOARD = os.environ.get("ADW_DASHBOARD", "http://127.0.0.1:8765")
 HOME = Path(os.environ.get("T3_HOME", Path.home() / "adw-test3"))
 SUBSCRIPTION_PROVIDERS = {"anthropic"}  # billed by a plan, not per call: outside the API spend cap
 STARTUP_WINDOW = 240  # seconds a started runtime gets to restore its ledger and open the dashboard port
 MAX_PUBLISH_BYTES = 95 * 1024 * 1024  # GitHub refuses files of 100 MB; a larger archive is reported, not pushed
+RESUMED = "resumed.json"   # pauses that are over and not yet in the state file: the next tick records them
+LOOK = "화면 확인"          # the name of the gate's visual step (gate.look_command)
 
 
 class Dashboard:
@@ -77,6 +78,59 @@ class Dashboard:
 
 
 # ---------------------------------------------------------------------------- decisions (no I/O)
+def set_pause(home: Path, reason: str, keep_running: bool) -> dict:
+    """Write the marker. No lock is taken: a tick that is running reads the marker before it starts a run, gates
+    or merges, so a pause holds from this moment whatever that tick was doing."""
+    path = home / "watchdog" / PAUSE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    marker = {"at": (pause_in_force(home) or {}).get("at") or iso(), "reason": reason,
+              "runtime": "running" if keep_running else "stopped"}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(marker, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return marker
+
+
+def end_pause(home: Path) -> dict | None:
+    """Remove the marker and leave the pause that ended for the next tick to record (None when not paused)."""
+    marker = pause_in_force(home)
+    if marker is None:
+        return None
+    done_path = home / "watchdog" / RESUMED
+    try:
+        done = json.loads(done_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        done = []
+    ended = {"from": marker.get("at"), "to": iso(), "reason": marker.get("reason"), "runtime": marker.get("runtime")}
+    tmp = done_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps([*(done if isinstance(done, list) else []), ended], ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(done_path)
+    (home / "watchdog" / PAUSE).unlink(missing_ok=True)
+    return ended
+
+
+def operator_pause(home: Path, serve: str, *, pause: str | None, keep_running: bool, resume: bool) -> str | None:
+    """Apply ``--pause REASON [--keep-running]`` or ``--resume`` before the tick; returns what to say when a tick
+    is already running (None when neither option was given). The tick that follows writes the report and, after
+    a resume, starts the runtime again."""
+    if pause is not None:
+        marker = set_pause(home, pause, keep_running)
+        print(f"paused since {marker['at']} ({marker['runtime']}): {marker['reason']}")
+        if not keep_running:
+            code, out = run([serve, "stop"], timeout=300)
+            print(out.strip() or f"serve.sh stop: exit code {code}")
+        return "a tick is running: it reads the pause before it starts a run, gates or merges; its report follows"
+    if resume:
+        ended = end_pause(home)
+        print(f"the pause since {ended['from']} is over ({ended['reason']})" if ended else "the test was not paused")
+        # Started here, not left to the tick: on 2026-11-22 the timer's tick held the lock when the operator
+        # resumed, this call returned, and the runtime stayed down until it was started by hand.
+        code, out = run([serve, "start"], timeout=300)
+        print(out.strip() or f"serve.sh start: exit code {code}")
+        return "a tick is running: the runtime was started here, the next tick goes on"
+    return None
+
+
 def window_end(state: dict, days: float) -> datetime | None:
     try:
         return datetime.fromisoformat(str(state.get("started_at"))) + timedelta(days=days) if state.get("started_at") else None
@@ -84,16 +138,33 @@ def window_end(state: dict, days: float) -> datetime | None:
         return None
 
 
+def listed_commands(plan: dict, milestone_id: str) -> str:
+    return "\n".join(f"- `{c['local']}`" for c in gate.acceptance_commands(plan, milestone_id) if c["local"])
+
+
+def look_section(plan: dict, milestone_id: str) -> str:
+    """What the run is told about the visual check ("" when the plan has no screen criteria): the pictures, the
+    criteria, and that its own Workers can look."""
+    criteria = look_criteria(plan, milestone_id)
+    if not criteria:
+        return ""
+    pictures = ", ".join(f"`{p['file']}`" + (f"({p['caption']})" if p.get("caption") else "")
+                         for p in (plan.get("look") or {}).get("pictures") or [])
+    return ("\n화면 기준(그림을 보고 판정): 위 명령이 모두 통과하면, 그 명령이 만든 그림 " + pictures + " 을 모델이 직접 보고 아래 기준과 "
+            "대조한다. 분명히 어긋난 기준이 하나라도 있으면 병합하지 않고, 모델이 그림에서 본 것과 어긋난 기준을 지시로 하는 보완 run 을 "
+            "시작한다. \"빈 화면이 아니다\"는 화면이 올바르다는 증거가 아니다. Worker 는 `view_image` 도구로 그림을 직접 볼 수 있다. 화면을 "
+            "그리는 코드를 만들거나 고친 작업, 그것을 검증하는 작업은 그림을 직접 보고, 본 것을 제출 요약에 적는다.\n"
+            + "\n".join(f"{i}. {c}" for i, c in enumerate(criteria, 1)) + "\n")
+
+
 def instruction_for(plan: dict, milestone: dict) -> str:
-    """The directive of a milestone run: its goal, the rules every milestone shares, and the commands that will
-    decide whether its branch is merged (the same ones the gate runs)."""
-    commands = gate.acceptance_commands(plan, milestone["id"])
-    listed = "\n".join(f"- `{c['local']}`" for c in commands)
+    """The directive of a milestone run: its goal, the rules every milestone shares, and what will decide whether
+    its branch is merged: the commands the gate runs and what must be on the screen."""
     return (f"[{milestone['id']}] {milestone.get('title', '')}\n\n{milestone['goal'].strip()}\n\n"
             f"{(plan.get('common') or '').strip()}\n\n"
             "수락 기준(기계 검사): 이 run 의 결과 브랜치를 깨끗한 체크아웃에서 받아 아래 명령을 순서대로 실행한다. 모든 명령의 종료 코드가 "
             "0 이어야 기준 브랜치에 병합된다. 하나라도 실패하면 병합하지 않고 실패한 명령과 출력을 지시로 하는 보완 run 을 시작한다.\n"
-            f"{listed}\n")
+            f"{listed_commands(plan, milestone['id'])}\n{look_section(plan, milestone['id'])}")
 
 
 def fix_instruction(plan: dict, milestone: dict, result: dict, unresolved: list[str]) -> str:
@@ -104,14 +175,18 @@ def fix_instruction(plan: dict, milestone: dict, result: dict, unresolved: list[
     failed = gate.failures(result)
     if result.get("problem"):
         parts.append(f"병합 게이트를 시작하지 못했다: {result['problem']}")
-    if failed:
+    commands = [r for r in failed if r["name"] != LOOK]
+    if commands:
         parts.append("병합 게이트에서 실패한 명령(깨끗한 체크아웃에서 실행, 종료 코드와 출력 끝부분):")
-        parts += [f"$ {r['run']}\n종료 코드 {r['exit_code']}\n{r['output'][-1500:].strip()}" for r in failed]
+        parts += [f"$ {r['run']}\n종료 코드 {r['exit_code']}\n{r['output'][-1500:].strip()}" for r in commands]
+    parts += ["병합 게이트의 화면 확인에서 불합격했다. 수락 명령이 만든 그림을 모델이 직접 보고 화면 기준과 대조한 결과다. 그림이 기준대로 "
+              "보이도록 고친다. 고친 뒤에는 Worker 가 `view_image` 로 그림을 직접 보고 확인한다.\n" + r["output"][-3000:].strip()
+              for r in failed if r["name"] == LOOK]
     if unresolved:
         parts.append("Director 가 검토 한도에서 미해결 사항을 남기고 닫은 작업 지시서가 있다. 각 지시서의 미해결 사항을 해소한다:\n"
                      + "\n".join(f"- {u}" for u in unresolved))
-    listed = "\n".join(f"- `{c['local']}`" for c in gate.acceptance_commands(plan, milestone["id"]))
-    parts.append(f"{(plan.get('common') or '').strip()}\n\n수락 기준(기계 검사, 모두 종료 코드 0):\n{listed}")
+    parts.append(f"{(plan.get('common') or '').strip()}\n\n수락 기준(기계 검사, 모두 종료 코드 0):\n"
+                 f"{listed_commands(plan, milestone['id'])}\n{look_section(plan, milestone['id'])}".rstrip())
     return "\n\n".join(parts) + "\n"
 
 
@@ -168,8 +243,32 @@ class Watchdog:
             self.log("state.json is not an object; left untouched for the operator, this tick does nothing")
             return False
         for key, default in (("started_at", None), ("finished", False), ("milestones", {}), ("restarts", 0),
-                             ("redelivered", []), ("reports", 0), ("fingerprint", None), ("reported_commit", None)):
+                             ("redelivered", []), ("reports", 0), ("fingerprint", None), ("reported_commit", None),
+                             ("attempts", []), ("pauses", []), ("paused", None)):
             self.state.setdefault(key, default)
+        return True
+
+    def pause(self) -> dict | None:
+        """The operator's pause as this tick finds it; the state file carries it into the reports. Pauses that
+        ended since the last tick are recorded first."""
+        done_path = self.dir / RESUMED
+        if done_path.exists() and not self.dry_run:
+            try:
+                done = json.loads(done_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                done = []
+            self.state["pauses"] += [d for d in done if isinstance(d, dict)] if isinstance(done, list) else []
+            done_path.unlink(missing_ok=True)
+        self.state["paused"] = pause_in_force(self.home)
+        return self.state["paused"]
+
+    def held(self, what: str) -> bool:
+        """True while the operator's pause is in force. Read again at each step that cannot be taken back: the
+        pause may have been set while this tick was building a report or gating."""
+        marker = pause_in_force(self.home)
+        if marker is None:
+            return False
+        self.log(f"paused by the operator since {marker.get('at')}: {what} ({marker.get('reason')})")
         return True
 
     def save(self) -> None:
@@ -202,6 +301,35 @@ class Watchdog:
         self.alerts.append(f"런타임이 {STARTUP_WINDOW}초 안에 응답하지 않습니다. 호스트의 serve 로그를 확인해야 합니다.")
         return False
 
+    # ----- 1b. starting over
+    def restart(self, rows: dict[str, dict], reason: str) -> bool:
+        """Start the test again from the first milestone with a new window (``--restart REASON``): the runs of
+        this start are cancelled, what was started is kept as a closed attempt, and the rest of this tick starts
+        the first milestone on the base branch. The report numbers go on; the test keeps its number. Refused once
+        a milestone is merged: the base branch then holds work that starting over would build on."""
+        merged = [m for m, record in self.state["milestones"].items() if record.get("merged")]
+        if merged:
+            self.alerts.append(f"다시 시작하지 않았습니다: {', '.join(merged)} 이 이미 기준 브랜치에 병합되어 있습니다. "
+                               "기준 브랜치를 어떻게 할지 운영자가 먼저 정해야 합니다.")
+            self.log(f"restart refused: {merged} already merged into {self.plan['base_branch']}")
+            return False
+        runs: list[str] = []
+        for milestone_id, record in self.state["milestones"].items():
+            for run_id in [*record.get("previous_runs", []), *([record["run"]] if record.get("run") else [])]:
+                runs.append(run_id)
+                row = rows.get(run_id)
+                if row is not None and row.get("state") not in ("finished", "cancelled"):
+                    self.log(f"restart: cancelling {run_id} ({milestone_id}, {row.get('state')})")
+                    if not self.dry_run:
+                        self.dash.call(f"/api/runs/{run_id}/cancel", {})
+        self.state["attempts"].append({"started_at": self.state.get("started_at"), "ended_at": iso(), "reason": reason,
+                                       "runs": runs})
+        self.state.update({"started_at": None, "finished": False, "milestones": {}, "redelivered": []})
+        for key in ("finished_at", "final_report"):
+            self.state.pop(key, None)
+        self.log(f"restart: start {len(self.state['attempts'])} is closed ({reason}); the test starts again with a new window")
+        return True
+
     # ----- 2. budget questions
     def approve_budgets(self, rows: dict[str, dict]) -> None:
         asking = [r for r in rows.values() if (r.get("open_question") or {}).get("kind") == "budget"]
@@ -228,7 +356,8 @@ class Watchdog:
     # ----- 3. undeliverable messages
     def redeliver(self, rows: dict[str, dict]) -> None:
         for row in rows.values():
-            if not row.get("dead_letters"):
+            # a run that is over keeps its dead letters in the ledger: sending them again serves nobody
+            if not row.get("dead_letters") or row.get("state") in ("cancelled", "finished"):
                 continue
             detail = self.dash.call(f"/api/runs/{row['run']}") or {}
             for message in detail.get("dead_letter_rows", []):
@@ -251,6 +380,20 @@ class Watchdog:
                 return milestone, record
         return None
 
+    def not_ready(self) -> list[str]:
+        """Why no run may be started on this host now ([] when it may). The first start on the test host ran for
+        an hour on a git that could not merge: a run is started only where the checks have passed."""
+        problems = preflight.quick()
+        if self.plan.get("require_preflight"):
+            result = preflight.stored(self.home)
+            if result is None:
+                problems.append(f"이 호스트에서 사전 점검을 실행한 기록이 없습니다. 조치: python3 {Path(preflight.__file__).name} --rehearsal")
+            elif not result.get("passed") or not result.get("rehearsal"):
+                failed = [c["name"] for c in result.get("checks", []) if c.get("required") and not c.get("ok")]
+                problems.append("사전 점검을 통과하지 못했습니다" + (f"({', '.join(failed)})" if failed else "(리허설을 실행하지 않음)")
+                                + f". 조치: {self.home / preflight.RESULT} 의 조치를 수행한 뒤 사전 점검을 다시 실행합니다")
+        return problems
+
     def advance(self, rows: dict[str, dict], over: bool) -> None:
         current = self.active()
         if current is None:
@@ -267,6 +410,13 @@ class Watchdog:
                     self.log(f"git fetch of the base failed ({code}): {out.strip()[-200:]}; the run waits for the next tick")
                     return
             text = record.get("fix_instruction") or instruction_for(self.plan, milestone)
+            blocked = self.not_ready()
+            if blocked:
+                self.log(f"{milestone['id']}: no run is started: {' | '.join(blocked)}")
+                self.alerts += [f"{milestone['id']}: run 을 시작하지 않았습니다. {problem}" for problem in blocked]
+                return
+            if self.held(f"{milestone['id']}: no run is started"):
+                return
             self.log(f"{milestone['id']}: starting a run on {base}")
             if self.dry_run:
                 return
@@ -275,6 +425,7 @@ class Watchdog:
                 record["run"] = answer["run"]
                 record.pop("fix_instruction", None)
                 self.state["started_at"] = self.state["started_at"] or iso()
+                self.save()  # a tick that dies while it writes its report must not start this milestone twice
             return
         row = rows.get(run_id)
         if row is None:
@@ -289,7 +440,7 @@ class Watchdog:
             self.alerts.append(f"{milestone['id']}: run {run_id} 이 배달 실패 메시지만 남기고 멈췄습니다.")
         if row.get("state") == "stalled":
             self.alerts.append(f"{milestone['id']}: run {run_id} 에 처리할 메시지가 하나도 없습니다(메시지 유실). 운영자 확인이 필요합니다.")
-        if row.get("state") != "finished":
+        if row.get("state") != "finished" or self.held(f"{milestone['id']}: the finished run {run_id} is not gated"):
             return
         self.judge(milestone, record, row)
 
@@ -306,10 +457,23 @@ class Watchdog:
         unresolved = list(row.get("unresolved_work_orders") or []) if self.plan.get("gate_requires_resolved", True) else []
         record["gate"] = {"at": result["at"], "commit": result.get("commit"), "passed": result["passed"],
                           "failed": [r["name"] for r in gate.failures(result)], "unresolved": unresolved}
+        if self.held(f"{milestone['id']}: the gate result of {run_id} is not acted on"):
+            record.pop("gate", None)  # the branch is gated again after the pause, by the rules in force then
+            self.gate_result = None
+            return
+        waiting = gate.undecided(result)
+        if waiting:
+            # no verdict is not a failure: nothing is ordered to be fixed, the branch is gated again at the next tick
+            record["gate"]["undecided"] = waiting
+            self.alerts.append(f"{milestone['id']}: 병합 게이트의 {', '.join(waiting)} 단계가 판정을 내지 못했습니다(모델을 호출하지 못함). "
+                               "병합하지 않았고 보완 run 도 시작하지 않았습니다. 다음 tick 에 다시 검사합니다.")
+            self.log(f"{milestone['id']}: gate without a verdict ({waiting}); gated again at the next tick")
+            return
         if result["passed"] and not unresolved:
             merged = self.merge(ref, f"{milestone['id']}: {milestone.get('title', '')} (ADW run {run_id})")
             if merged:
                 record.update({"merged": True, "merged_commit": merged, "merged_at": iso()})
+                self.save()
                 self.log(f"{milestone['id']}: merged into {self.plan['base_branch']} at {merged[:12]}")
                 self.publish_builds(milestone["id"], Path(result["tree"]) / "dist")
             return
@@ -451,13 +615,28 @@ class Watchdog:
         self.state.update({"reports": number, "fingerprint": mark, "reported_commit": head or self.state.get("reported_commit")})
 
     # ----- one tick
-    def tick(self, force_report: bool = False) -> int:
+    def tick(self, force_report: bool = False, restart: str | None = None) -> int:
         if not self.load():
             return 1
-        if self.state["finished"] and not force_report:
+        if self.state["finished"] and not force_report and restart is None:
             self.log("the test is finished; nothing to do")
             return 0
-        if not self.state["finished"] and not self.ensure_serve():
+        pause = self.pause()
+        if pause is not None and not self.state["finished"]:
+            stopped = pause.get("runtime") != "running"
+            self.alerts.append(f"운영자가 {pause.get('at')} 부터 테스트를 일시정지했습니다. 사유: {pause.get('reason')}. "
+                               + ("런타임을 내렸고 조직은 일하지 않습니다. " if stopped else "조직은 계속 일합니다. ")
+                               + "재개할 때까지 run 시작, 병합 게이트, 병합을 하지 않습니다.")
+            if restart is not None:
+                self.log("restart refused: the test is paused by the operator (--resume first)")
+                restart = None
+            if stopped:
+                # the runtime is down on purpose: it is not started, and nothing of a run is touched
+                overview = self.dash.overview() or {"runs": []}
+                self.write_report({r["run"]: r for r in overview["runs"] if isinstance(r, dict) and r.get("run")}, force=force_report)
+                self.save()
+                return 0
+        if (not self.state["finished"] or restart is not None) and not self.ensure_serve():
             # The one state that needs a person must not be the one state nothing is reported in: the alert of
             # ensure_serve lives in this process only, and the log is uploaded with a report. It is written when
             # the runtime goes down (the fingerprint changes) and not again on every tick it stays down.
@@ -468,12 +647,15 @@ class Watchdog:
         rows = {r["run"]: r for r in overview["runs"] if isinstance(r, dict) and r.get("run")}
         for branch, why in ((overview.get("health") or {}).get("ledger_mirror") or {}).get("held", {}).items():
             self.alerts.append(f"원장 미러가 {branch} 를 올리지 않고 있습니다: {why}")
+        if restart is not None and self.restart(rows, restart):
+            force_report = True
         if not self.state["finished"]:
             self.approve_budgets(rows)
             self.redeliver(rows)
             end = window_end(self.state, float(self.plan.get("days", 14)))
             over = end is not None and now() >= end
-            self.advance(rows, over)
+            if pause is None:
+                self.advance(rows, over)
             if over:
                 self.finish(rows)
             elif self.active() is None:
@@ -498,17 +680,29 @@ def main() -> int:
     ap.add_argument("--game-dir", type=Path, default=HOME / "game")
     ap.add_argument("--serve", default=str(Path(__file__).with_name("serve.sh")))
     ap.add_argument("--once-report", action="store_true", help="write a progress report now, whatever changed")
+    ap.add_argument("--restart", metavar="REASON",
+                    help="start the test again from the first milestone with a new window; REASON goes into the reports")
+    ap.add_argument("--pause", metavar="REASON",
+                    help="the operator fixes something: stop the runtime; no run is started, gated or merged until --resume")
+    ap.add_argument("--keep-running", action="store_true",
+                    help="with --pause: leave the runtime up (the organization works on; only starting, gating and merging wait)")
+    ap.add_argument("--resume", action="store_true", help="end the operator's pause and go on")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    plan = yaml.safe_load(args.plan.read_text(encoding="utf-8"))
+    if args.resume and args.pause is not None:
+        ap.error("--pause and --resume exclude each other")
+    plan = gate.load_plan(args.plan)
     (HOME / "watchdog").mkdir(parents=True, exist_ok=True)
+    busy = operator_pause(HOME, args.serve, pause=args.pause, keep_running=args.keep_running, resume=args.resume) \
+        or "a previous tick is still running; skipping this one"
     lock = (HOME / "watchdog" / "watchdog.lock").open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print("a previous tick is still running; skipping this one")
-        return 1
-    return Watchdog(plan, home=HOME, game_dir=args.game_dir, serve=args.serve, dry_run=args.dry_run).tick(args.once_report)
+        print(busy)
+        return 0 if args.pause is not None or args.resume else 1
+    dog = Watchdog(plan, home=HOME, game_dir=args.game_dir, serve=args.serve, dry_run=args.dry_run)
+    return dog.tick(args.once_report or args.pause is not None or args.resume, restart=args.restart)
 
 
 if __name__ == "__main__":
