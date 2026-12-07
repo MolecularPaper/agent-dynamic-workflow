@@ -181,7 +181,7 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
     if colour == _TRUECOLOUR_ALPHA:
         return width, height, _interleave(pixels[0::4], pixels[1::4], pixels[2::4])
     if colour == _INDEXED:
-        table = palette + bytes(_PALETTE_BYTES - len(palette))
+        table = (palette + bytes(_PALETTE_BYTES))[:_PALETTE_BYTES]  # a full palette, whatever length the file gave
         return width, height, _interleave(pixels.translate(table[0::3]), pixels.translate(table[1::3]), pixels.translate(table[2::3]))
     grey = pixels if colour == _GREY else pixels[0::2]
     return width, height, _interleave(grey, grey, grey)
