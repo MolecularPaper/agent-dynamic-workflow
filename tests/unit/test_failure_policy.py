@@ -253,6 +253,48 @@ async def test_a_worker_that_delivers_nothing_acceptable_does_not_stop_the_run(r
     await rt.stop()
 
 
+async def test_unfinished_work_keeps_a_change_inside_a_path_the_reviewer_added_to_the_task(repo):
+    """The paths that bind unfinished work are those that bind a submission: a path a reviewer added with its
+    FEEDBACK is the Worker's to change, so what the Worker did there is committed and not undone."""
+    rt, messenger, ctx = await staffed(repo)
+    rt.cfg.workflow.max_handler_attempts, rt.cfg.workflow.ownership = 2, "enforce"
+    rt.handlers["ldr"] = Failing()
+    worker = rt.handlers["wkr"]
+    me, leader, item = "wkr:develop/core/alice", "ldr:develop/core", "W1/develop/core/K1"
+
+    async def first_round(env):
+        return None  # the round before the review is not what is looked at here
+
+    async def never_accepted(env):
+        tree = await rt.git.ensure_worktree(env.branch)
+        (tree / "docs" / "qa").mkdir(parents=True, exist_ok=True)
+        (tree / "docs" / "qa" / "REPORT.md").write_text("# report\n")  # inside the paths of the task
+        (tree / "notes.txt").write_text("as the review asked\n")  # inside the path the review added
+        rt.audit.record(me, "write_file", "notes.txt")
+        (tree / "README.md").write_text("# changed by the worker\n")  # outside both
+        raise AgentError(f"{me} did not submit a valid result")
+
+    worker.execute = first_round
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    await rt.git.create_branch(branch, ctx.work_branch)
+    await rt.send("r1", MsgType.TASK, leader, me, work_item=item, branch=branch,
+                  payload={"instructions": "write the report", "kind": "work", "paths": ["docs/qa/REPORT.md"]})
+    await rt.idle()
+    worker.execute = never_accepted
+    review = await rt.send("r1", MsgType.REVIEW, leader, me, work_item=item, branch=branch,
+                           payload={"verdict": "FEEDBACK", "comments": "record the result in notes.txt as well",
+                                    "add_paths": ["notes.txt"]})
+    await rt.idle()
+    view = await view_of(messenger)
+    submission = view.last(MsgType.SUBMISSION, work_item=item)
+    assert submission is not None and submission.reply_to == review.id and submission.payload["outcome"] == "incomplete"
+    assert (await rt.git.out("show", "--name-only", "--format=", submission.payload["commit"])).split() == \
+        ["docs/qa/REPORT.md", "notes.txt"]
+    assert "undid changes outside the paths of the task: ['README.md']" in submission.payload["notes"]
+    assert (await rt.git.out("show", f"{branch}:README.md")) == "# demo"
+    await rt.stop()
+
+
 # ---------------------------------------------------------------------------- providers that cannot serve
 async def test_an_exhausted_provider_is_taken_out_and_its_agents_move_to_another_model(repo):
     rt, messenger, ctx = await staffed(repo)
