@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import os
 import struct
+import tracemalloc
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,13 +53,16 @@ def ppm(width: int, height: int, rgb: bytes) -> bytes:
     return f"P6\n# written by a test\n{width} {height}\n255\n".encode() + rgb
 
 
-def png(width: int, height: int, raw_rows: list[bytes], colour: int, palette: bytes = b"", interlace: int = 0) -> bytes:
-    """A PNG from scanlines that already carry their filter byte."""
+def png(width: int, height: int, raw_rows: list[bytes], colour: int, palette: bytes = b"", interlace: int = 0,
+        cut: int = 0) -> bytes:
+    """A PNG from scanlines that already carry their filter byte. ``cut`` bytes are left off the end of the
+    packed data."""
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
+    packed = zlib.compress(b"".join(raw_rows))
     return (pictures.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, colour, 0, 0, interlace))
-            + (chunk(b"PLTE", palette) if palette else b"") + chunk(b"IDAT", zlib.compress(b"".join(raw_rows)))
+            + (chunk(b"PLTE", palette) if palette else b"") + chunk(b"IDAT", packed[:len(packed) - cut])
             + chunk(b"IEND", b""))
 
 
@@ -123,6 +127,28 @@ def test_png_files_of_every_filter_and_colour_kind_are_read(tmp_path: Path):
     (tmp_path / "i.png").write_bytes(png(width, height, [b"\x00" + r for r in rows], 2, interlace=1))
     out = pictures.view(tmp_path / "i.png", "i.png")
     assert pictures_of(out) and "not described in text here" in out and "interlace 1" in out
+
+
+def test_png_data_is_unpacked_no_further_than_the_size_its_header_names():
+    """A file within ``MAX_FILE`` can unpack to a thousand times its size. The header names the size before
+    anything is unpacked, so data that unpacks to more is refused without being held in memory."""
+    unpacked = 32 * 1024 * 1024
+    oversized = png(1, 1, [bytes(unpacked)], 2)  # the header names 4 bytes
+    assert len(oversized) < unpacked // 500
+    tracemalloc.start()
+    try:
+        with pytest.raises(pictures.PictureError, match="does not match its header"):
+            pictures.read_png(oversized)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < unpacked // 32
+    row = b"\x00" + bytes(range(6))
+    assert pictures.read_png(png(2, 1, [row], 2)) == (2, 1, bytes(range(6)))
+    with pytest.raises(pictures.PictureError, match="does not match its header"):
+        pictures.read_png(png(2, 2, [row], 2))  # complete data of one row where the header names two
+    with pytest.raises(pictures.PictureError, match="cannot be unpacked"):
+        pictures.read_png(png(2, 1, [row], 2, cut=4))  # the end of the packed data is missing
 
 
 def test_a_picture_too_large_for_a_tool_result_is_reduced_and_what_is_no_picture_is_said(tmp_path: Path, monkeypatch):
