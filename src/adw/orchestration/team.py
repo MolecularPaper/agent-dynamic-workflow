@@ -506,8 +506,8 @@ class WorkerAgent(AgentHandler):
             left = GitService.files_with_markers(worktree, task.payload.get("conflicts", []))
             if left:
                 raise RuntimeError(f"conflict markers remain in {left}: unfinished conflict work is not submitted")
-        # The paths of the task bind unfinished work as well: what lies outside them is not committed.
-        paths = task.payload.get("paths") or [] if task_kind(task) == WORK_TASK else []
+        # The paths that bind a submission bind unfinished work as well: what lies outside them is not committed.
+        paths = task_paths(view, kwi)
         removed: list[str] = []
         undone: list[str] = []
         if paths and self.rt.cfg.workflow.enforces_ownership:
