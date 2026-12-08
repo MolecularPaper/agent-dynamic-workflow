@@ -1,3 +1,0 @@
-#!/bin/sh
-# Zig as ranlib (see cmake/toolchains/zig-common.cmake). ZIG overrides the command, e.g. ZIG=/opt/zig/zig.
-exec ${ZIG:-python3 -m ziglang} ranlib "$@"
