@@ -46,7 +46,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 ```bash
 uv sync --extra desktop            # 창 표시(pywebview). 없으면 시스템 브라우저를 연다
 uv run adw desktop                 # 프로젝트 폴더 선택 → 설정·API 키 입력 → 런타임 시작, 모두 화면에서
-uv sync --extra desktop --extra build && uv run python scripts/build_desktop.py   # dist/adw-desktop 단일 실행 파일
+uv sync --extra desktop --extra build && uv run python -m src.desktop.build   # dist/adw-desktop 단일 실행 파일
 ```
 실행 파일은 빌드한 운영체제에서만 동작한다(Windows용은 Windows에서, macOS용은 macOS에서 빌드). 자세한 내용은 [운영 문서 8절](docs/design/09-operations.md)을 본다.
 
