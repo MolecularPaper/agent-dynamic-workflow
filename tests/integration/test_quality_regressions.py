@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from adw.domain.envelope import MsgType
-from adw.domain.seed import default_registry
-from adw.gitops.service import GitError, GitService
-from adw.llm.catalog import ModelInfo
-from adw.llm.router import ModelRouter
+from src.domain.envelope import MsgType
+from src.domain.seed import default_registry
+from src.gitops.service import GitError, GitService
+from src.llm.catalog import ModelInfo
+from src.llm.router import ModelRouter
 from tests.conftest import build_runtime, fake_catalog
 
 
@@ -71,7 +71,7 @@ async def test_a_failed_re_dispatch_after_the_usage_limit_keeps_the_run_paused(r
         return 0
 
     rt.resume_pending = resume_pending  # type: ignore[method-assign]
-    from adw.orchestration.pauses import ProviderPause
+    from src.orchestration.pauses import ProviderPause
 
     rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time(), runs={"r-bad", "r-good"})
     await rt._resume_provider("fake")

@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from adw.agents.executor import AgentExecutor
-from adw.config import AdwConfig, ProviderConfig
-from adw.gitops.service import GitService
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.fake_provider import FakeProvider
-from adw.llm.router import ModelRouter
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.orchestration.runtime import Runtime
+from src.agents.executor import AgentExecutor
+from src.config import AdwConfig, ProviderConfig
+from src.gitops.service import GitService
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.fake_provider import FakeProvider
+from src.llm.router import ModelRouter
+from src.messaging.memory_transport import InMemoryMessenger
+from src.orchestration.runtime import Runtime
 
 # How long an integration test waits for a whole scripted run. A bound, not an expectation: such a run takes a
 # few seconds on a developer machine and 20 to 50 on the third test run's host (two shared vCPUs, the
@@ -96,7 +96,7 @@ def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = N
     providers = {"fake": provider, **(extra_providers or {})}
     trace = None
     if trace_dir is not None:
-        from adw.agents.trace import TraceWriter
+        from src.agents.trace import TraceWriter
 
         trace = TraceWriter(trace_dir)
     executor = AgentExecutor(providers, catalog, max_turns=10, retry_delays=(0,), trace=trace)

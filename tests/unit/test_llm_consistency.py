@@ -9,11 +9,11 @@ import anthropic
 import httpx
 import openai
 
-from adw.domain.org import OrgRegistry
-from adw.domain.seed import default_registry
-from adw.llm import anthropic_provider, openai_compat_provider
-from adw.llm.anthropic_provider import AnthropicProvider
-from adw.llm.base import (
+from src.domain.org import OrgRegistry
+from src.domain.seed import default_registry
+from src.llm import anthropic_provider, openai_compat_provider
+from src.llm.anthropic_provider import AnthropicProvider
+from src.llm.base import (
     ChatMessage,
     CompletionRequest,
     LLMError,
@@ -22,11 +22,11 @@ from adw.llm.base import (
     UsageLimitError,
     is_retryable_status,
 )
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.claude_code_provider import ClaudeCodeProvider
-from adw.llm.gemini_provider import classify_api_error
-from adw.llm.openai_compat_provider import OpenAICompatProvider
-from adw.llm.router import ModelRouter
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.claude_code_provider import ClaudeCodeProvider
+from src.llm.gemini_provider import classify_api_error
+from src.llm.openai_compat_provider import OpenAICompatProvider
+from src.llm.router import ModelRouter
 from tests.unit.test_claude_code_provider import fake_sdk, result
 
 STATUSES = range(400, 600)

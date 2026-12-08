@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw.agents.schemas import FinalReport
-from adw.config import DiscordConfig
-from adw.domain.envelope import Envelope, MsgType, Verdict, is_run_id
-from adw.domain.work import RunView
-from adw.gitops.service import GitError, GitService
-from adw.llm.base import TransientLLMError
+from src.agents.schemas import FinalReport
+from src.config import DiscordConfig
+from src.domain.envelope import Envelope, MsgType, Verdict, is_run_id
+from src.domain.work import RunView
+from src.gitops.service import GitError, GitService
+from src.llm.base import TransientLLMError
 from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
 
@@ -67,7 +67,7 @@ def test_review_rounds_ignore_conflict_notices_and_other_proposals():
                                                    "conflict": {"sync_ref": "x", "files": ["a"]}}) for _ in range(3)]
     real = Envelope(run=run, type=MsgType.REVIEW, sender="mgr:develop", to="ldr:develop/core", work_item=wi,
                     summary="tests missing", payload={"verdict": "FEEDBACK", "comments": "tests missing"})
-    from adw.domain.envelope import StoredMessage
+    from src.domain.envelope import StoredMessage
 
     view = RunView([StoredMessage(envelope=e, acked=True, message_id=e.id) for e in [*proposals.values(), *reviews, *conflicts, real]])
     assert view.review_rounds(wi, "mgr:develop", "proposal", Verdict.FEEDBACK, subject="w1") == 2
@@ -162,7 +162,7 @@ async def test_merges_in_a_worktree_skip_the_projects_hooks(tmp_path):
 
 
 async def test_the_discord_run_list_contains_run_threads_only():
-    from adw.messaging.discord_transport import DiscordMessenger
+    from src.messaging.discord_transport import DiscordMessenger
 
     m = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
     m._ready.set()

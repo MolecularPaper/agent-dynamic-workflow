@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from adw.config import SandboxConfig
-from adw.tools.shell import command_runner, docker_argv, run_argv, shell_tools
+from src.config import SandboxConfig
+from src.tools.shell import command_runner, docker_argv, run_argv, shell_tools
 
 
 def fake_docker(tmp_path: Path, sleep: float = 0, rm_sleep: float = 0) -> Path:
@@ -157,10 +157,10 @@ def test_no_sandbox_runs_on_the_host():
 
 
 def test_a_docker_sandbox_needs_the_docker_cli(tmp_path, monkeypatch):
-    from adw.agents.factory import build_runtime
-    from adw.config import AdwConfig
-    from adw.errors import SetupError
-    from adw.messaging.memory_transport import InMemoryMessenger
+    from src.agents.factory import build_runtime
+    from src.config import AdwConfig
+    from src.errors import SetupError
+    from src.messaging.memory_transport import InMemoryMessenger
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     cfg = AdwConfig()

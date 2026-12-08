@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from adw.llm.base import CompletionRequest
+from src.llm.base import CompletionRequest
 
 CALC_ALICE = "def add(a, b):\n    return a + b\n"
 CALC_BOB = "def add(a, b):\n    return a + b  # bob\n\n\ndef sub(a, b):\n    return a - b\n"

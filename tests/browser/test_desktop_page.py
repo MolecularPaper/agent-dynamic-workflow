@@ -6,7 +6,7 @@ import re
 
 import yaml
 
-from adw.config import CONFIG_PATH
+from src.config import CONFIG_PATH
 from tests.browser.conftest import open_project
 
 

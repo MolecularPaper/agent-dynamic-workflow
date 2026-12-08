@@ -7,11 +7,11 @@ import asyncio
 import sys
 import time
 
-from adw.domain.envelope import Envelope, MsgType, StoredMessage
-from adw.domain.work import RunView
-from adw.orchestration.status import render_status
-from adw.tools import shell
-from adw.tools.fs import Sandbox, fs_tools
+from src.domain.envelope import Envelope, MsgType, StoredMessage
+from src.domain.work import RunView
+from src.orchestration.status import render_status
+from src.tools import shell
+from src.tools.fs import Sandbox, fs_tools
 from tests.conftest import build_runtime, sh
 
 STREAM = "import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()\n"
@@ -56,7 +56,7 @@ def test_latest_states_matches_the_per_item_scan_and_the_status_document():
 
 
 async def test_rule_files_are_read_once_per_change_and_quoted_before_the_header(repo, monkeypatch):
-    from adw.agents.schemas import FinalReport
+    from src.agents.schemas import FinalReport
 
     (repo / "AGENTS.md").write_text("Use tabs.\n")
     sh("git", "add", "-A", cwd=repo)

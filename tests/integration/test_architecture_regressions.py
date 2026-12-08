@@ -11,17 +11,17 @@ from pathlib import Path
 
 import pytest
 
-from adw.agents.executor import AgentExecutor, UsageLimitReached
-from adw.agents.schemas import ReviewDecision
-from adw.config import AdwConfig, DiscordConfig
-from adw.domain.org import REGISTRY_PATH, OrgRegistry
-from adw.errors import SetupError
-from adw.gitops.service import GitError
-from adw.llm.base import UsageLimitError
-from adw.llm.fake_provider import FakeProvider
-from adw.messaging.base import CommandSink, Messenger
-from adw.messaging.factory import build_messenger
-from adw.messaging.memory_transport import InMemoryMessenger
+from src.agents.executor import AgentExecutor, UsageLimitReached
+from src.agents.schemas import ReviewDecision
+from src.config import AdwConfig, DiscordConfig
+from src.domain.org import REGISTRY_PATH, OrgRegistry
+from src.errors import SetupError
+from src.gitops.service import GitError
+from src.llm.base import UsageLimitError
+from src.llm.fake_provider import FakeProvider
+from src.messaging.base import CommandSink, Messenger
+from src.messaging.factory import build_messenger
+from src.messaging.memory_transport import InMemoryMessenger
 from tests.conftest import build_runtime, fake_catalog
 
 
@@ -48,8 +48,8 @@ def test_the_runtime_satisfies_the_command_sink_the_transports_need(repo):
     assert isinstance(messenger, Messenger) and messenger.commands is None
     messenger.commands = rt
     # importing the transports must not pull the orchestration package in (fresh interpreter: sys.modules)
-    code = ("import sys, adw.messaging.discord_transport, adw.messaging.memory_transport, adw.messaging.factory; "
-            "bad = [m for m in sys.modules if m.startswith('adw.orchestration')]; assert not bad, bad")
+    code = ("import sys, src.messaging.discord_transport, src.messaging.memory_transport, src.messaging.factory; "
+            "bad = [m for m in sys.modules if m.startswith('src.orchestration')]; assert not bad, bad")
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
@@ -89,7 +89,7 @@ async def test_usage_limit_in_the_turn_loop_pauses_like_the_agent_loop():
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_FIRST_PARTY = {"adw": _ROOT / "src" / "adw", "tests": _ROOT / "tests"}
+_FIRST_PARTY = {"src": _ROOT / "src", "tests": _ROOT / "tests"}
 
 
 def _module_file(module: str) -> Path | None:
@@ -124,7 +124,7 @@ def _defined_names(path: Path) -> set[str]:
 
 
 def test_names_are_imported_from_the_module_that_defines_them():
-    """``from adw.x import Y`` names the module that defines ``Y``, and ``__all__`` lists only a module's own
+    """``from src.x import Y`` names the module that defines ``Y``, and ``__all__`` lists only a module's own
     names (CLAUDE.md: no re-exports)."""
     defined: dict[Path, set[str]] = {}
     violations: list[str] = []
@@ -143,7 +143,7 @@ def test_names_are_imported_from_the_module_that_defines_them():
                     is_submodule = _module_file(f"{node.module}.{alias.name}") is not None
                     if not is_submodule and alias.name not in own:
                         violations.append(f"{where}:{node.lineno}: {alias.name} is not defined in {node.module}")
-            if top != "adw":
+            if top != "src":
                 continue
             own = defined.setdefault(path, _defined_names(path))
             for node in tree.body:

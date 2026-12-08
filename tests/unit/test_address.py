@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from adw.domain.address import (
+from src.domain.address import (
     DIRECTOR,
     HR,
     KIND_DIVISION,
@@ -25,8 +25,8 @@ from adw.domain.address import (
     unit_path,
     worker_address,
 )
-from adw.domain.envelope import PASSIVE_ADDRESSES
-from adw.domain.seed import default_registry
+from src.domain.envelope import PASSIVE_ADDRESSES
+from src.domain.seed import default_registry
 
 
 def test_the_addresses_the_ledger_records_keep_their_form():

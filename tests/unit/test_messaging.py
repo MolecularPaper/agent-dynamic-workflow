@@ -4,12 +4,12 @@ import asyncio
 
 import pytest
 
-from adw.config import DiscordConfig
-from adw.domain.envelope import Envelope, MsgType
-from adw.messaging.discord_transport import resolve_destination, run_of_thread
-from adw.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.messaging.ratelimit import TokenBucket
+from src.config import DiscordConfig
+from src.domain.envelope import Envelope, MsgType
+from src.messaging.discord_transport import resolve_destination, run_of_thread
+from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
+from src.messaging.memory_transport import InMemoryMessenger
+from src.messaging.ratelimit import TokenBucket
 
 
 def env(**kw) -> Envelope:
@@ -89,7 +89,7 @@ async def test_token_bucket_waits_when_empty():
 
 
 def test_only_adw_webhooks_in_the_guild_are_trusted():
-    from adw.messaging.discord_transport import is_trusted_origin
+    from src.messaging.discord_transport import is_trusted_origin
 
     trusted = {111}
     assert is_trusted_origin(1, 111, 1, trusted)
@@ -112,7 +112,7 @@ def test_summary_with_code_fences_does_not_break_decoding():
 
 
 async def test_mailbox_survives_ack_failures(tmp_path):
-    from adw.messaging.memory_transport import InMemoryMessenger
+    from src.messaging.memory_transport import InMemoryMessenger
     from tests.conftest import build_runtime
 
     class FlakyAck(InMemoryMessenger):
@@ -140,7 +140,7 @@ async def test_mailbox_survives_ack_failures(tmp_path):
 async def test_archived_threads_are_reused_and_reopened():
     from types import SimpleNamespace
 
-    from adw.messaging.discord_transport import find_thread
+    from src.messaging.discord_transport import find_thread
 
     edits, scans = [], []
 
@@ -170,7 +170,7 @@ async def test_archived_threads_are_reused_and_reopened():
 async def test_a_thread_archived_after_the_scan_is_still_found():
     from types import SimpleNamespace
 
-    from adw.messaging.discord_transport import find_thread
+    from src.messaging.discord_transport import find_thread
 
     scans = []
 
@@ -198,8 +198,8 @@ async def test_a_thread_archived_after_the_scan_is_still_found():
 
 
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
-    from adw.config import DiscordConfig
-    from adw.messaging.discord_transport import DiscordMessenger
+    from src.config import DiscordConfig
+    from src.messaging.discord_transport import DiscordMessenger
 
     monkeypatch.setenv("ADW_TEST_TOKEN", "t")
     cfg = DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN")
@@ -238,7 +238,7 @@ async def test_a_failing_slash_command_reports_the_error_to_the_user():
 
     from discord import app_commands
 
-    from adw.messaging.discord_transport import report_command_error
+    from src.messaging.discord_transport import report_command_error
 
     sent = []
 
@@ -267,8 +267,8 @@ async def test_a_failing_slash_command_reports_the_error_to_the_user():
 
 
 def test_the_command_tree_reports_errors():
-    from adw.config import DiscordConfig
-    from adw.messaging.discord_transport import DiscordMessenger
+    from src.config import DiscordConfig
+    from src.messaging.discord_transport import DiscordMessenger
 
     messenger = DiscordMessenger(DiscordConfig(guild_id=1))
     assert messenger.tree.on_error.__name__ == "on_command_error"
@@ -277,8 +277,8 @@ def test_the_command_tree_reports_errors():
 def test_an_observe_only_messenger_registers_no_slash_commands():
     """`adw dashboard`/`adw status` share the bot token with `adw serve`: Discord delivers interactions to
     both gateway sessions, so only the serving process may own the /adw commands."""
-    from adw.config import DiscordConfig
-    from adw.messaging.discord_transport import DiscordMessenger
+    from src.config import DiscordConfig
+    from src.messaging.discord_transport import DiscordMessenger
 
     serving = DiscordMessenger(DiscordConfig(guild_id=1))
     assert [c.name for c in serving.tree.get_commands()] == ["adw"]

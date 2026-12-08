@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
-from adw.clock import utc_iso, utc_now
+from src.clock import utc_iso, utc_now
 
 
 def test_timestamps_are_utc_iso_strings_to_the_second():

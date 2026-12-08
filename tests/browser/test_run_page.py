@@ -8,8 +8,8 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from adw.dashboard.server import DashboardServer
-from adw.domain.envelope import Envelope, MsgType
+from src.dashboard.server import DashboardServer
+from src.domain.envelope import Envelope, MsgType
 from tests.conftest import build_runtime
 
 A, B = "r20260926-000001", "r20260926-000002"

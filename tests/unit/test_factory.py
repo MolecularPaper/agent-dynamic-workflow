@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from adw.agents.factory import (
+from src.agents.factory import (
     build_app,
     build_providers,
     build_router,
@@ -12,12 +12,12 @@ from adw.agents.factory import (
     catalog_file,
     load_catalog,
 )
-from adw.config import MODELS_PATH, AdwConfig, ProviderConfig
-from adw.errors import SetupError
-from adw.llm.anthropic_provider import AnthropicProvider
-from adw.llm.claude_code_provider import ClaudeCodeProvider
-from adw.llm.openai_compat_provider import OpenAICompatProvider
-from adw.messaging.memory_transport import InMemoryMessenger
+from src.config import MODELS_PATH, AdwConfig, ProviderConfig
+from src.errors import SetupError
+from src.llm.anthropic_provider import AnthropicProvider
+from src.llm.claude_code_provider import ClaudeCodeProvider
+from src.llm.openai_compat_provider import OpenAICompatProvider
+from src.messaging.memory_transport import InMemoryMessenger
 
 
 def _config(tmp_path: Path, **providers: ProviderConfig) -> AdwConfig:
@@ -85,13 +85,13 @@ def test_running_commands_on_the_host_is_warned_about_at_start_up(tmp_path, capl
     readable by the code that runs) so an operator of an untrusted repository switches to docker."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     cfg = _config(tmp_path)
-    with caplog.at_level("WARNING", logger="adw.agents.factory"):
+    with caplog.at_level("WARNING", logger="src.agents.factory"):
         build_runtime(tmp_path, InMemoryMessenger(), cfg)
     assert "tools.sandbox.kind is none" in caplog.text and "docker" in caplog.text
     caplog.clear()
     cfg.tools.sandbox.kind = "docker"
-    monkeypatch.setattr("adw.agents.factory.shutil.which", lambda _p: "/usr/bin/docker")
-    with caplog.at_level("WARNING", logger="adw.agents.factory"):
+    monkeypatch.setattr("src.agents.factory.shutil.which", lambda _p: "/usr/bin/docker")
+    with caplog.at_level("WARNING", logger="src.agents.factory"):
         build_runtime(tmp_path, InMemoryMessenger(), cfg)
     assert "tools.sandbox.kind is none" not in caplog.text
 

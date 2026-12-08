@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
-from adw.domain.org import REGISTRY_PATH
-from adw.domain.work import RunView
-from adw.gitops import naming
-from adw.orchestration.dag import join_contracts
-from adw.orchestration.ownership import (
+from src.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
+from src.domain.org import REGISTRY_PATH
+from src.domain.work import RunView
+from src.gitops import naming
+from src.orchestration.dag import join_contracts
+from src.orchestration.ownership import (
     normalize_path,
     ownership_problem,
     owns,
@@ -27,8 +27,8 @@ from adw.orchestration.ownership import (
     task_paths,
     usable_paths,
 )
-from adw.tools.base import ToolBox
-from adw.tools.fs import fs_tools
+from src.tools.base import ToolBox
+from src.tools.fs import fs_tools
 from tests.conftest import build_runtime, sh
 
 LDR, WKR, MGR = "ldr:develop/core", "wkr:develop/core/alice", "mgr:develop"
@@ -104,7 +104,7 @@ def _env(type_, sender, to, work_item=KWI, **payload) -> Envelope:
 
 
 def test_rounds_are_counted_per_attempt_and_rejects_over_the_whole_item():
-    from adw.domain.envelope import StoredMessage
+    from src.domain.envelope import StoredMessage
 
     def view(*envs) -> RunView:
         return RunView(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate(envs))
@@ -533,7 +533,7 @@ async def test_a_reviewer_sees_which_commands_the_worker_really_ran_and_every_ro
     await rt.handlers["ldr"].on_worker_submission(old)
     assert "as the runtime recorded them" not in script.prompts["leader_review"]
     # a long turn: the last commands are shown and what was left out is said
-    from adw.orchestration.team import MAX_COMMANDS, recorded_commands
+    from src.orchestration.team import MAX_COMMANDS, recorded_commands
     many = recorded_commands([{"command": f"ctest -R t{i}", "outcome": "exit code 0"} for i in range(MAX_COMMANDS + 5)])
     assert many[0] == "(5 earlier commands left out)" and many[1].startswith("ctest -R t5 ->") and len(many) == MAX_COMMANDS + 1
     assert recorded_commands([]) == []
@@ -882,7 +882,7 @@ def _team_review(seq: int, sender: str, payload: dict) -> StoredMessage:
 
 
 def test_a_conflict_review_names_the_branch_to_synchronize_with_and_its_verdict():
-    from adw.orchestration.base import conflict_review_payload
+    from src.orchestration.base import conflict_review_payload
 
     assert conflict_review_payload("adw/r1/_base", ["a.py"]) == {
         "verdict": "FEEDBACK", "comments": "merge conflict",
@@ -892,7 +892,7 @@ def test_a_conflict_review_names_the_branch_to_synchronize_with_and_its_verdict(
 
 
 def test_an_approval_that_only_failed_to_merge_is_found_again_after_the_synchronization():
-    from adw.orchestration.base import APPROVED_COMMENTS, AgentHandler, conflict_review_payload
+    from src.orchestration.base import APPROVED_COMMENTS, AgentHandler, conflict_review_payload
 
     conflict = conflict_review_payload("adw/r1/_base", ["a.py"])
     approved = _team_review(1, MGR, {**conflict, APPROVED_COMMENTS: "looks right"})

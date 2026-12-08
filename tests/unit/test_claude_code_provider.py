@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw.agents.executor import AgentError, AgentExecutor, UsageLimitReached
-from adw.agents.schemas import ReviewDecision
-from adw.domain.envelope import MsgType, Verdict
-from adw.domain.work import RunView
-from adw.llm.base import AgentLoopOutcome, AgentLoopProvider, TokenUsage, TransientLLMError, UsageLimitError
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.claude_code_provider import ClaudeCodeProvider, foreign_tools
-from adw.tools.base import Tool, ToolBox, schema
+from src.agents.executor import AgentError, AgentExecutor, UsageLimitReached
+from src.agents.schemas import ReviewDecision
+from src.domain.envelope import MsgType, Verdict
+from src.domain.work import RunView
+from src.llm.base import AgentLoopOutcome, AgentLoopProvider, TokenUsage, TransientLLMError, UsageLimitError
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.claude_code_provider import ClaudeCodeProvider, foreign_tools
+from src.tools.base import Tool, ToolBox, schema
 from tests.conftest import build_runtime
 from tests.integration.scenario import Scenario
 
@@ -192,7 +192,7 @@ async def test_a_session_that_carries_tools_adw_did_not_give_it_is_reported(capl
 
     sdk, _ = fake_sdk(script)
     provider = ClaudeCodeProvider(sdk=sdk)
-    with caplog.at_level("WARNING", logger="adw.llm.claude_code_provider"):
+    with caplog.at_level("WARNING", logger="src.llm.claude_code_provider"):
         for _ in range(2):  # the turn goes on; the warning is written once, not once per turn
             out, _ = await AgentExecutor({"cc": provider}, CAT).run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
             assert out.verdict == Verdict.APPROVE
@@ -307,7 +307,7 @@ async def test_live_claude_code_turn():
 
 
 async def test_cancel_is_not_held_back_by_a_usage_limit_pause(repo):
-    from adw.orchestration.pauses import ProviderPause
+    from src.orchestration.pauses import ProviderPause
 
     rt, messenger, provider, pr = build_runtime(repo, Scenario())
     rt._pauses["fake"] = ProviderPause(provider="fake", kind="usage_limit", until=time.time() + 3600)

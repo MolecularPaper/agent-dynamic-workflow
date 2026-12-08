@@ -11,13 +11,13 @@ from pathlib import Path
 import httpx
 import yaml
 
-from adw.config import CONFIG_PATH, AdwConfig
-from adw.dashboard.server import DashboardServer
-from adw.dashboard.settings import form_sections, json_safe
-from adw.desktop.controller import AppController
-from adw.llm.fake_provider import FakeProvider
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.secrets import SecretStore
+from src.config import CONFIG_PATH, AdwConfig
+from src.dashboard.server import DashboardServer
+from src.dashboard.settings import form_sections, json_safe
+from src.desktop.controller import AppController
+from src.llm.fake_provider import FakeProvider
+from src.messaging.memory_transport import InMemoryMessenger
+from src.secrets import SecretStore
 from tests.conftest import fake_catalog, sh
 
 
@@ -26,7 +26,7 @@ def _fake_project(repo: Path, monkeypatch) -> None:
     (repo / CONFIG_PATH).parent.mkdir(exist_ok=True)
     (repo / CONFIG_PATH).write_text(yaml.safe_dump({"project": "demo", "messenger": {"type": "memory"}}))
     provider = FakeProvider(lambda *_: (_ for _ in ()).throw(AssertionError))  # no agent turn runs in these tests
-    monkeypatch.setattr("adw.agents.factory.build_providers", lambda cfg, catalog: {"anthropic": provider, "fake": provider})
+    monkeypatch.setattr("src.agents.factory.build_providers", lambda cfg, catalog: {"anthropic": provider, "fake": provider})
 
 
 class _Desktop:
@@ -40,7 +40,7 @@ class _Desktop:
             self.modes.append(mode)
             return m
 
-        monkeypatch.setattr("adw.agents.factory.load_catalog", lambda cfg, root: fake_catalog())
+        monkeypatch.setattr("src.agents.factory.load_catalog", lambda cfg, root: fake_catalog())
         self.ctl = AppController(state_path=tmp_path / "home/desktop.json", secrets=SecretStore(tmp_path / "home/secrets.yaml"),
                                  messenger_factory=factory)
         self.server = DashboardServer(None, port=0, live=False, controller=self.ctl)
@@ -300,7 +300,7 @@ def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_
 async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, repo, monkeypatch):
     """After quitting with the runtime stopped (auto_start false) or a failed auto-start, the settings and
     secrets pages are how the operator fixes things: they must not need the project to be re-opened."""
-    from adw.desktop.app import start_all
+    from src.desktop.app import start_all
 
     state = tmp_path / "home/desktop.json"
     state.parent.mkdir()
@@ -327,7 +327,7 @@ async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, 
 
 
 async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, repo, monkeypatch):
-    from adw.desktop.app import start_all
+    from src.desktop.app import start_all
 
     store_path = tmp_path / "home/secrets.yaml"
     store_path.parent.mkdir()

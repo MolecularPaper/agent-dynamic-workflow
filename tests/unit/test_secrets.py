@@ -6,11 +6,11 @@ import stat
 import pytest
 import yaml
 
-from adw import secrets
-from adw.config import AdwConfig, ProviderConfig
-from adw.errors import SetupError
-from adw.secret_names import SCRUB_WORDS, SECRET_HINTS, is_scrubbed
-from adw.secrets import SecretStore, load_config, secret_names
+from src import secrets
+from src.config import AdwConfig, ProviderConfig
+from src.errors import SetupError
+from src.secret_names import SCRUB_WORDS, SECRET_HINTS, is_scrubbed
+from src.secrets import SecretStore, load_config, secret_names
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +95,7 @@ def test_store_rejects_bad_names_and_values(tmp_path):
 
 
 def test_every_storable_secret_name_is_scrubbed_from_child_processes(monkeypatch):
-    from adw.tools import shell
+    from src.tools import shell
 
     assert set(SECRET_HINTS) <= set(SCRUB_WORDS)  # the store's words are a subset of the scrub list
     for name in ("DEEPSEEK_API_KEY", "DISCORD_BOT_TOKEN", "ADW_DASHBOARD_TOKEN", "DB_PASSWORD", "MY_SECRET"):
@@ -119,7 +119,7 @@ def test_the_store_ignores_entries_whose_name_it_would_refuse(tmp_path, caplog):
     store = SecretStore(tmp_path / "s.yaml")
     store.path.write_text("LD_PRELOAD: /tmp/evil.so\nPATH: /attacker/bin\nOPENAI_API_KEY: sk-openai-0123456789\n")
     env: dict[str, str] = {"PATH": "/usr/bin"}
-    with caplog.at_level("WARNING", logger="adw.secrets"):
+    with caplog.at_level("WARNING", logger="src.secrets"):
         assert store.export(env) == ["OPENAI_API_KEY"]
     assert env == {"PATH": "/usr/bin", "OPENAI_API_KEY": "sk-openai-0123456789"}
     assert "LD_PRELOAD" in caplog.text and "not a secret variable name" in caplog.text
