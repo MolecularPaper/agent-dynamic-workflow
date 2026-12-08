@@ -16,7 +16,7 @@
 | R12 | Claude Agent SDK overview / Python reference — https://code.claude.com/docs/en/agent-sdk/overview , https://code.claude.com/docs/en/agent-sdk/python | 04, 08, `llm/claude_code_provider.py` |
 | R13 | GitLab Merge requests API — https://docs.gitlab.com/api/merge_requests/ (create MR, list project MRs), namespaced paths — https://docs.gitlab.com/api/rest/#namespaced-paths . 중복 MR의 409 응답은 https://github.com/renovatebot/renovate/discussions/26262 , https://forum.gitlab.com/t/409-this-merge-request-already-exists-api/21212 로 확인했다(이 환경에서 docs.gitlab.com 직접 조회 불가) | 05, `gitops/pr.py` |
 | R14 | MDN `Number.MAX_SAFE_INTEGER`(2^53 − 1) — https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER | 08, `dashboard/settings.py` |
-| R15 | PyInstaller 사용 설명서(one-file 모드, `--collect-data`·`--collect-submodules`, 빌드한 OS에서만 실행) — https://pyinstaller.org/en/stable/usage.html , https://pyinstaller.org/en/stable/operating-mode.html | 09, `scripts/build_desktop.py` |
+| R15 | PyInstaller 사용 설명서(one-file 모드, `--collect-data`·`--collect-submodules`, 빌드한 OS에서만 실행) — https://pyinstaller.org/en/stable/usage.html , https://pyinstaller.org/en/stable/operating-mode.html | 09, `desktop/build.py` |
 | R16 | pywebview 문서(플랫폼별 렌더러: Windows WebView2·macOS WebKit·Linux GTK/Qt, PyInstaller 훅 동봉) — https://pywebview.flowrl.com/guide/installation.html , https://pywebview.flowrl.com/guide/freezing.html | 09, `desktop/app.py` |
 | R17 | Discord Message 객체(`content` 최대 2,000자) — https://discord.com/developers/docs/resources/message | 02 |
 | R18 | git 2.38 릴리스 노트(`git merge-tree --write-tree` 도입) — https://github.com/git/git/blob/master/Documentation/RelNotes/2.38.0.txt | 05, 09 |
