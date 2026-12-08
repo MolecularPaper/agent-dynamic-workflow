@@ -1,5 +1,5 @@
 # Build the one-file desktop executable on each operating system. PyInstaller only builds for the OS it
-# runs on (scripts/build_desktop.py), so the matrix produces adw-desktop.exe (Windows), adw-desktop (macOS,
+# runs on (src/adw/desktop/build.py), so the matrix produces adw-desktop.exe (Windows), adw-desktop (macOS,
 # universal2 is not attempted) and adw-desktop (Linux, browser mode without GTK/Qt bindings).
 # The Linux leg is pinned to the oldest Ubuntu image GitHub still offers: a PyInstaller bundle links the
 # build machine's glibc, so the file runs only on systems with that glibc or newer (ubuntu-22.04 = glibc 2.35).
@@ -47,7 +47,7 @@ jobs:
         run: uv sync --frozen --extra desktop --extra build --extra claude-code
 
       - name: Build the executable
-        run: uv run --frozen python scripts/build_desktop.py --require claude_agent_sdk
+        run: uv run --frozen python -m adw.desktop.build --require claude_agent_sdk
 
       - name: Smoke test (browser mode, no window)
         shell: bash

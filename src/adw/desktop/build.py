@@ -1,7 +1,7 @@
 """Build the desktop application as one executable file with PyInstaller.
 
     uv sync --extra desktop --extra build --extra claude-code
-    uv run python scripts/build_desktop.py            # dist/adw-desktop (or adw-desktop.exe)
+    uv run python -m adw.desktop.build                # dist/adw-desktop (or adw-desktop.exe)
 
 The file contains the Python interpreter, ADW and its dependencies (discord.py, aiohttp, the LLM SDKs)
 and, when the ``desktop`` extra is installed, pywebview; the user installs nothing else. PyInstaller
@@ -29,10 +29,17 @@ import sys
 from pathlib import Path
 
 # The same table the desktop status reports (`optional_sdks`), so the release smoke test checks exactly what
-# this script collected.
+# this module collected.
 from adw.llm.optional import OPTIONAL_SDKS, FindSpec, installed
 
-ROOT = Path(__file__).resolve().parent.parent
+# the checkout this module belongs to (src/adw/desktop/build.py): PyInstaller reads the sources from it and the
+# build and dist directories are created in it
+_ROOT = Path(__file__).resolve().parents[3]
+# the script PyInstaller starts the executable from: the package's own `python -m adw.desktop` entry
+_ENTRY_SCRIPT = Path(__file__).with_name("__main__.py")
+# modules left out of the executable. PyInstaller is a build-time dependency that only this module's `main`
+# imports; the exclusion keeps `--collect-submodules adw`, which collects this module too, from freezing it.
+_EXCLUDED_MODULES = ("tkinter", "PyInstaller")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -40,7 +47,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--name", default="adw-desktop")
     parser.add_argument("--windowed", action="store_true", help="no console window (Windows/macOS)")
     parser.add_argument("--console", action="store_true", help="keep the console window even with pywebview")
-    parser.add_argument("--dist", default=str(ROOT / "dist"))
+    parser.add_argument("--dist", default=str(_ROOT / "dist"))
     parser.add_argument("--require", action="append", default=[], metavar="MODULE",
                         help="fail when this optional module is not installed (e.g. claude_agent_sdk)")
     return parser.parse_args(argv)
@@ -53,18 +60,19 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
     has_webview = installed("webview", find_spec)
     windowed = (args.windowed or has_webview) and not args.console and platform in ("win32", "darwin")
     cmd = [
-        str(ROOT / "scripts/adw_desktop_entry.py"),
+        str(_ENTRY_SCRIPT),
         "--name", args.name, "--onefile", "--noconfirm", "--clean",
-        "--paths", str(ROOT / "src"),
+        "--paths", str(_ROOT / "src"),
         "--distpath", args.dist,
-        "--workpath", str(ROOT / "build/pyinstaller"),
-        "--specpath", str(ROOT / "build/pyinstaller"),
+        "--workpath", str(_ROOT / "build/pyinstaller"),
+        "--specpath", str(_ROOT / "build/pyinstaller"),
         # every ADW module (providers and handlers are imported lazily) and every packaged data file
         # (resources/*.yaml, dashboard.html, agents/prompts/*.md)
         "--collect-submodules", "adw",
         "--collect-data", "adw",
-        "--exclude-module", "tkinter",
     ]
+    for module in _EXCLUDED_MODULES:
+        cmd += ["--exclude-module", module]
     if has_webview:
         cmd += ["--collect-all", "webview"]
     notes, missing = [], []

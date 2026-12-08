@@ -11,26 +11,18 @@ from the built file.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+from adw.desktop import build
 from adw.desktop.controller import AppController
 from adw.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
 from adw.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def _build_script():
-    spec = importlib.util.spec_from_file_location("build_desktop", ROOT / "scripts/build_desktop.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _nothing(_name: str) -> None:
@@ -48,17 +40,19 @@ def _collected(cmd: list[str], option: str) -> list[str]:
 
 
 def test_plan_names_the_optional_sdks_the_executable_leaves_out():
-    build = _build_script()
     cmd, notes, missing = build.plan(build.parse_args([]), platform="linux", find_spec=_nothing)
     assert _collected(cmd, "--collect-submodules") == ["adw"] and "--windowed" not in cmd
     assert "--collect-all" not in cmd
+    # the executable starts from the package's own entry module, and the build tool is not frozen into it
+    assert Path(cmd[0]) == ROOT / "src/adw/desktop/__main__.py" and Path(cmd[0]).is_file()
+    assert _collected(cmd, "--paths") == [str(ROOT / "src")]
+    assert "PyInstaller" in _collected(cmd, "--exclude-module")
     assert [n for n in notes if "claude_agent_sdk" in n and "--extra claude-code" in n and "kind: claude_code" in n]
     assert [n for n in notes if "google.genai" in n and "--extra gemini" in n and "kind: gemini" in n]
     assert missing == []  # nothing required: notes only
 
 
 def test_plan_collects_an_installed_sdk_as_modules_only():
-    build = _build_script()
     cmd, notes, missing = build.plan(build.parse_args(["--require", "claude_agent_sdk"]), platform="darwin",
                                      find_spec=_everything)
     assert "--windowed" in cmd and _collected(cmd, "--collect-all") == ["webview"]
@@ -70,7 +64,6 @@ def test_plan_collects_an_installed_sdk_as_modules_only():
 
 
 def test_require_fails_the_build_before_pyinstaller_runs(capsys):
-    build = _build_script()
     rc = build.main(["--require", "claude_agent_sdk"], find_spec=_nothing)
     assert rc == 2
     captured = capsys.readouterr()
@@ -154,10 +147,10 @@ def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk(
     steps = workflow["jobs"]["build"]["steps"]
     runs = [s["run"] for s in steps if isinstance(s.get("run"), str)]
     sync = [run for run in runs if run.startswith("uv sync")]
-    build = [run for run in runs if "build_desktop.py" in run]
+    build_runs = [run for run in runs if "adw.desktop.build" in run]
     smoke = [run for run in runs if "/api/app/status" in run]
     assert sync and all("--extra claude-code" in run and "--extra desktop" in run for run in sync)
-    assert build and all("--require claude_agent_sdk" in run for run in build)
+    assert build_runs and all("--require claude_agent_sdk" in run for run in build_runs)
     # the built file, not the build machine, must report the SDK (the field the controller adds to the status),
     # and a failed check prints app.log, where importable() left the import error
     assert smoke and all('"claude_agent_sdk": *true' in run and '"frozen": *true' in run for run in smoke)
