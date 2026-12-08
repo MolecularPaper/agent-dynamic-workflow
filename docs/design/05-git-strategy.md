@@ -1,6 +1,6 @@
 # 05. Git 전략
 
-## 1. 브랜치 명명(`src/adw/gitops/naming.py`)
+## 1. 브랜치 명명(`src/gitops/naming.py`)
 | 단위 | 이름 | 분기 기준 |
 |---|---|---|
 | 작업용 | `adw/<run>/_base` | 사용자가 지정한 브랜치 |
@@ -14,7 +14,7 @@
 - 구성 요소는 `[a-z0-9][a-z0-9.-]*`만 허용하고, `..`, `.lock` 접미어, `.`로 끝나는 이름은 거부한다.
 - 생성 순서는 기획서와 같다: 사용자 브랜치 → 작업용 → Department → Team → Worker
 
-## 2. 병합(`src/adw/gitops/service.py`)
+## 2. 병합(`src/gitops/service.py`)
 - 순서는 기획서와 같다.
   1. Worker → Team: Leader 승인 시
   2. Team → Department: Manager 승인 시
@@ -49,7 +49,7 @@
 | 병합 커밋 | `adw-runtime` |
 | 조직 레지스트리 | `adw-runtime`(임시 인덱스로 worktree 없이 커밋, `commit_file`) |
 
-## 5. PR·MR 생성(`src/adw/gitops/pr.py`)
+## 5. PR·MR 생성(`src/gitops/pr.py`)
 - 완료 시 작업용 브랜치를 `git push -u <remote> <branch>`로 올린다.
 - 호스팅 선택(`git.hosting`, 기본 `auto`)
   - 원격 URL이 `github.com`이면 GitHub를 쓴다.
