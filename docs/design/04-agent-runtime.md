@@ -1,6 +1,6 @@
 # 04. 에이전트 런타임
 
-## 1. 실행기(`src/adw/agents/executor.py`)
+## 1. 실행기(`src/agents/executor.py`)
 - 프로바이더 중립 tool loop이다. 매 턴 다음을 수행한다.
   1. 모델 호출
   2. 도구 실행
@@ -17,7 +17,7 @@
 - 트레이스: `logging.trace_dir`이 설정되면 `TraceWriter`(`agents/trace.py`)가 턴마다 `<trace_dir>/<run>/<주소>.jsonl`에 `turn_start`(모델·프로바이더·effort·system 프롬프트의 해시와 길이·프롬프트·도구 목록), `completion`(텍스트·도구 호출·사용량·지연), `tool_result`(인자·결과·오류 여부), `retry`, `turn_end`(결과·비용)와 쓰기 도구 호출의 `audit` 레코드를 남긴다. 환경 변수·요청 객체·system 프롬프트 원문은 쓰지 않고 비밀값은 치환한다(07 문서 1절).
 - 대화 맥락: 매 턴 메신저 이력에서 해당 work item의 관련 메시지를 모아 **새 대화**를 구성한다(`history_of`). 대화를 별도로 저장하지 않는다(사용자 결정).
 
-## 2. 프로바이더 어댑터(`src/adw/llm/`)
+## 2. 프로바이더 어댑터(`src/llm/`)
 | 어댑터 | 대상 | 비고 |
 |---|---|---|
 | `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처 R1) |
@@ -31,7 +31,7 @@
 - 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처 R1).
 
 ## 3. 모델 카탈로그와 라우터
-- 카탈로그: `src/adw/resources/models.yaml`(Anthropic 모델). 프로젝트의 `.adw/models.yaml`로 확장한다.
+- 카탈로그: `src/resources/models.yaml`(Anthropic 모델). 프로젝트의 `.adw/models.yaml`로 확장한다.
   - 가격(USD/MTok): Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처 R1)
   - **타사 모델의 현재 정확한 라인업은 모릅니다.** 따라서 기본 카탈로그에 넣지 않는다. `adw models sync`가 각 프로바이더의 models 목록 API에서 id를 가져오고, 점수·가격·컨텍스트는 운영자가 입력한다. 점수가 없는 모델은 선택에서 제외한다.
 - 선택 알고리즘(`ModelRouter.select`)
@@ -43,7 +43,7 @@
   6. 상위 3개를 대체 후보 체인으로 반환한다.
 - 요구사항 입력: Team·Worker 생성 제안서의 `leader_requirement`/`requirement`(`ModelRequirement`)가 "필요 요구사항에 따른 자동 선택"의 입력이 된다.
 
-## 4. 도구와 권한(`src/adw/tools/`)
+## 4. 도구와 권한(`src/tools/`)
 | 도구 | 역할 | 제한 |
 |---|---|---|
 | `view_diff`, `read_file_at`, `list_files_at`, `grep_at`, `git_log` | Worker 외 전 역할 | 이 run의 `adw/<run>/` 브랜치, 사용자 기준 브랜치, 커밋 SHA만 허용한다. `-`로 시작하는 인자와 `..`는 거부한다. |
@@ -52,7 +52,7 @@
 
 - `ToolAudit`은 쓰기 가능 도구 호출을 기록한다. E2E 테스트는 이 기록으로 "쓰기는 Worker만"을 검증한다.
 
-## 5. 프롬프트(`src/adw/agents/prompts/`)
+## 5. 프롬프트(`src/agents/prompts/`)
 - system 프롬프트는 다음 요소를 이어 붙여 구성한다(`Runtime.llm`). 규칙 파일은 아래와 같이 user 프롬프트에 들어간다.
   - `common.md`(프로토콜 규칙, 판정 정의, 데이터와 지시의 구분)
   - 역할 파일
