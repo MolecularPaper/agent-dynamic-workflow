@@ -8,10 +8,29 @@
 00-overview의 4절에 설계 문서 목록과 용어 대응 표가 있고, 5절에 모듈별 구현 위치가 있다.
 수정할 영역의 설계 문서도 함께 읽는다.
 
-`docs/test2/`, `docs/test3/`, `docs/ops/`는 테스트와 운영의 기록이며 설계 문서가 아니다.
+`docs/ops/`는 개발 세션의 운영 기록이며 설계 문서가 아니다.
 
 기능이나 구성을 변경하면 `docs/design/`의 해당 문서와 README를 함께 갱신한다.
 작업 규칙이 바뀌면 이 문서도 함께 갱신한다.
+
+## 저장소 구성
+
+코드는 `src/` 바로 아래에 둔다.
+`src/`가 Python 패키지이며 import 이름은 `src`다(`from src.errors import SetupError`).
+`src/` 아래에 패키지 이름의 폴더(`src/adw/`)를 다시 두지 않는다.
+CLI 명령 이름은 `adw`이며 `pyproject.toml`의 `[project.scripts]`가 `src.cli:app`에 연결한다.
+
+`src/` 폴더 자체는 `sys.path`와 `PYTHONPATH`에 추가하지 않는다.
+추가하면 `import secrets`가 표준 라이브러리 대신 `src/secrets.py`를 가져온다.
+패키지는 저장소 루트를 기준으로 `src.x` 형식으로만 import한다.
+
+저장소 루트에 `scripts/` 폴더를 두지 않는다.
+빌드처럼 저장소에서 실행하는 코드도 패키지의 모듈로 두고 `python -m src.desktop.build`와 같이 실행한다.
+
+운영 테스트용 코드와 문서는 저장소에 추가하지 않는다.
+운영 테스트는 실제 저장소와 실제 프로바이더로 ADW를 장기간 구동하여 동작을 확인하는 테스트다.
+그 테스트를 운영하는 스크립트(시작, 수집, watchdog, 시드 저장소)와 기록 문서(계획, 보고서, 운영 로그)가 해당한다.
+`scripts/test2`, `scripts/test3`, `docs/test2`, `docs/test3`은 이 규칙에 따라 삭제했다(사용자 결정, 2026-12-08).
 
 ## 작업 절차
 
@@ -79,7 +98,7 @@ uv run --frozen pytest -q --ignore=tests/browser
 위 명령은 CI(`.github/workflows/ci.yml`)의 Lint 단계와 Test 단계가 실행하는 명령이다.
 `--frozen`은 `uv.lock`을 다시 계산하지 않고 그대로 사용하게 한다.
 
-대시보드 페이지(`src/adw/resources/dashboard.html`)를 수정했다면 브라우저 테스트도 실행한다.
+대시보드 페이지(`src/resources/dashboard.html`)를 수정했다면 브라우저 테스트도 실행한다.
 
 ```bash
 uv sync --frozen --extra dev --extra browser
@@ -88,13 +107,11 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 ```
 
 동작 코드를 수정하지 않았다면 `git diff --stat origin/dev`로 주석과 마크다운 외의 변경 사항이 없는지도 확인한다.
-다음 마크다운 파일은 문서가 아니라 동작 코드로 취급한다.
-
-- `src/adw/agents/prompts/`의 `.md` 파일은 에이전트에 전달하는 프롬프트이며 `src/adw/agents/prompting.py`가 읽는다.
-- `scripts/test3/seed/`의 `.md` 파일은 테스트 대상 저장소에 복사하는 시드이며 `tests/unit/test_test3_scripts.py`가 내용을 검사한다.
+`src/agents/prompts/`의 `.md` 파일은 문서가 아니라 동작 코드로 취급한다.
+에이전트에 전달하는 프롬프트이며 `src/agents/prompting.py`가 읽는다.
 
 CI는 `ubuntu-latest`에서만 실행한다.
-`scripts/test3/watchdog.py`의 `fcntl`과 셸 스크립트처럼 POSIX를 전제로 한 코드가 있어 Windows에서는 실패하는 테스트가 있다.
+symlink 생성처럼 POSIX를 전제로 한 테스트가 있어 Windows에서는 실패하는 테스트가 있다.
 Windows에서 실행한 결과는 변경 전 `dev`의 결과와 대조하여 판정한다.
 
 ### 커밋
@@ -123,7 +140,7 @@ Windows에서 실행한 결과는 변경 전 `dev`의 결과와 대조하여 판
 | chore    | 기타 변경                           |
 | revert   | 이전 커밋 되돌리기                  |
 
-- scope에는 변경한 영역을 적는다(예: `runtime`, `executor`, `config`, `test3`).
+- scope에는 변경한 영역을 적는다(예: `runtime`, `executor`, `config`, `desktop`).
   영역을 특정할 수 없으면 scope를 생략한다.
 - 헤더는 최대 100자이며, 본문과 푸터의 각 줄도 최대 100자다.
 - subject 끝에 마침표를 적지 않는다.
@@ -192,13 +209,13 @@ import 문만 보고도 그 이름이 어느 모듈에 정의되어 있는지 �
 
 ```python
 # 금지: 다른 모듈이 다시 내보낸 이름을 가져온다
-from adw.config import SetupError
+from src.config import SetupError
 
 # 권장: 정의된 모듈을 직접 참조한다
-from adw.errors import SetupError
+from src.errors import SetupError
 ```
 
-`tests/integration/test_architecture_regressions.py`의 `test_names_are_imported_from_the_module_that_defines_them`이 `src/adw`와 `tests`의 import 문과 `src/adw`의 `__all__`에서 이 규칙을 검사한다.
+`tests/integration/test_architecture_regressions.py`의 `test_names_are_imported_from_the_module_that_defines_them`이 `src`와 `tests`의 import 문과 `src`의 `__all__`에서 이 규칙을 검사한다.
 
 모듈 안에서만 사용하는 이름은 밑줄(`_`)로 시작하여 공개하지 않는다.
 
@@ -216,7 +233,7 @@ from adw.errors import SetupError
 ### 하드코딩 금지
 
 문자열과 숫자를 로직 안에 직접 적지 않는다.
-운영자가 조정하는 값은 설정 모델(`src/adw/config.py`)과 기본 설정 파일(`src/adw/resources/`)에서 관리한다.
+운영자가 조정하는 값은 설정 모델(`src/config.py`)과 기본 설정 파일(`src/resources/`)에서 관리한다.
 그 밖의 고정 값은 그 값을 소유한 모듈에 이름을 붙인 상수로 선언한다.
 
 ### 코드 일관성
@@ -520,9 +537,9 @@ done
 
 - 변경될 수 있는 정보는 과거 자료나 기억에 의존하지 않고 작성 시점에 다시 확인한다.
   라이브러리와 도구의 버전, API 사양, 모델 ID와 가격, 외부 서비스의 한도와 정책, 법률과 규정이 해당한다.
-  `src/adw/resources/models.yaml`의 모델 정보와 `pyproject.toml`의 의존성 버전이 그 예다.
+  `src/resources/models.yaml`의 모델 정보와 `pyproject.toml`의 의존성 버전이 그 예다.
 - 과거 정보와 최신 정보를 구분하고, 변경될 수 있는 정보에는 기준 날짜를 적는다.
-  `src/adw/resources/models.yaml`의 주석이 모델 표의 기준 날짜를 적고, `docs/design/open-questions.md`의 결정 기록이 답변 날짜를 적어 둔 것이 그 예다.
+  `src/resources/models.yaml`의 주석이 모델 표의 기준 날짜를 적고, `docs/design/open-questions.md`의 결정 기록이 답변 날짜를 적어 둔 것이 그 예다.
 - 최신 정보를 확인할 수 없으면 확인하지 못했다고 밝히고, 확인한 자료의 기준 날짜를 적는다.
 
 ### 근거로 삼지 않을 것
