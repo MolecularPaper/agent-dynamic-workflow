@@ -94,7 +94,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 - Windows 런타임: Worker 명령의 인자 분리(`shlex.split`, POSIX 규칙)와 타임아웃 시 프로세스 그룹 종료(`os.killpg`, POSIX 전용)는 Windows에서 검증하지 않았다(10 문서 4절). 데스크톱 창·빌드의 미검증 항목은 8절에 있다.
 
 ## 7. 관리자 대시보드
-로컬 웹 페이지 한 장으로 run·조직·모델·설정·런타임 상태를 확인하고, slash command와 같은 조치(run 시작, 질문 답변, 취소, 재전달)를 한다. 구현은 `src/adw/dashboard/`(aiohttp; `pyproject.toml`의 직접 의존성이며 discord.py도 이를 요구한다)와 `src/adw/resources/dashboard.html`(외부 자원 없는 단일 파일)이다.
+로컬 웹 페이지 한 장으로 run·조직·모델·설정·런타임 상태를 확인하고, slash command와 같은 조치(run 시작, 질문 답변, 취소, 재전달)를 한다. 구현은 `src/dashboard/`(aiohttp; `pyproject.toml`의 직접 의존성이며 discord.py도 이를 요구한다)와 `src/resources/dashboard.html`(외부 자원 없는 단일 파일)이다.
 
 | 실행 방법 | 데이터 원천 | 용도 |
 |---|---|---|
@@ -108,7 +108,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 보안: 인증이 없다. 기본값인 루프백 주소에서만 쓴다. `Host` 헤더가 루프백 이름·바인드 주소·`dashboard.allowed_hosts` 중 어느 것도 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다. 네트워크에 노출하려면 `host: 0.0.0.0`과 함께 브라우저가 접속에 쓰는 주소를 `allowed_hosts`에 적어야 하며(없으면 시작을 거부), 이때 시작 로그에 경고가 남는다. 네트워크에 노출된 대시보드는 조회 전용이다: run 시작·답변·취소·재전달·목록 새로고침은 `dashboard.token_env`(기본 `ADW_DASHBOARD_TOKEN`) 변수의 값을 `X-ADW-Token` 헤더로 보내야 받고(변수가 없으면 403), 페이지는 처음 거부될 때 토큰을 한 번 묻는다. 설정·비밀값 쓰기는 토큰이 있어도 거부한다(08 문서 4절). 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시).
 
-API 경로(라우트 표는 `src/adw/dashboard/server.py`, 핸들러는 `src/adw/dashboard/routes_*.py`). "네트워크 바인드"는 루프백이 아닌 `dashboard.host`를 뜻한다. 런타임이 없을 때(데스크톱 앱에서 시작 전) run·조직·모델 경로는 409를 돌려준다.
+API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboard/routes_*.py`). "네트워크 바인드"는 루프백이 아닌 `dashboard.host`를 뜻한다. 런타임이 없을 때(데스크톱 앱에서 시작 전) run·조직·모델 경로는 409를 돌려준다.
 
 | 경로 | 메서드 | 데이터 원천 | 네트워크 바인드에서 | 런타임 없을 때 |
 |---|---|---|---|---|
@@ -128,21 +128,21 @@ API 경로(라우트 표는 `src/adw/dashboard/server.py`, 핸들러는 `src/adw
 ### 구성
 | 구성 요소 | 파일 | 역할 |
 |---|---|---|
-| 진입점 | `src/adw/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
-| 앱 컨트롤러 | `src/adw/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
-| 앱 패널·설정 화면 | `src/adw/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
-| 빌드 | `scripts/build_desktop.py`, `scripts/adw_desktop_entry.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules adw`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data adw`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `adw/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다 |
+| 진입점 | `src/desktop/app.py`(`adw desktop`, `adw-desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
+| 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `adw init`과 같은 초기화), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
+| 앱 패널·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 개요 화면 상단의 '프로그램' 패널(프로젝트 폴더, 실행 방식, 시작/중지/재시작, 오류)과 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 패널만 보여 준다 |
+| 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
 
 ### 실행 방식
 | 방식 | 명령 | 조건 |
 |---|---|---|
 | 개발 환경 | `uv sync --extra desktop && uv run adw desktop [--project <repo>] [--port 8765] [--browser]` | Python 3.11+, uv |
-| 단일 실행 파일 | `uv sync --extra desktop --extra build --extra claude-code && uv run python scripts/build_desktop.py --require claude_agent_sdk` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다. `claude-code` extra 없이 빌드한 파일은 `claude_code` 프로바이더를 거부한다(런타임 시작 시 "provider kind claude_code needs claude-agent-sdk") |
+| 단일 실행 파일 | `uv sync --extra desktop --extra build --extra claude-code && uv run python -m src.desktop.build --require claude_agent_sdk` → `dist/adw-desktop`(Windows: `adw-desktop.exe`) 실행 | 빌드한 운영체제·아키텍처에서만 실행된다. Python 설치가 필요 없다. `claude-code` extra 없이 빌드한 파일은 `claude_code` 프로바이더를 거부한다(런타임 시작 시 "provider kind claude_code needs claude-agent-sdk") |
 
 첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 id·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 앱 패널에서 런타임 시작(에이전트 실행 또는 관찰 전용). 이후 실행부터는 마지막 프로젝트로 자동 시작한다. 포트 8765가 사용 중이면 빈 포트를 고른다.
 
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
-- `uv run python scripts/build_desktop.py`로 `dist/adw-desktop`(약 37 MB) 생성.
+- `uv run python scripts/build_desktop.py`(당시 경로. 현재는 `python -m src.desktop.build`)로 `dist/adw-desktop`(약 37 MB) 생성.
 - 실행 파일을 `--browser --no-open --project <새 git 저장소>`로 실행: `GET /api/app/status`가 `frozen: true`를 보고하고, 페이지가 제공되며, 번들 안의 `adw.example.yaml`로 `.adw/config.yaml`과 레지스트리가 만들어졌다. `POST /api/secrets`가 `~/.adw/secrets.yaml`을 0600으로 만들었고, `POST /api/app/runtime/start`(관찰 전용)는 Discord 로그인 단계까지 진행해 토큰 오류를 앱 패널의 상태로 보고했다(프로세스는 계속 동작).
 - 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트 미선택 화면 → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)·중지, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
@@ -174,6 +174,14 @@ API 경로(라우트 표는 `src/adw/dashboard/server.py`, 핸들러는 `src/adw
 - 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
 - run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다(2026-10-16 보강: `messenger.type: file`과 원장 미러, 시작 시 자동 재개로 이 경우 run이 이어진다. 9절). Discord 메신저에서는 이력이 서버에 남아 `adw resume`으로 이어진다(06 문서).
 - 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
+
+### 검증(빌드 모듈 이동과 패키지 이름 변경 후, Linux x86_64, 2026-12-08)
+빌드 스크립트를 `src/desktop/build.py`로 옮기고 패키지 이름을 `src`로 변경한 뒤(`8464e20`) 다시 확인했다.
+
+- `uv run --frozen python -m src.desktop.build --require claude_agent_sdk`로 `dist/adw-desktop`(36,282,704 B)을 생성했다. Python 3.11, PyInstaller 6.22.3이며 `desktop` extra는 설치하지 않았다.
+- 실행 파일을 `--browser --no-open --port 8799`로 실행했다. `GET /api/app/status`가 `frozen: true`와 `optional_sdks`의 `claude_agent_sdk: true`를 보고했고, `GET /`이 번들 안의 `dashboard.html`을 제공했다.
+- 빌드 산출물의 모듈 목록(`build/pyinstaller/adw-desktop/PYZ-00.toc`)에 `src.desktop.build`는 있고 `PyInstaller`는 없다.
+- Windows·macOS 빌드는 이 변경 뒤에 실행하지 않았다.
 
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
