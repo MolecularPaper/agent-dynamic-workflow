@@ -445,7 +445,7 @@
       ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
       ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
       <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button>
-        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다(대시보드 주소·포트는 다음 실행부터)." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
+        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
     const sections = st.form.map((sec) => `<section class="panel"><h2>${esc(sec.label)}${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
       ${sec.help ? `<p class="muted">${esc(sec.help)}</p>` : ""}<div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
     return head + renderSecrets() + sections;
