@@ -296,8 +296,12 @@ async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line
 
 async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
     async with _Server(repo) as s:
-        res = await s.client.get("/api/overview", headers={"Host": "evil.example:1"})
-        assert res.status_code == 421
+        for host in ("evil.example:1", f"192.168.1.9:{s.server.port}"):  # a rebound name, this machine's LAN address
+            res = await s.client.get("/api/overview", headers={"Host": host})
+            assert res.status_code == 421 and "loopback address only" in res.json()["error"], host
+        # the names browsers use for this machine, in any case, with and without the port
+        for host in (f"LocalHost:{s.server.port}", "127.0.0.1", f"[::1]:{s.server.port}"):
+            assert (await s.client.get("/api/models", headers={"Host": host})).status_code == 200, host
         res = await s.client.post("/api/runs", content="instruction=x",
                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
         assert res.status_code == 415
@@ -332,36 +336,14 @@ async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch
         assert page.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
-async def test_the_server_reports_its_url(repo, host):
+async def test_the_server_listens_on_the_loopback_address_only_and_reports_its_url(repo):
+    """The dashboard has no authentication: nothing but this machine may reach it."""
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    server = DashboardServer(rt, host=host, port=0)
+    server = DashboardServer(rt, port=0)
     url = await server.start()
     try:
-        assert url.startswith("http://") and url.endswith(f":{server.port}/") and server.port > 0
-        if host == "127.0.0.1":
-            assert url == f"http://127.0.0.1:{server.port}/"
-    finally:
-        await server.stop()
-
-
-async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
-    from src.errors import SetupError
-
-    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    with pytest.raises(SetupError, match="allowed_hosts"):
-        await DashboardServer(rt, host="0.0.0.0", port=0).start()
-
-    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5", "Adw.Example"])
-    url = await server.start()
-    try:
-        assert url == f"http://192.168.1.5:{server.port}/"  # the address browsers use, not 0.0.0.0
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
-            for host in (f"192.168.1.5:{server.port}", "adw.example", "localhost"):
-                res = await client.get("/api/models", headers={"Host": host})
-                assert res.status_code == 200, host
-            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
-            assert res.status_code == 421 and "allowed_hosts" in res.json()["error"]
+        assert server.port > 0 and url == f"http://127.0.0.1:{server.port}/"
+        assert [address[0] for address in server._runner.addresses] == ["127.0.0.1"]
     finally:
         await server.stop()
 
@@ -443,49 +425,6 @@ async def test_a_run_started_during_a_scan_stays_listed(repo, monkeypatch):
         assert run in runs  # the finished scan did not overwrite the run started meanwhile
 
 
-async def test_the_bind_host_is_compared_case_insensitively(repo):
-    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    assert DashboardServer(rt, host=" Adw.Local ", port=0).host == "adw.local"  # stored like Host headers compare
-    # Bind by address (a name may resolve to ::1 first on CI, with its own ephemeral port) and send the
-    # mixed-case spelling browsers could use: the comparison lowercases both sides.
-    server = DashboardServer(rt, host="127.0.0.1", port=0)
-    await server.start()
-    try:
-        async with httpx.AsyncClient(base_url=server.url) as client:
-            res = await client.get("/api/models", headers={"Host": f"LocalHost:{server.port}"})
-            assert res.status_code == 200
-    finally:
-        await server.stop()
-
-
-async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
-    from src.dashboard.guard import host_of
-    from src.errors import SetupError
-
-    assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
-    assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
-    assert host_of("[fd00::1]:9") == "fd00::1"
-    assert host_of("fd00::1") == "fd00::1" and host_of("2001:DB8::5") == "2001:db8::5"  # bare IPv6, as ip addr prints it
-    assert host_of("http://") is None and host_of(":8765") is None
-
-    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
-    with pytest.raises(SetupError, match="without a host name"):
-        await DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["http://"]).start()
-
-    server = DashboardServer(rt, host="0.0.0.0", port=0, allowed_hosts=["192.168.1.5:8765", "[fd00::1]:9"])
-    assert server.allowed_hosts == ["192.168.1.5", "fd00::1"]
-    await server.start()
-    try:
-        assert server.url == f"http://192.168.1.5:{server.port}/"  # no IPv6 brackets around host:port
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{server.port}") as client:
-            for host in (f"192.168.1.5:{server.port}", "192.168.1.5", f"[fd00::1]:{server.port}"):
-                assert (await client.get("/api/models", headers={"Host": host})).status_code == 200, host
-            res = await client.get("/api/models", headers={"Host": "192.168.1.9:8765"})
-            assert res.status_code == 421 and "add '192.168.1.9' to" in res.json()["error"]
-    finally:
-        await server.stop()
-
-
 async def test_a_port_in_use_is_a_setup_error(repo):
     from src.errors import SetupError
 
@@ -493,77 +432,11 @@ async def test_a_port_in_use_is_a_setup_error(repo):
     first = DashboardServer(rt, port=0)
     await first.start()
     try:
-        second = DashboardServer(rt, port=first.port)  # e.g. adw dashboard left running while adw serve restarts
-        with pytest.raises(SetupError, match="dashboard.port"):
+        second = DashboardServer(rt, port=first.port)  # e.g. a second adw-desktop on the same --port
+        with pytest.raises(SetupError, match="choose another port with --port"):
             await second.start()
     finally:
         await first.stop()
-
-
-async def test_settings_and_secrets_are_read_only_on_a_network_dashboard(repo, tmp_path, monkeypatch):
-    """`adw dashboard` on 0.0.0.0 has no authentication: the configuration bounds what Workers may run,
-    so it must not be writable from the network (the desktop application and a loopback bind may write)."""
-    from src.secrets import SecretStore
-
-    async with _Server(repo) as s:
-        s.server.secrets = SecretStore(tmp_path / "s.yaml")
-        s.server.project_root = repo
-        (repo / ".adw").mkdir(exist_ok=True)
-        (repo / ".adw/config.yaml").write_text("project: demo\n")
-        body = (await s.client.get("/api/settings")).json()
-        assert (await s.client.post("/api/settings", json={"config": body["config"]})).status_code == 200  # loopback
-        s.server.host = "0.0.0.0"  # as if bound to the network with allowed_hosts (requests still use a loopback Host)
-        assert (await s.client.get("/api/settings")).status_code == 200  # reads stay available
-        res = await s.client.post("/api/settings", json={"config": body["config"]})
-        assert res.status_code == 403 and "read-only" in res.json()["error"]
-        res = await s.client.post("/api/secrets", json={"name": "ANTHROPIC_API_KEY", "value": "sk-0123456789abcdef"})
-        assert res.status_code == 403 and not (tmp_path / "s.yaml").exists()
-
-
-async def test_actions_on_a_network_dashboard_need_the_operator_token(repo, monkeypatch):
-    """Bound to the network the dashboard has no authentication, yet starting a run spends the budget,
-    `answer` can raise it and `cancel` stops work: every action needs the token of dashboard.token_env in
-    X-ADW-Token there. Without the variable the network dashboard is read-only; loopback needs nothing."""
-    monkeypatch.delenv("ADW_DASHBOARD_TOKEN", raising=False)
-    async with _Server(repo) as s:
-        s.server.host = "0.0.0.0"  # as if bound to the network with allowed_hosts (requests still use a loopback Host)
-        assert (await s.client.get("/api/overview")).status_code == 200  # reads stay available
-        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
-        assert res.status_code == 403 and res.json()["token_required"] is True and "ADW_DASHBOARD_TOKEN" in res.json()["error"]
-        assert (await s.client.post("/api/runs/refresh", json={})).status_code == 403
-        assert (await s.client.post("/api/runs/r1/cancel", json={})).status_code == 403
-
-        monkeypatch.setenv("ADW_DASHBOARD_TOKEN", "s3cret-token-0123456789")
-        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"})
-        assert res.status_code == 403 and res.json()["token_required"] is True  # no header
-        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"},
-                                  headers={"X-ADW-Token": "wrong"})
-        assert res.status_code == 403
-        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "x"},
-                                  headers={"X-ADW-Token": "s3cret-token-0123456789"})
-        assert res.status_code == 200 and res.json()["run"]
-        # the configuration stays read-only from the network even with the token: it bounds what Workers run
-        res = await s.client.post("/api/settings", json={"config": {}}, headers={"X-ADW-Token": "s3cret-token-0123456789"})
-        assert res.status_code == 403 and "read-only" in res.json()["error"]
-
-        s.server.host = "127.0.0.1"
-        monkeypatch.delenv("ADW_DASHBOARD_TOKEN")
-        res = await s.client.post("/api/runs", json={"base_branch": "main", "instruction": "y"})
-        assert res.status_code == 200  # the operator's own machine
-
-
-def test_a_network_dashboard_lists_its_token_among_the_secrets_and_validates_the_name():
-    from src.config import AdwConfig
-    from src.dashboard.settings import ConfigInvalid, validate_config
-    from src.secrets import secret_names
-
-    cfg = AdwConfig(project="p")
-    assert "ADW_DASHBOARD_TOKEN" not in secret_names(cfg)  # loopback: no token is used
-    cfg.dashboard.host = "0.0.0.0"
-    assert secret_names(cfg)["ADW_DASHBOARD_TOKEN"] == ["dashboard (network actions)"]
-    with pytest.raises(ConfigInvalid) as exc:
-        validate_config({"project": "p", "dashboard": {"token_env": "PATH"}})
-    assert [e["loc"] for e in exc.value.errors] == ["dashboard.token_env"]
 
 
 async def test_the_overview_names_the_provider_a_run_waits_for(repo):

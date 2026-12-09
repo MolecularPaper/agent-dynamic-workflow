@@ -16,7 +16,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from src.config import DASHBOARD_HOST, DASHBOARD_PORT
+from src.config import DASHBOARD_PORT
 from src.desktop.controller import AppController
 from src.errors import SetupError
 from src.logging_setup import configure_stderr
@@ -49,7 +49,7 @@ def _build_server(controller: AppController, port: int):
 
     # The remembered (or --project) project is known before any runtime exists: settings and secrets must
     # open right away, e.g. to enter the key a failed auto-start is missing.
-    server = DashboardServer(None, host=DASHBOARD_HOST, port=port, live=False, controller=controller,
+    server = DashboardServer(None, port=port, live=False, controller=controller,
                              project_root=controller.project)
     controller.server = server
     return server

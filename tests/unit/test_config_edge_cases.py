@@ -99,7 +99,7 @@ def test_workflow_and_tool_bounds_are_validated():
     with pytest.raises(ValidationError):
         AdwConfig.model_validate({"workflow": {"max_parallel_llm": 0}})  # a semaphore of 0 blocks every call
     for bad in ({"workflow": {"max_agent_turns": 0}}, {"workflow": {"budget_usd": 0}}, {"workflow": {"budget_usd": ".inf"}},
-                {"tools": {"command_timeout": 0}}, {"dashboard": {"port": 70000}}):
+                {"tools": {"command_timeout": 0}}):
         with pytest.raises(ValidationError):
             AdwConfig.model_validate(bad)
     AdwConfig.model_validate({"workflow": {"max_feedback_rounds": 0, "max_rejects": 0}})
@@ -142,6 +142,19 @@ def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tool
     # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
     assert cfg.tools.sandbox.kind == SANDBOX_NONE
     assert "kind: docker" in (tmp_path / ".adw/config.yaml").read_text(encoding="utf-8")  # documented, commented out
+
+
+def test_a_configuration_file_with_the_removed_dashboard_section_still_loads(tmp_path, caplog):
+    """Every file made from the earlier example has a ``dashboard`` section (bind address, port, token variable).
+    The dashboard is served on the loopback address only now: the section is reported and ignored."""
+    (tmp_path / ".adw").mkdir()
+    (tmp_path / ".adw/config.yaml").write_text(
+        "project: demo\ndashboard:\n  enabled: true\n  host: 0.0.0.0\n  port: 8765\n  allowed_hosts: [adw.example]\n"
+        "workflow:\n  budget_usd: 7\n", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="src.config"):
+        cfg = AdwConfig.load(tmp_path)
+    assert cfg.workflow.budget_usd == 7 and not hasattr(cfg, "dashboard")
+    assert "unknown setting dashboard is ignored" in caplog.text
 
 
 def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypatch, caplog):

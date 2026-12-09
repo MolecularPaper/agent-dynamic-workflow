@@ -84,8 +84,6 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
     if cfg.messenger.type == MESSENGER_DISCORD:
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
-    if not cfg.dashboard.on_loopback():
-        uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if _SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:

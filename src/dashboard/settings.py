@@ -40,12 +40,6 @@ _LABELS: dict[str, tuple[str, str]] = {
     "messenger.file.mirror.branch": ("미러 브랜치", "adw/<이름>; run id 모양의 이름은 불가"),
     "messenger.file.mirror.interval_seconds": ("동기화 간격(초)", "최소 10"),
     "messenger.file.mirror.push_branches": ("adw/* 브랜치도 push", "끄면 원장 브랜치만 push한다"),
-    "dashboard": ("대시보드", ""),
-    "dashboard.enabled": ("adw serve에서도 제공", "true이면 adw serve가 대시보드를 함께 띄운다"),
-    "dashboard.host": ("바인드 주소", "인증이 없으므로 127.0.0.1을 유지한다"),
-    "dashboard.port": ("포트", ""),
-    "dashboard.allowed_hosts": ("허용 Host 헤더", "네트워크 바인드(0.0.0.0)에서 브라우저가 쓰는 주소. 한 줄에 하나"),
-    "dashboard.token_env": ("조치 토큰 변수", "네트워크 바인드에서 run 시작·답변·취소가 요구하는 X-ADW-Token 값을 담는 환경 변수. 변수가 없으면 네트워크에서는 조회만 가능"),
     "models": ("모델", ""),
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
@@ -239,8 +233,7 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     key could never be entered from the dashboard (the row would have to be hidden and the runtime would
     fail for a missing token). Reported per field so the form marks the right input."""
     errors = []
-    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env),
-              ("dashboard.token_env", cfg.dashboard.token_env)]
+    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
     fields += [(f"models.providers.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
                if p.api_key_env and p.kind != KIND_CLAUDE_CODE]
     for loc, name in fields:

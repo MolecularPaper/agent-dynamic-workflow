@@ -272,5 +272,4 @@ def config_summary(cfg: AdwConfig) -> dict[str, Any]:
         "tools": cfg.tools.model_dump(),
         "checks": cfg.checks.model_dump(),
         "rules": cfg.rules.model_dump(),
-        "dashboard": cfg.dashboard.model_dump(),
     }

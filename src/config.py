@@ -260,31 +260,10 @@ class LoggingConfig(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"  # level of the log file
 
 
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
-# Defaults of the dashboard settings, shared with the command line options and the server that take the same values.
+# The dashboard is not configurable: it has no authentication, so the desktop application serves it on the
+# loopback address only, on the port of its ``--port`` option.
 DASHBOARD_HOST = "127.0.0.1"
-DASHBOARD_PORT = 8765
-DASHBOARD_TOKEN_ENV = "ADW_DASHBOARD_TOKEN"
-
-
-class DashboardConfig(BaseModel):
-    """Local admin web page (``adw dashboard``, or inside ``adw serve`` when enabled). It has no
-    authentication on the loopback address. Bound to the network it is read-only: actions (start,
-    answer, cancel, resume) need the token named by ``token_env`` in the ``X-ADW-Token`` header, and the
-    settings and secrets pages cannot write at all."""
-
-    enabled: bool = False  # also serve it from `adw serve`
-    host: str = DASHBOARD_HOST
-    port: int = Field(default=DASHBOARD_PORT, ge=0, le=65535)  # 0 = any free port
-    # Host names/addresses browsers use to reach a dashboard that is not on the loopback address (a
-    # wildcard bind such as 0.0.0.0 needs them: requests with any other Host header are refused).
-    allowed_hosts: list[str] = Field(default_factory=list)
-    # Environment variable holding the token network clients must send in X-ADW-Token for actions. Unset
-    # variable = no actions from the network (the messenger remains the control plane).
-    token_env: str = DASHBOARD_TOKEN_ENV
-
-    def on_loopback(self) -> bool:
-        return self.host.strip().lower() in LOOPBACK_HOSTS
+DASHBOARD_PORT = 8765  # default of ``--port``
 
 
 def unknown_keys(model: type[BaseModel], data: dict, prefix: str = "") -> list[str]:
@@ -307,7 +286,6 @@ def unknown_keys(model: type[BaseModel], data: dict, prefix: str = "") -> list[s
 class AdwConfig(BaseModel):
     project: str = "project"
     messenger: MessengerConfig = Field(default_factory=MessengerConfig)
-    dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     git: GitConfig = Field(default_factory=GitConfig)
