@@ -1,4 +1,4 @@
-"""The operator's commands, as the transports, the dashboard and the CLI issue them.
+"""The operator's commands, as the transports and the dashboard issue them.
 
 ``UserCommands`` serves what ``CommandSink`` asks of the runtime: it validates a command, posts the message that
 carries it into the run (DIRECTIVE, ANSWER, CANCEL) or asks the runtime for the re-dispatch, and words the reply
