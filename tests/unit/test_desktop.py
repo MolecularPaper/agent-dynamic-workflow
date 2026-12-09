@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import httpx
+import pytest
 import yaml
 
 from src.config import CONFIG_PATH, AdwConfig
@@ -358,3 +359,42 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
     finally:
         await ctl.shutdown()
         await ctl.server.stop()
+
+
+def test_the_folder_browser_lists_a_directory_that_holds_folders_the_user_may_not_enter(tmp_path, monkeypatch):
+    """`C:\\` holds `System Volume Information`, `/home` the other users' folders: looking for `.git` in one of
+    them is refused, and `Path.exists` re-raises everything but "not found". One such folder made the whole
+    listing fail with a 500."""
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    for name in ("locked", "plain", "unreadable"):
+        (tmp_path / name).mkdir()
+    exists, is_dir = Path.exists, Path.is_dir
+
+    def refused(path: Path) -> PermissionError:
+        return PermissionError(13, "Permission denied", str(path))
+
+    def guarded_exists(self, **kwargs):
+        if self.parent.name == "locked":
+            raise refused(self)
+        return exists(self, **kwargs)
+
+    def guarded_is_dir(self, **kwargs):
+        if self.name == "unreadable":
+            raise refused(self)
+        return is_dir(self, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", guarded_exists)
+    monkeypatch.setattr(Path, "is_dir", guarded_is_dir)
+    listing = AppController.browse(str(tmp_path))
+    assert [(e["name"], e["git"]) for e in listing["entries"]] == [("locked", False), ("plain", False), ("repo", True)]
+
+
+def test_the_port_option_takes_port_numbers_only(capsys):
+    """A value outside 0 to 65535 used to reach the socket and end the program with a traceback."""
+    from src.desktop.app import main
+
+    for value in ("70000", "-1", "http"):
+        with pytest.raises(SystemExit) as exit_info:
+            main(["--browser", "--no-open", "--port", value])
+        assert exit_info.value.code == 2
+        assert f"'{value}' is not a port number (0 to 65535" in capsys.readouterr().err
