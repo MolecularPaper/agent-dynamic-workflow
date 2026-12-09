@@ -34,6 +34,7 @@ from src.llm.base import (
 )
 from src.llm.catalog import ModelCatalog, add_unscored_models
 from src.llm.router import ModelRouter
+from src.project import init_project
 from src.secrets import SecretStore
 from src.tools.base import ToolBox
 from tests.conftest import fake_catalog, sh
@@ -112,6 +113,35 @@ def test_unknown_configuration_keys_are_reported_not_refused(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="src.config"):
         cfg = AdwConfig.load(tmp_path)
     assert cfg.workflow.budget_usd == 20.0 and "workflow.budget" in caplog.text and "worflow" in caplog.text
+
+
+def test_a_configuration_file_that_cannot_be_used_is_one_setup_error_naming_the_file(tmp_path):
+    """Every start-up path reports it as one line (the application panel shows the message), not as a traceback."""
+    (tmp_path / ".adw").mkdir()
+    path = tmp_path / ".adw/config.yaml"
+    for text in ("models:\n  providers:\n    anthropic:\n      kind: anthropik\n",  # a typo in a schema value
+                 "models: [unclosed\n",  # not YAML
+                 "- project: demo\n"):  # a list instead of a mapping
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(SetupError, match=r"^\.adw/config\.yaml: "):
+            AdwConfig.load(tmp_path)
+
+
+def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
+    for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
+        root = tmp_path / name
+        root.mkdir()
+        sh("git", "init", "-q", "-b", "main", cwd=root)
+        assert init_project(root) == [".adw/config.yaml", ".adw/org/registry.yaml"]
+        assert AdwConfig.load(root).project == name  # not an int, float or bool
+
+
+def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tools(tmp_path):
+    init_project(tmp_path)
+    cfg = AdwConfig.load(tmp_path)
+    # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
+    assert cfg.tools.sandbox.kind == SANDBOX_NONE
+    assert "kind: docker" in (tmp_path / ".adw/config.yaml").read_text(encoding="utf-8")  # documented, commented out
 
 
 def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypatch, caplog):
