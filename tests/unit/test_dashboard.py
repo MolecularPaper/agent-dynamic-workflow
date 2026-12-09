@@ -27,7 +27,7 @@ def _view(*envs: Envelope) -> RunView:
 
 def _directive(run: str = "r1") -> Envelope:
     return Envelope(run=run, type=MsgType.DIRECTIVE, sender="user", to="director", summary="build it",
-                    payload={"instruction": "build it", "base_branch": "main", "requested_by": "cli"})
+                    payload={"instruction": "build it", "base_branch": "main", "requested_by": "dashboard"})
 
 
 def test_run_state_follows_the_transcript():
@@ -83,7 +83,7 @@ def test_envelope_rows_never_carry_secrets_or_full_payloads():
 
 
 class _Server:
-    """A dashboard over a runtime whose handlers are not started (like `adw dashboard`)."""
+    """A dashboard over a runtime whose handlers are not started (like the observe mode of the application)."""
 
     def __init__(self, repo, live: bool = False):
         self.rt, self.messenger, _, _ = build_runtime(repo, lambda *_: (_ for _ in ()).throw(AssertionError))
@@ -532,7 +532,7 @@ async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_m
         row = (await s.client.get("/api/overview")).json()["runs"][0]
         assert row["state"] == "stalled" and row["dead_letters"] == 0 and row["pending_messages"] == 0
         await rt.stop()
-    async with _Server(repo) as observer:  # `adw dashboard` next to `adw serve` cannot redeliver
+    async with _Server(repo) as observer:  # an observing process next to the serving one cannot redeliver
         await observer.messenger.post(_directive("r2"))
         res = await observer.client.post("/api/runs/r2/redeliver", json={}, headers={"Sec-Fetch-Site": "same-origin"})
         assert res.status_code == 409
