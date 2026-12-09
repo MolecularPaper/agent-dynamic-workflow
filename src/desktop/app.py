@@ -1,7 +1,7 @@
 """Desktop entry point: one process serves the dashboard on the loopback address and shows it in a
 native window (pywebview, when installed) or in the system browser.
 
-``adw desktop`` / ``adw-desktop`` / the PyInstaller executable all end up here. The asyncio loop (HTTP
+``adw-desktop``, ``python -m src.desktop`` and the PyInstaller executable all end up here. The asyncio loop (HTTP
 server, Discord client, agents) runs in a background thread because the GUI toolkit needs the main
 thread; closing the window stops the runtime and the server.
 """
