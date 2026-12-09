@@ -114,23 +114,12 @@
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
   const chip = (state, provider) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
 
-  // A dashboard bound to the network needs the operator's token (dashboard.token_env) for every action; the
-  // page asks for it once per tab when the server answers 403 token_required and keeps it in sessionStorage.
-  const token = { get: () => { try { return sessionStorage.getItem("adw-token") || ""; } catch (e) { return ""; } },
-                  set: (v) => { try { sessionStorage.setItem("adw-token", v); } catch (e) { /* private window */ } } };
-  async function api(path, body, retried) {
+  async function api(path, body) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
-    if (body && token.get()) opts.headers["X-ADW-Token"] = token.get();
     const res = await fetch(path, opts);
     let json = {};
     try { json = await res.json(); } catch (e) { json = { error: `${res.statusText || res.status}: 응답을 JSON으로 읽을 수 없습니다 (${e.message})` }; if (res.ok) throw new Error(json.error); }
-    if (!res.ok) {
-      if (res.status === 403 && json.token_required && !retried) {
-        const t = prompt("이 대시보드는 네트워크에서 열려 있어 조치에 토큰이 필요합니다. 서버의 ADW_DASHBOARD_TOKEN 값을 입력하세요.");
-        if (t) { token.set(t.trim()); return api(path, body, true); }
-      }
-      const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err;
-    }
+    if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
     return json;
   }
   const safeUrl = (u) => /^https?:\/\//i.test(String(u || "")) ? esc(u) : "";  // href sinks take web URLs only
