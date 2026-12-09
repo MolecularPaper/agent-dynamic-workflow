@@ -24,7 +24,6 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "cl
 browser = ["playwright>=1.56"]   # tests/browser: headless Chromium checks of the dashboard page (`playwright install chromium`)
 
 [project.scripts]
-adw = "src.cli:app"
 adw-desktop = "src.desktop.app:main"
 
 [build-system]
