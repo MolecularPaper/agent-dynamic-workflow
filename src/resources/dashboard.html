@@ -238,7 +238,7 @@
       ${h.ledger_mirror ? `<dt>원장 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
       <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
       <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
-      : `<p class="muted">이 대시보드는 메신저 이력과 git만 관찰합니다(에이전트는 <code>adw serve</code>가 처리). 메일박스·처리 중 메시지는 <code>adw serve</code>의 <code>dashboard.enabled: true</code>에서 보입니다.</p>`;
+      : `<p class="muted">이 프로그램은 관찰 전용 방식이므로 메신저 이력과 git만 읽습니다(에이전트는 에이전트 실행 방식의 다른 프로그램이 처리). 메일박스와 처리 중 메시지는 run을 처리하는 프로그램의 화면에 표시됩니다.</p>`;
     const providers = o.config.models.providers.map((p) => `<span class="chip ${p.available ? "ok" : "muted"}">${esc(p.name)} ${p.available ? "사용 가능" : "키 없음"}</span>`).join(" ");
     return `<div class="grid">${cards}</div>
       <div class="two">
@@ -367,13 +367,14 @@
   function runtimeChip() {
     const a = S.app; if (!a) return "";
     const r = a.runtime;
-    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 adw serve가 처리)</span>';
+    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 다른 프로그램이 처리)</span>';
     const [label, cls] = RT_LABEL[r.state] || [r.state, ""];
     return `<span class="chip ${cls}">${esc(label)}</span>`;
   }
 
-  // Desktop application panel: project folder, runtime start/stop. In `adw serve --dashboard` / `adw dashboard`
-  // the same panel only shows the fixed project and state (the API answers 409 to its actions).
+  // Desktop application panel: project folder, runtime start/stop. A server without the application's controller
+  // (the tests) reports `desktop: false`: the panel only shows its fixed project and state (the API answers 409
+  // to the panel's actions).
   function renderApp() {
     const a = S.app; if (!a) return "";
     const r = a.runtime, desktop = a.desktop, busy = r.state === "starting" || r.state === "stopping";
@@ -387,7 +388,7 @@
         <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
     const controls = desktop ? `<div class="row2" style="margin-top:6px"><label>실행 방식 <select id="rt-mode" ${busy ? "disabled" : ""}>
           <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행(이 프로그램이 run을 처리)</option>
-          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(다른 adw serve가 처리)</option></select></label>
+          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(에이전트 실행 방식의 다른 프로그램이 run을 처리)</option></select></label>
         ${r.running ? `<button id="rt-stop" class="danger" ${busy ? "disabled" : ""}>런타임 중지</button><button id="rt-restart" ${busy ? "disabled" : ""}>재시작</button>`
                     : `<button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>런타임 시작</button>`}</div>` : "";
     const steps = !r.running && desktop ? `<ol class="steps muted">
