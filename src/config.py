@@ -252,7 +252,7 @@ class MessengerConfig(BaseModel):
 
 
 class LoggingConfig(BaseModel):
-    """Optional files: a per-turn trace of every agent (prompts, completions, tool calls) and an ``adw.*``
+    """Optional files: a per-turn trace of every agent (prompts, completions, tool calls) and an ``src.*``
     log. Neither contains environment variables; values of secret-named variables are redacted."""
 
     trace_dir: str | None = None  # None: no trace; a relative path is relative to the project
