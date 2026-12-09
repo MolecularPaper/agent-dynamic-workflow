@@ -1,4 +1,4 @@
-"""Target project set-up shared by ``adw init`` and the desktop app."""
+"""Target project set-up: what the desktop application creates in a project it opens."""
 
 from __future__ import annotations
 
