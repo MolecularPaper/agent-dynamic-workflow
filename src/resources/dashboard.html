@@ -104,6 +104,8 @@
               // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
               browse: null, modeChoice: null,
+              // model screen: the last answer of each button, kept until the screen is left, and a request in flight
+              modelCheck: null, modelSync: null, modelBusy: false,
               refresh: false };  // the next load() forces a messenger rescan of the run list first
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -145,6 +147,7 @@
     let run = null;
     if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
     S.run = run;
+    if (S.route !== "models") dropModelResults();
   }
 
   // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
@@ -163,7 +166,7 @@
       // model endpoints answer 409, so only the app panel and the settings pages are fetched.
       S.app = await api("/api/app/status");
       const running = S.app.runtime.running;
-      if (!running) { S.overview = null; S.detail = null; }
+      if (!running) { S.overview = null; S.detail = null; dropModelResults(); }
       if (running && (S.route === "overview" || S.route === "runs")) {
         if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
         S.overview = await api("/api/overview");
@@ -184,6 +187,8 @@
     render();
   }
   const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
+  // The check and the sync describe the runtime that answered them: they go with the screen and with that runtime.
+  const dropModelResults = () => { S.modelCheck = null; S.modelSync = null; };
 
   function editing() {
     const el = document.activeElement;
@@ -338,9 +343,32 @@
       <h3>변경 이력</h3>${o.history.length ? "<ul>" + o.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}</section>`;
   }
 
+  function modelCheckResult() {
+    const c = S.modelCheck; if (!c) return "";
+    const org = c.from_registry ? `<code>${esc(c.ref)}</code>의 레지스트리` : "기본 조직(레지스트리 없음)";
+    const list = (title, rows) => rows.length ? `<h3>${title}</h3><ul>${rows.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "";
+    const head = c.error ? `배정 불가: ${esc(c.error)}`
+      : `${c.ok ? "계층 위반 없음" : `계층 위반 ${c.problems.length}건`} · 대상 ${org} · 사용 가능한 프로바이더 ${esc(c.available.join(", "))} · 배정 ${c.changes.length}건`;
+    return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list("계층 위반", c.problems) +
+      list("배정한 모델(점검에만 사용하며 저장하지 않습니다)", c.changes);
+  }
+
+  function modelSyncResult() {
+    const y = S.modelSync; if (!y) return "";
+    const errors = Object.entries(y.errors);
+    return `<div class="msg ok" id="models-sync-result">카탈로그 파일 <code>${esc(y.path)}</code>에 모델 ${y.added.length}개를 추가했습니다.${y.restart_required
+        ? " 추가한 모델은 런타임을 재시작한 뒤 아래 표에 미평가로 표시됩니다. 배정에 사용하려면 이 파일에 performance_score, price_in, price_out, context를 적으세요." : ""}</div>` +
+      (y.added.length ? `<ul>${y.added.map((a) => `<li><code>${esc(a.id)}</code> (${esc(a.provider)})</li>`).join("")}</ul>` : "") +
+      (errors.length ? `<div class="msg err" id="models-sync-errors">모델 목록을 받지 못한 프로바이더: ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
+  }
+
   function renderModels() {
     const m = S.models; if (!m) return "";
+    const busy = S.modelBusy ? "disabled" : "";
     return `<section class="panel"><h2>모델 카탈로그 <span class="muted">Management <code>${esc(m.management_model)}</code> · 전략 ${esc(m.strategy)}</span></h2>
+      <div class="toolbar"><button id="models-check" ${busy}>모델 배정 점검</button><button id="models-sync" ${busy}>프로바이더 모델 동기화</button>
+        <span class="muted">점검은 조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인하며 아무것도 저장하지 않습니다. 동기화는 프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가합니다.</span></div>
+      ${modelCheckResult()}${modelSyncResult()}
       <table><thead><tr><th>모델</th><th>프로바이더</th><th>상태</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th><th>기능</th><th>도메인</th></tr></thead><tbody>` +
       m.models.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.provider)}</td><td><span class="chip ${r.available ? "ok" : "muted"}">${r.available ? "사용 가능" : "키 없음"}</span></td>
         <td class="num">${r.score ?? '<span class="muted">미평가</span>'}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
@@ -487,7 +515,7 @@
                                                    b.dataset.message ? { message_id: b.dataset.message } : {}));
     }));
     document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
-    bindApp(); bindSettings();
+    bindApp(); bindModels(); bindSettings();
     const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
     const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
   }
@@ -516,6 +544,22 @@
     try { S.browse = await api("/api/app/browse?path=" + encodeURIComponent(path || "")); S.error = null; }
     catch (e) { S.error = `폴더 탐색 실패: ${e.message}`; }
     render();
+  }
+
+  // One request of the model screen at a time; its answer is dropped if the operator left the screen meanwhile.
+  async function modelAction(key, label, request) {
+    S.notice = null; S.error = null; S[key] = null; S.modelBusy = true; render();
+    try { const r = await request(); if (S.route === "models") S[key] = r; }
+    catch (e) { S.error = `${label} 실패: ${e.message}`; }
+    S.modelBusy = false; render();
+  }
+  function bindModels() {
+    const check = $("#models-check"); if (check) check.addEventListener("click", () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")));
+    const sync = $("#models-sync");
+    if (sync) sync.addEventListener("click", () => {
+      if (!confirm("프로바이더에 모델 목록을 요청하고, 카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록합니다.\n파일을 다시 기록하면 파일의 주석은 유지되지 않습니다. 계속합니까?")) return;
+      modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
+    });
   }
 
   function bindSettings() {
