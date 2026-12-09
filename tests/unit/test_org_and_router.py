@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from adw.agents.schemas import OrgChange
-from adw.domain.org import ModelRequirement, OrgRegistry
-from adw.domain.seed import DEVELOP_DEPARTMENT, REQUIRED_DEPARTMENTS, default_registry
-from adw.errors import SetupError
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.router import ModelRouter, NoEligibleModel
-from adw.orchestration.dag import ready, validate_dag
-from adw.orchestration.orgchanges import apply_changes
+from src.agents.schemas import OrgChange
+from src.domain.org import ModelRequirement, OrgRegistry
+from src.domain.seed import DEVELOP_DEPARTMENT, REQUIRED_DEPARTMENTS, default_registry
+from src.errors import SetupError
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.router import ModelRouter, NoEligibleModel
+from src.orchestration.dag import ready, validate_dag
+from src.orchestration.orgchanges import apply_changes
 
 
 def catalog() -> ModelCatalog:
@@ -131,7 +131,7 @@ def test_dag_validation_and_ready():
 
 
 def test_follow_up_work_orders_are_made_schedulable():
-    from adw.orchestration.director import normalize_follow_ups
+    from src.orchestration.director import normalize_follow_ups
 
     out = normalize_follow_ups(
         [
@@ -155,7 +155,7 @@ def test_follow_up_work_orders_are_made_schedulable():
 
 
 def test_next_free_id_skips_gaps():
-    from adw.orchestration.director import next_free_id, normalize_follow_ups
+    from src.orchestration.director import next_free_id, normalize_follow_ups
 
     assert next_free_id({"W1", "W2", "W4"}) == "W3"
     out = normalize_follow_ups([{"id": "W1", "division": "hr", "depends_on": []}],
@@ -168,7 +168,7 @@ def test_next_free_id_skips_gaps():
 
 
 def test_merging_departments_keeps_team_ids_unique():
-    from adw.domain.seed import default_registry
+    from src.domain.seed import default_registry
 
     org = default_registry()
     org.add_department("ops", "Ops", "operations", "engineering")
@@ -182,8 +182,8 @@ def test_merging_departments_keeps_team_ids_unique():
 
 
 def test_the_default_management_model_is_a_packaged_claude_model():
-    from adw.config import AdwConfig
-    from adw.llm.catalog import ModelCatalog
+    from src.config import AdwConfig
+    from src.llm.catalog import ModelCatalog
 
     default = AdwConfig().models.management_model
     assert default == "claude-opus-5-5"  # user decision, docs/design/open-questions.md #1

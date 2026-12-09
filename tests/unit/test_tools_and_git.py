@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from adw.config import ToolsConfig
-from adw.domain.org import Role
-from adw.errors import SetupError
-from adw.gitops import naming
-from adw.gitops.pr import parse_github_remote
-from adw.gitops.service import GitError, GitService, git_version, require_git
-from adw.tools.base import ToolAudit, ToolBox, ToolDenied
-from adw.tools.fs import Sandbox, fs_tools
-from adw.tools.permissions import toolbox_for
+from src.config import ToolsConfig
+from src.domain.org import Role
+from src.errors import SetupError
+from src.gitops import naming
+from src.gitops.pr import parse_github_remote
+from src.gitops.service import GitError, GitService, git_version, require_git
+from src.tools.base import ToolAudit, ToolBox, ToolDenied
+from src.tools.fs import Sandbox, fs_tools
+from src.tools.permissions import toolbox_for
 from tests.conftest import sh
 
 
@@ -184,7 +184,7 @@ def test_parse_github_remote():
 
 
 async def test_merge_into_worktree_reports_non_conflict_failures(git: GitService):
-    from adw.gitops.service import GitError
+    from src.gitops.service import GitError
 
     await git.create_branch("adw/r1/d.w1/t/a.k1", "main")
     wt = await git.ensure_worktree("adw/r1/d.w1/t/a.k1")
@@ -234,7 +234,7 @@ def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
 
 
 async def test_commit_discards_worker_changes_to_the_configuration(git: GitService, repo: Path):
-    from adw.project import RUNTIME_OWNED_PATHS
+    from src.project import RUNTIME_OWNED_PATHS
 
     await git.commit_file("main", ".adw/config.yaml", "project: demo\n", "config")
     await git.create_branch("adw/r1/develop.w1/core/alice.k1", "main")
@@ -287,7 +287,7 @@ async def test_commit_keeps_registry_updates_merged_from_the_parent(git: GitServ
 async def test_pull_request_creation_is_idempotent_and_reports_github_errors():
     import httpx
 
-    from adw.gitops.pr import GitHubPullRequests
+    from src.gitops.pr import GitHubPullRequests
 
     seen: list[httpx.Request] = []
 
@@ -329,9 +329,9 @@ def test_a_git_that_cannot_merge_is_refused_before_a_run_starts(repo: Path, monk
     with pytest.raises(SetupError, match="was not found"):
         require_git(None, probe=False)
 
-    import adw.agents.factory as factory
-    from adw.messaging.memory_transport import InMemoryMessenger
-    from adw.project import init_project
+    import src.agents.factory as factory
+    from src.messaging.memory_transport import InMemoryMessenger
+    from src.project import init_project
 
     init_project(repo)
     monkeypatch.setattr(factory, "require_git", lambda: require_git((2, 34, 1)))

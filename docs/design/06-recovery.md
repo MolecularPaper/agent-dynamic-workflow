@@ -1,6 +1,6 @@
 # 06. 상태 도출·멱등성·재개
 
-## 1. 상태 도출(`src/adw/domain/work.py`의 `RunView`)
+## 1. 상태 도출(`src/domain/work.py`의 `RunView`)
 워크플로우 상태는 저장하지 않고, 메신저 이력에서 매번 계산한다.
 
 | 질의 | 정의 |
@@ -47,7 +47,7 @@
   - 이를 완전히 없애려면 게시 전 메시지 id를 결정적으로 생성하고 중복을 검사해야 한다. 향후 과제로 둔다.
 - Discord의 메시지 보관 정책과 권한 설정에 따라 이력 조회 범위가 제한될 수 있다. 봇에는 "Read Message History" 권한이 필요하다.
 
-## 5. 컨테이너 교체 후 복구(원장 미러, `src/adw/orchestration/mirror.py`)
+## 5. 컨테이너 교체 후 복구(원장 미러, `src/orchestration/mirror.py`)
 디스크가 사라질 수 있는 기기(클라우드 컨테이너)에서 run을 잃지 않기 위한 장치다. 파일 원장과 로컬 `adw/<run>/...` 브랜치가 run의 상태 전부이므로 둘을 프로젝트의 원격 저장소에 복사한다.
 
 - 설정: `messenger.type: file`과 `messenger.file.mirror.enabled: true`(`branch`, 기본 `adw/ledger`; `interval_seconds`, 기본 300; `push_branches`, 기본 true). 미러는 `agents/factory.py::build_runtime`이 조립하고 `Runtime.start/stop`이 구동한다.

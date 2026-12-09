@@ -7,14 +7,14 @@ import logging
 
 import pytest
 
-from adw.agents.executor import AgentExecutor, ProviderUnavailable
-from adw.agents.schemas import ReviewDecision
-from adw.agents.trace import NULL_TURN, TraceWriter, system_digest
-from adw.llm.base import TransientLLMError
-from adw.llm.fake_provider import FakeProvider
-from adw.logging_setup import disable_file, enable_file
-from adw.secrets import redact
-from adw.tools.base import Tool, ToolAudit, ToolBox, schema
+from src.agents.executor import AgentExecutor, ProviderUnavailable
+from src.agents.schemas import ReviewDecision
+from src.agents.trace import NULL_TURN, TraceWriter, system_digest
+from src.llm.base import TransientLLMError
+from src.llm.fake_provider import FakeProvider
+from src.logging_setup import disable_file, enable_file
+from src.secrets import redact
+from src.tools.base import Tool, ToolAudit, ToolBox, schema
 from tests.conftest import fake_catalog
 
 AGENT = "wkr:develop/core/alice"
@@ -114,7 +114,7 @@ def test_turns_outside_a_run_and_bad_run_ids_are_not_traced(tmp_path):
     assert writer.turn(None, "a") is NULL_TURN and writer.turn("../x", "a") is NULL_TURN
     writer.write("../x", "a", {"k": "audit"})
     assert not (tmp_path / "traces").exists()
-    NULL_TURN.end("submitted", __import__("adw.domain.envelope", fromlist=["Usage"]).Usage())  # a no-op, never raises
+    NULL_TURN.end("submitted", __import__("src.domain.envelope", fromlist=["Usage"]).Usage())  # a no-op, never raises
 
 
 def test_the_log_file_takes_adw_records_only_and_redacts(tmp_path, monkeypatch):
@@ -124,7 +124,7 @@ def test_the_log_file_takes_adw_records_only_and_redacts(tmp_path, monkeypatch):
     handler = enable_file(tmp_path / "logs" / "adw.log", "INFO")
     try:
         assert handler is not None and enable_file(tmp_path / "logs" / "adw.log") is handler  # once per path
-        logging.getLogger("adw.test").info("token tok-1234567890 used")
+        logging.getLogger("src.test").info("token tok-1234567890 used")
         logging.getLogger("other").warning("not ours")
         handler.flush()
         text = (tmp_path / "logs" / "adw.log").read_text(encoding="utf-8")
@@ -132,6 +132,6 @@ def test_the_log_file_takes_adw_records_only_and_redacts(tmp_path, monkeypatch):
     finally:
         disable_file(handler)
         root.setLevel(old_level)
-    logging.getLogger("adw.test").info("after")
+    logging.getLogger("src.test").info("after")
     assert "after" not in (tmp_path / "logs" / "adw.log").read_text(encoding="utf-8")
     assert enable_file(None) is None

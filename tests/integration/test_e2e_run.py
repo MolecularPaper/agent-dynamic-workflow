@@ -5,10 +5,10 @@ import asyncio
 import pytest
 import yaml
 
-from adw.domain.envelope import MsgType, Verdict
-from adw.domain.org import REGISTRY_PATH
-from adw.domain.work import RunView
-from adw.messaging.memory_transport import InMemoryMessenger
+from src.domain.envelope import MsgType, Verdict
+from src.domain.org import REGISTRY_PATH
+from src.domain.work import RunView
+from src.messaging.memory_transport import InMemoryMessenger
 from tests.conftest import RUN_TIMEOUT, ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
 
@@ -170,8 +170,8 @@ async def test_failed_turn_spend_is_recorded_on_the_error(repo):
 
 
 async def test_department_merge_race_sends_the_leader_down_the_sync_path(repo):
-    from adw.domain.envelope import Envelope
-    from adw.gitops.service import MergeResult
+    from src.domain.envelope import Envelope
+    from src.gitops.service import MergeResult
 
     approve = [("submit", {"verdict": "APPROVE", "comments": "ok"})]
     rt, messenger, provider, pr = build_runtime(repo, lambda req, step: approve)
@@ -291,7 +291,7 @@ async def test_messages_of_a_run_started_before_this_process_load_its_history_on
 async def test_the_dashboard_reports_a_finished_run(repo):
     import httpx
 
-    from adw.dashboard.server import DashboardServer
+    from src.dashboard.server import DashboardServer
 
     rt, messenger, _, _ = build_runtime(repo, Scenario())
     server = DashboardServer(rt, port=0, live=True)

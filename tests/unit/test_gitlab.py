@@ -5,8 +5,8 @@ import json
 import httpx
 import pytest
 
-from adw.config import GitConfig
-from adw.gitops.pr import GitLabMergeRequests, HostedPullRequests, parse_gitlab_remote, remote_host_and_path
+from src.config import GitConfig
+from src.gitops.pr import GitLabMergeRequests, HostedPullRequests, parse_gitlab_remote, remote_host_and_path
 
 
 def test_gitlab_remotes_are_parsed_with_nested_groups():

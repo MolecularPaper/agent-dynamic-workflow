@@ -1,0 +1,253 @@
+"""Read models of the admin dashboard: JSON-able views derived from the messenger transcript
+(``RunView``), the organization registry, the model catalog and the configuration.
+
+Nothing here talks to the network or keeps state; the route handlers (``routes_pages.py``,
+``routes_actions.py``) collect the inputs.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from src.config import AdwConfig
+from src.domain.address import USER
+from src.domain.envelope import Envelope, MsgType, Verdict
+from src.domain.org import AgentSpec, OrgRegistry
+from src.domain.work import (
+    BUDGET_QUESTION,
+    CLARIFICATION_QUESTION,
+    RETRY_PAUSE,
+    USAGE_LIMIT_PAUSE,
+    RunView,
+    depth,
+)
+from src.llm.catalog import ModelCatalog
+from src.orchestration.status import render_status
+
+SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
+_PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
+_STATUS_NOTES = 20  # newest STATUS records listed on a run's page
+_MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
+_ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
+
+# Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
+_STATE_CANCELLED = "cancelled"
+STATE_FINISHED = "finished"
+_STATE_WAITING_ANSWER = "waiting_answer"
+_STATE_PAUSED_BUDGET = "paused_budget"
+_STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
+_STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
+_STATE_STALLED = "stalled"
+_STATE_BLOCKED = "blocked"
+STATE_IN_PROGRESS = "in_progress"
+_STATE_UNKNOWN = "unknown"  # a run this process has not loaded
+_PROVIDER_PAUSE_STATES = (_STATE_PAUSED_USAGE_LIMIT, _STATE_PAUSED_PROVIDER_RETRY)
+# The states of a run that waits for the operator or for a provider.
+WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
+
+
+def open_questions(view: RunView) -> list[Envelope]:
+    return view.open_questions()
+
+
+def run_state(view: RunView, paused_for_limit: bool = False) -> str:
+    """cancelled | finished | waiting_answer | paused_budget | paused_usage_limit | blocked | stalled |
+    in_progress.
+
+    ``blocked``: the only messages left are dead letters (every attempt failed; the operator redelivers them).
+    ``stalled``: the run is not finished and has no unprocessed message at all, so nothing can happen any
+    more. A handler posts what follows from a message before that message is acked, so a live run always has
+    one pending; this state is a lost message, never a quiet moment."""
+    if view.cancelled:
+        return _STATE_CANCELLED
+    if view.finished:
+        return STATE_FINISHED
+    questions = open_questions(view)
+    if questions:
+        return _STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else _STATE_WAITING_ANSWER
+    if paused_for_limit:
+        return _STATE_PAUSED_USAGE_LIMIT
+    if not view.unacked_actionable():
+        return _STATE_STALLED
+    if not view.pending():
+        return _STATE_BLOCKED
+    return STATE_IN_PROGRESS
+
+
+def envelope_row(env: Envelope) -> dict[str, Any]:
+    return {
+        "id": env.id, "ts": env.ts, "type": env.type.value, "sender": env.sender, "to": env.to,
+        "work_item": env.work_item, "reply_to": env.reply_to, "branch": env.branch,
+        "verdict": env.payload.get("verdict"), "summary": env.summary[:SUMMARY_CHARS],
+        "usage": env.usage.model_dump() if env.usage else None,
+    }
+
+
+def work_items(view: RunView) -> list[dict[str, Any]]:
+    """Every issued work item in issue order with its latest state, as the status document lists them."""
+    rows: list[dict[str, Any]] = []
+    states = view.latest_states()
+    for env in view.issued_items():
+        wi = env.work_item
+        assert wi is not None
+        state = states.get(wi)
+        rows.append({
+            "id": wi, "depth": depth(wi), "owner": env.to, "issued_at": env.ts, "branch": env.branch,
+            "state": state.type.value if state else None,
+            "verdict": state.payload.get("verdict") if state else None,
+            "approved": state is not None and state.type == MsgType.REVIEW and state.verdict == Verdict.APPROVE,
+            "updated_at": state.ts if state else env.ts,
+        })
+    return rows
+
+
+def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
+    """Spend per sender, highest first (only envelopes that carry usage: one per model turn)."""
+    totals: dict[str, dict[str, Any]] = {}
+    for env in view.envelopes:
+        if env.usage is None:
+            continue
+        row = totals.setdefault(env.sender, {"agent": env.sender, "turns": 0, "input_tokens": 0,
+                                             "output_tokens": 0, "usd": 0.0, "models": []})
+        row["turns"] += 1
+        row["input_tokens"] += env.usage.input_tokens
+        row["output_tokens"] += env.usage.output_tokens
+        row["usd"] = round(row["usd"] + env.usage.usd, 6)
+        if env.usage.model and env.usage.model not in row["models"]:
+            row["models"].append(env.usage.model)
+    return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
+
+
+def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
+                paused_kind: str = USAGE_LIMIT_PAUSE, items: list[dict[str, Any]] | None = None,
+                paused_until: str | None = None) -> dict[str, Any]:
+    """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
+
+    ``paused_for_limit`` says the run only waits for a provider: a plan's usage limit (``paused_usage_limit``)
+    or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``)."""
+    directive = view.directive
+    if directive is None:
+        return {"run": run, "loaded": False, "state": _STATE_UNKNOWN, "messages": len(view.envelopes)}
+    usage = view.total_usage()
+    items = work_items(view) if items is None else items
+    report = view.last(MsgType.FINAL_REPORT)
+    questions = open_questions(view)
+    state = run_state(view, paused_for_limit)
+    if state == _STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
+        state = _STATE_PAUSED_PROVIDER_RETRY
+    return {
+        "run": run, "loaded": True, "state": state,
+        # named only while the pause is what the run waits for (an open question outranks it in run_state)
+        "paused_provider": paused_provider if state in _PROVIDER_PAUSE_STATES else None,
+        # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
+        "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
+        "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
+        "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
+        "base_branch": directive.payload.get("base_branch"),
+        "requested_by": directive.payload.get("requested_by"),
+        "started_at": directive.ts, "updated_at": view.envelopes[-1].ts,
+        "messages": len(view.envelopes),
+        "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "cost_usd": usage.usd,
+        "budget_increase_usd": view.approved_budget_increase(),
+        "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == USER),
+        "escalations": len(view.of_type(MsgType.ESCALATION)),
+        "work_items": {"total": len(items), "approved": sum(1 for i in items if i["approved"])},
+        "open_question": ({**envelope_row(questions[-1]),
+                           "kind": questions[-1].payload.get("kind", CLARIFICATION_QUESTION)} if questions else None),
+        "pr_url": report.payload.get("pr_url") if report else None,
+        "checks_passed": report.payload.get("checks_passed") if report else None,
+        "unresolved_work_orders": report.payload.get("unresolved_work_orders", []) if report else [],
+        "forced_approvals": sum(1 for e in view.of_type(MsgType.REVIEW) if e.payload.get("forced")),
+        "arbitrations": len(view.of_type(MsgType.ARBITRATION)),
+    }
+
+
+def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
+               paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = USAGE_LIMIT_PAUSE,
+               message_limit: int = _MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
+    items = work_items(view) if view.directive is not None else []
+    detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
+                         paused_kind=paused_kind, items=items, paused_until=paused_until)
+    if not detail["loaded"]:
+        return detail
+    report = view.last(MsgType.FINAL_REPORT)
+    failures = view.failures()
+    answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
+    detail.update({
+        "work_item_rows": items,
+        "usage_by_agent": usage_by_agent(view),
+        "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", CLARIFICATION_QUESTION)}
+                      for q in view.of_type(MsgType.QUESTION)],
+        "escalations": [envelope_row(e) for e in view.of_type(MsgType.ESCALATION)],
+        "arbitration_rows": [{**envelope_row(e), "decision": e.payload.get("decision"),
+                              "reviewer": e.payload.get("reviewer")} for e in view.of_type(MsgType.ARBITRATION)],
+        "dead_letter_rows": [{**envelope_row(m.envelope), **{k: v for k, v in failures.get(m.envelope.id, {}).items()
+                                                               if k in ("attempts", "error")}}
+                             for m in view.dead_letters()],
+        "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-_STATUS_NOTES:]],
+        "error_rows": [envelope_row(e) for e in view.of_type(MsgType.ERROR)],
+        "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
+                                                              "checks_passed", "unresolved_work_orders",
+                                                              "pr_url", "delivery_error")} if report else None),
+        "messages": [envelope_row(e) for e in view.envelopes[-message_limit:]],
+        "branches": branches,
+        "status_markdown": render_status(view),
+        "org_summary": org_summary,
+    })
+    return detail
+
+
+def _agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:
+    score = catalog.score(spec.model) if spec.model and catalog.has(spec.model) else None
+    return {"id": spec.id, "role": spec.role.value, "name": spec.name, "model": spec.model, "score": score,
+            "quality": spec.requirement.quality, "domain": spec.requirement.domain, "persona": spec.persona[:_PERSONA_CHARS]}
+
+
+def org_tree(org: OrgRegistry, catalog: ModelCatalog) -> dict[str, Any]:
+    divisions = []
+    for div in org.divisions:
+        divisions.append({
+            "id": div.id, "name": div.name, "specialty": div.specialty, "head": org.division_head(div.id),
+            "agent": _agent_row(div.agent, catalog) if div.agent else None,
+            "departments": [{
+                "id": dept.id, "name": dept.name, "specialty": dept.specialty,
+                "manager": _agent_row(dept.manager, catalog), "planner": _agent_row(dept.planner, catalog),
+                "teams": [{
+                    "id": team.id, "name": team.name, "specialty": team.specialty,
+                    "leader": _agent_row(team.leader, catalog),
+                    "workers": [_agent_row(w, catalog) for w in team.workers],
+                } for team in dept.teams],
+            } for dept in org.departments_of(div.id)],
+        })
+    return {"version": org.version, "divisions": divisions, "history": org.history[-_ORG_CHANGES:],
+            "agents": len(org.all_agents())}
+
+
+def catalog_rows(catalog: ModelCatalog, available: set[str]) -> list[dict[str, Any]]:
+    rows = []
+    for m in catalog.all():
+        rows.append({"id": m.id, "provider": m.provider, "available": m.provider in available,
+                     "score": m.performance_score, "price_in": m.price_in, "price_out": m.price_out,
+                     "context": m.context, "tool_calling": m.tool_calling, "vision": m.vision,
+                     "supports_effort": m.supports_effort, "domains": list(m.domains)})
+    return sorted(rows, key=lambda r: (-(r["score"] or 0), r["id"]))
+
+
+def config_summary(cfg: AdwConfig) -> dict[str, Any]:
+    """The configuration without anything secret (keys and tokens are never in the config anyway;
+    the environment variable *names* are shown so the operator can tell what is missing)."""
+    return {
+        "project": cfg.project,
+        "messenger": {"type": cfg.messenger.type, **cfg.messenger.discord.model_dump()},
+        "models": {"management_model": cfg.models.management_model,
+                   "management_effort": cfg.models.management_effort, "strategy": cfg.models.strategy,
+                   "catalog_path": cfg.models.catalog_path,
+                   "providers": [{"name": n, "kind": p.kind, "api_key_env": p.api_key_env, "base_url": p.base_url,
+                                  "available": p.available()} for n, p in cfg.models.providers.items()]},
+        "workflow": cfg.workflow.model_dump(),
+        "git": cfg.git.model_dump(),
+        "tools": cfg.tools.model_dump(),
+        "checks": cfg.checks.model_dump(),
+        "rules": cfg.rules.model_dump(),
+        "dashboard": cfg.dashboard.model_dump(),
+    }

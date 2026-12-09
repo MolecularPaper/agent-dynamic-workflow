@@ -6,13 +6,13 @@ from __future__ import annotations
 import asyncio
 import time
 
-from adw.domain.envelope import MsgType
-from adw.domain.work import RunView
-from adw.gitops.service import GitService
-from adw.llm.base import TransientLLMError, UsageLimitError
-from adw.llm.fake_provider import FakeProvider
-from adw.messaging.file_transport import FileMessenger
-from adw.orchestration.mirror import LedgerMirror
+from src.domain.envelope import MsgType
+from src.domain.work import RunView
+from src.gitops.service import GitService
+from src.llm.base import TransientLLMError, UsageLimitError
+from src.llm.fake_provider import FakeProvider
+from src.messaging.file_transport import FileMessenger
+from src.orchestration.mirror import LedgerMirror
 from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
 from tests.unit.test_runtime_pauses import two_provider_catalog

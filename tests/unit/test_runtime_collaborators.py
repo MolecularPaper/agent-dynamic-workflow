@@ -8,20 +8,20 @@ import time
 
 import pytest
 
-from adw.agents.executor import ProviderUnavailable, UsageLimitReached
-from adw.config import AdwConfig
-from adw.domain.envelope import Envelope, MsgType
-from adw.domain.org import REGISTRY_PATH
-from adw.domain.work import RunView
-from adw.gitops import naming
-from adw.gitops.service import GitError, GitService
-from adw.llm.router import ModelRouter
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.orchestration.context import BudgetPaused
-from adw.orchestration.delivery import Delivery
-from adw.orchestration.failures import retry_note
-from adw.orchestration.orgops import OrgOperations
-from adw.orchestration.pauses import ProviderPause
+from src.agents.executor import ProviderUnavailable, UsageLimitReached
+from src.config import AdwConfig
+from src.domain.envelope import Envelope, MsgType
+from src.domain.org import REGISTRY_PATH
+from src.domain.work import RunView
+from src.gitops import naming
+from src.gitops.service import GitError, GitService
+from src.llm.router import ModelRouter
+from src.messaging.memory_transport import InMemoryMessenger
+from src.orchestration.context import BudgetPaused
+from src.orchestration.delivery import Delivery
+from src.orchestration.failures import retry_note
+from src.orchestration.orgops import OrgOperations
+from src.orchestration.pauses import ProviderPause
 from tests.conftest import build_runtime, fake_catalog, sh
 from tests.unit.test_failure_policy import Failing, staffed, until, view_of
 

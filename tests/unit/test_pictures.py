@@ -1,4 +1,4 @@
-"""Pictures for agents (adw.tools.pictures, the ``view_image`` tool) and their way to a model.
+"""Pictures for agents (src.tools.pictures, the ``view_image`` tool) and their way to a model.
 
 The third test run's organization tested its renderer with "the picture is not blank". The renderer drew
 triangles across the frame where a tile map belonged; the test passed and so did every review, because no agent
@@ -16,17 +16,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw.agents.executor import PICTURE_NOT_SHOWN, AgentExecutor, ToolLoopGuard, guarded_call
-from adw.agents.schemas import ReviewDecision
-from adw.domain.envelope import Verdict
-from adw.llm import anthropic_provider
-from adw.llm.base import ChatMessage, Picture, ToolOutput, keep_pictures, pictures_of
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.claude_code_provider import ClaudeCodeProvider
-from adw.llm.fake_provider import FakeProvider
-from adw.tools import pictures
-from adw.tools.base import MAX_TOOL_OUTPUT, Tool, ToolBox, ToolDenied, schema
-from adw.tools.fs import fs_tools
+from src.agents.executor import PICTURE_NOT_SHOWN, AgentExecutor, ToolLoopGuard, guarded_call
+from src.agents.schemas import ReviewDecision
+from src.domain.envelope import Verdict
+from src.llm import anthropic_provider
+from src.llm.base import ChatMessage, Picture, ToolOutput, keep_pictures, pictures_of
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.claude_code_provider import ClaudeCodeProvider
+from src.llm.fake_provider import FakeProvider
+from src.tools import pictures
+from src.tools.base import MAX_TOOL_OUTPUT, Tool, ToolBox, ToolDenied, schema
+from src.tools.fs import fs_tools
 
 CAT = ModelCatalog([ModelInfo(id="m", provider="fake", performance_score=50, price_in=1, price_out=2),
                     ModelInfo(id="c", provider="cc", performance_score=50, price_in=1, price_out=2)])

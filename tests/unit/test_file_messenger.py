@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from adw.config import AdwConfig
-from adw.domain.envelope import Envelope, MsgType
-from adw.domain.work import RunView
-from adw.errors import SetupError
-from adw.messaging.factory import build_messenger
-from adw.messaging.file_transport import FileMessenger, fcntl, read_ledger
-from adw.messaging.memory_transport import InMemoryMessenger
+from src.config import AdwConfig
+from src.domain.envelope import Envelope, MsgType
+from src.domain.work import RunView
+from src.errors import SetupError
+from src.messaging.factory import build_messenger
+from src.messaging.file_transport import FileMessenger, fcntl, read_ledger
+from src.messaging.memory_transport import InMemoryMessenger
 
 
 def env(run: str = "r1", **kw) -> Envelope:
@@ -61,7 +61,7 @@ async def test_a_broken_last_line_is_dropped_and_the_file_cut_back(tmp_path, cap
     path = ledger / "r1.jsonl"
     good = path.read_bytes()
     path.write_bytes(good + b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')  # the process died mid-write
-    with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
+    with caplog.at_level("WARNING", logger="src.messaging.file_transport"):
         messages, count, dropped, consumed, last_seq = read_ledger(path)
     assert [x.envelope.id for x in messages] == [a.id] and count == 1 and dropped == 1 and consumed == len(good)
     assert last_seq == 1
@@ -85,7 +85,7 @@ async def test_corrupt_middle_lines_and_unknown_records_are_skipped(tmp_path, ca
 
     path.write_text(rec(a, 1) + "\nnot json\n" + '{"k": "later", "x": 1}\n' + '{"k": "ack", "env_id": "nope"}\n'
                     + rec(b, 2) + "\n", encoding="utf-8")
-    with caplog.at_level("WARNING", logger="adw.messaging.file_transport"):
+    with caplog.at_level("WARNING", logger="src.messaging.file_transport"):
         messages, count, dropped, consumed, last_seq = read_ledger(path)
     assert [x.envelope.id for x in messages] == [a.id, b.id] and count == 2 and dropped == 1 and last_seq == 2
     assert "unknown message" in caplog.text and "'later'" in caplog.text
@@ -215,7 +215,7 @@ def test_a_record_is_appended_with_a_single_write(tmp_path, monkeypatch):
 
 
 async def test_a_record_appended_while_the_reader_parses_is_seen_on_its_next_look(tmp_path, monkeypatch):
-    import adw.messaging.file_transport as ft
+    import src.messaging.file_transport as ft
 
     ledger = tmp_path / "ledger"
     serving = FileMessenger(ledger)

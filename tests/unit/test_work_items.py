@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from adw.domain.work import (
+from src.domain.work import (
     child_item,
     department_of,
     depth,

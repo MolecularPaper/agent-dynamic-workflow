@@ -18,8 +18,8 @@ import httpx
 import openai
 import pytest
 
-import adw.orchestration.runtime as runtime_module
-from adw.agents.executor import (
+import src.orchestration.runtime as runtime_module
+from src.agents.executor import (
     AgentError,
     AgentExecutor,
     ProviderExhausted,
@@ -27,12 +27,12 @@ from adw.agents.executor import (
     ToolLoopGuard,
     TurnLimitReached,
 )
-from adw.agents.schemas import ReviewDecision
-from adw.config import AdwConfig, ProviderConfig
-from adw.domain.envelope import MsgType
-from adw.domain.org import REGISTRY_PATH
-from adw.domain.work import RunView
-from adw.llm.base import (
+from src.agents.schemas import ReviewDecision
+from src.config import AdwConfig, ProviderConfig
+from src.domain.envelope import MsgType
+from src.domain.org import REGISTRY_PATH
+from src.domain.work import RunView
+from src.llm.base import (
     AgentLoopOutcome,
     AgentLoopProvider,
     ChatMessage,
@@ -42,14 +42,14 @@ from adw.llm.base import (
     TransientLLMError,
     TurnLimitError,
 )
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.claude_code_provider import ClaudeCodeProvider
-from adw.llm.fake_provider import FakeProvider
-from adw.llm.gemini_provider import classify_api_error
-from adw.llm.openai_compat_provider import OpenAICompatProvider
-from adw.orchestration.context import BudgetPaused
-from adw.tools.base import ToolBox
-from adw.tools.fs import fs_tools
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.claude_code_provider import ClaudeCodeProvider
+from src.llm.fake_provider import FakeProvider
+from src.llm.gemini_provider import classify_api_error
+from src.llm.openai_compat_provider import OpenAICompatProvider
+from src.orchestration.context import BudgetPaused
+from src.tools.base import ToolBox
+from src.tools.fs import fs_tools
 from tests.conftest import build_runtime
 from tests.unit.test_claude_code_provider import fake_sdk, result
 
@@ -398,8 +398,8 @@ async def test_without_failover_the_provider_is_parked_for_the_wait_it_named(rep
 
 
 def test_the_router_passes_over_blocked_models_and_forgets_expired_blocks():
-    from adw.domain.org import ModelRequirement
-    from adw.llm.router import ModelRouter, NoEligibleModel
+    from src.domain.org import ModelRequirement
+    from src.llm.router import ModelRouter, NoEligibleModel
 
     router = ModelRouter(catalog(), {"fake", "gpt"}, "claude-opus-5-5")
     req = ModelRequirement()
@@ -536,7 +536,7 @@ async def test_mailboxes_reaching_the_budget_together_ask_once(repo):
     await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
     await rt.idle()
     ctx = await rt.context("r1")
-    from adw.domain.envelope import Usage
+    from src.domain.envelope import Usage
     await rt.send("r1", MsgType.STATUS, "runtime", "log", usage=Usage(usd=1.5))
     real_view = rt.view
 
@@ -608,7 +608,7 @@ async def test_a_cancelled_run_takes_no_further_model_turn(repo):
     await rt.idle()
     ctx = await rt.context("r1")
     await rt.cancel("r1")
-    from adw.orchestration.context import RunCancelled
+    from src.orchestration.context import RunCancelled
     with pytest.raises(RunCancelled):
         await rt._check_budget(ctx)
     await rt.stop()
@@ -714,7 +714,7 @@ async def test_claude_code_names_the_turn_limit():
 def test_the_claude_code_provider_is_available_through_the_cli_bundled_in_the_sdk(monkeypatch):
     """A systemd service runs with a PATH that lacks ~/.local/bin, where the Claude Code installer puts `claude`.
     The runtime calls Claude through the CLI that claude-agent-sdk ships, so that one makes the provider usable."""
-    import adw.config as config
+    import src.config as config
 
     monkeypatch.setattr(config.shutil, "which", lambda name: None)
     provider = ProviderConfig(kind="claude_code")

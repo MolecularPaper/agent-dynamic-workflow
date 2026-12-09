@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adw.gitops.service import GitService
-from adw.orchestration.mirror import LedgerMirror
+from src.gitops.service import GitService
+from src.orchestration.mirror import LedgerMirror
 from tests.conftest import sh
 
 

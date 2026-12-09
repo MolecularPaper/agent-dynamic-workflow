@@ -8,13 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw.config import DiscordConfig
-from adw.domain.envelope import Envelope, MsgType
-from adw.errors import SetupError
-from adw.messaging.discord_transport import DiscordMessenger, resolve_destination, run_of_thread
-from adw.messaging.envelope_codec import ATTACHMENT_NAME, display_name, encode, header
-from adw.messaging.file_transport import FileMessenger
-from adw.messaging.ratelimit import RateLimiter
+from src.config import DiscordConfig
+from src.domain.envelope import Envelope, MsgType
+from src.errors import SetupError
+from src.messaging.discord_transport import DiscordMessenger, resolve_destination, run_of_thread
+from src.messaging.envelope_codec import ATTACHMENT_NAME, display_name, encode, header
+from src.messaging.file_transport import FileMessenger
+from src.messaging.ratelimit import RateLimiter
 
 BOT_ID = 42
 
@@ -262,7 +262,7 @@ def test_the_attachment_fallback_cuts_the_summary_to_its_budget():
 
 # ---------------------------------------------------------------------- file ledger
 async def test_a_run_is_read_again_only_by_a_reader_whose_file_has_changed(tmp_path, monkeypatch):
-    import adw.messaging.file_transport as ft
+    import src.messaging.file_transport as ft
 
     reads: list[tuple[str, bool]] = []
     real = ft.read_ledger

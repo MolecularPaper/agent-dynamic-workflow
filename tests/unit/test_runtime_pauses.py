@@ -7,15 +7,15 @@ import asyncio
 import time
 from datetime import UTC, datetime
 
-import adw.orchestration.pauses as pauses_module
-from adw.agents.executor import ProviderUnavailable, UsageLimitReached
-from adw.domain.envelope import MsgType
-from adw.domain.work import RunView
-from adw.llm.base import TransientLLMError
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.fake_provider import FakeProvider
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.orchestration.pauses import ProviderPause
+import src.orchestration.pauses as pauses_module
+from src.agents.executor import ProviderUnavailable, UsageLimitReached
+from src.domain.envelope import MsgType
+from src.domain.work import RunView
+from src.llm.base import TransientLLMError
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.fake_provider import FakeProvider
+from src.messaging.memory_transport import InMemoryMessenger
+from src.orchestration.pauses import ProviderPause
 from tests.conftest import ColdCacheMessenger, build_runtime
 
 

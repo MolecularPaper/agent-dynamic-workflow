@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from adw.agents.prompting import ROLE_PROMPT, prompt_text, render
+from src.agents.prompting import ROLE_PROMPT, prompt_text, render
 
 
 def test_render_skips_empty_sections_and_writes_other_values_as_json():

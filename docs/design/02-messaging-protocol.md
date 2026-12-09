@@ -3,7 +3,7 @@
 ## 1. 원칙
 - 메신저는 **통신 계층이자 유일한 대화 원장**이다. 별도 DB를 두지 않는다. Discord에서는 서버의 메시지 이력이, `messenger.type: file`에서는 run별 JSONL 원장 파일(7절)이 그 원장이다.
 - 에이전트 A의 턴 결과는 메시지로 게시된다. Runtime은 메신저에서 **수신한** 메시지로만 수신자 B의 핸들러를 실행한다. 자신이 게시한 webhook 메시지도 gateway 이벤트로 다시 수신된다.
-- 구현: `src/adw/messaging/base.py`의 `Messenger` 포트(전송 계층이 런타임에 요구하는 사용자 명령 인터페이스 `CommandSink` 포함), 운영용 `discord_transport.py`, 파일 원장 `file_transport.py`(무인 운영·컨테이너용, 7절), 테스트 더블 `memory_transport.py`. 생성은 `messaging/factory.py::build_messenger(cfg, project_root=...)`가 설정 `messenger.type`(`discord` | `memory` | `file`)에 따라 수행하며, CLI와 데스크톱 컨트롤러는 이 함수만 호출한다
+- 구현: `src/messaging/base.py`의 `Messenger` 포트(전송 계층이 런타임에 요구하는 사용자 명령 인터페이스 `CommandSink` 포함), 운영용 `discord_transport.py`, 파일 원장 `file_transport.py`(무인 운영·컨테이너용, 7절), 테스트 더블 `memory_transport.py`. 생성은 `messaging/factory.py::build_messenger(cfg, project_root=...)`가 설정 `messenger.type`(`discord` | `memory` | `file`)에 따라 수행하며, CLI와 데스크톱 컨트롤러는 이 함수만 호출한다
 
 ## 2. 봉투(Envelope)
 각 게시물은 사람이 읽는 머리글과 기계가 읽는 JSON 블록으로 구성된다(`envelope_codec.py`).
@@ -87,7 +87,7 @@ calc.py 구현
 - 메시지를 합치지 않는다. 각 메시지가 프로토콜 단위이기 때문이다.
 - 이 한도가 처리량의 상한이 된다. Department별 채널마다 webhook이 따로 있으므로 병렬도가 늘어난다.
 
-## 7. 파일 원장(`messenger.type: file`, `src/adw/messaging/file_transport.py`)
+## 7. 파일 원장(`messenger.type: file`, `src/messaging/file_transport.py`)
 - Discord 없이 운영하는 무인 환경(서버·컨테이너)용 전송 계층이다. 의미는 `memory` 전송과 같되(게시는 비동기로 되돌아오고 ack는 메시지에 기록), 모든 게시와 ack를 `<ledger_dir>/<run>.jsonl`에 **먼저 추가한 뒤** 메모리에 반영한다. 재시작한 프로세스는 이 파일로 run 이력을 재구성한다(`load_run`·`history`·`list_runs`). `ledger_dir`의 기본값은 `$ADW_HOME/ledger/<프로젝트>`이다(`messenger.file.dir`).
 - 레코드(한 줄에 JSON 객체 하나, UTF-8):
 

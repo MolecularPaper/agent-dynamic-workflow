@@ -8,11 +8,11 @@ import asyncio
 import pytest
 import yaml
 
-from adw.domain.envelope import Envelope, MsgType, Verdict
-from adw.domain.work import RunView
-from adw.gitops import naming
-from adw.gitops.service import GitError, GitService, MergeResult
-from adw.secrets import SecretStore
+from src.domain.envelope import Envelope, MsgType, Verdict
+from src.domain.work import RunView
+from src.gitops import naming
+from src.gitops.service import GitError, GitService, MergeResult
+from src.secrets import SecretStore
 from tests.conftest import build_runtime
 
 

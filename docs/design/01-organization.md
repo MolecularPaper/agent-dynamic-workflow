@@ -11,7 +11,7 @@
 | Team | Leader | `ldr:<dept>/<team>` | 자동 선택 | git 읽기 |
 | Team | Worker | `wkr:<dept>/<team>/<worker>` | 자동 선택 | 파일 읽기/쓰기, 허용 명령 실행 |
 
-구현: `src/adw/domain/org.py`의 `Role`, `Tier`, `ROLE_TIER`, `OrgRegistry.division_head()`
+구현: `src/domain/org.py`의 `Role`, `Tier`, `ROLE_TIER`, `OrgRegistry.division_head()`
 
 ## 2. Division 책임자 결정 규칙(`OrgRegistry.division_head`)
 1. HR Division의 책임자는 `hr`이다. 기획서의 "HR은 인사 Department 부서들에 대한 Division 역할을 담당한다"를 따른다.
@@ -20,7 +20,7 @@
 
 `OrgRegistry.normalize()`는 조직이 바뀔 때마다 위 규칙에 맞춰 Division 에이전트를 생성하거나 제거한다.
 
-## 3. 기본 조직(`src/adw/domain/seed.py`)
+## 3. 기본 조직(`src/domain/seed.py`)
 기획서는 HR, Develop, QA, Document, Rule Department가 반드시 있어야 한다고 정한다.
 
 | Division | Department | 책임자 |
@@ -51,7 +51,7 @@
   - 모델 서열 규칙을 지키는가(`ModelRouter.validate_hierarchy`).
 - HR의 피드백은 Manager를 거쳐 Leader에게 전달된다(`ManagerAgent.forward_worker_review`). 기획서 Manager 절 4.3을 따른다.
 
-## 6. 성능 서열 규칙(`src/adw/llm/router.py`)
+## 6. 성능 서열 규칙(`src/llm/router.py`)
 - `performance_score`는 운영자가 카탈로그에 기록하는 순위 값이다. 벤치마크 결과가 아니다.
 - 적용 규칙
   - Management 모델은 kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델이어야 한다. 프로바이더 이름이 아니라 `models.providers.<name>.kind`로 판정하므로, 이름이 `anthropic`이어도 `kind: openai_compat`이면 `ModelRouter` 생성 단계에서 `SetupError`로 거부한다.

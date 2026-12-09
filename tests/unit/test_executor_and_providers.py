@@ -4,20 +4,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw.agents.executor import AgentError, AgentExecutor, inline_refs
-from adw.agents.schemas import DeptPlan, ReviewDecision
-from adw.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
-from adw.domain.work import RunView
-from adw.llm import anthropic_provider, openai_compat_provider
-from adw.llm.base import ChatMessage, CompletionRequest, TransientLLMError
-from adw.llm.catalog import ModelCatalog, ModelInfo
-from adw.llm.fake_provider import FakeProvider
+from src.agents.executor import AgentError, AgentExecutor, inline_refs
+from src.agents.schemas import DeptPlan, ReviewDecision
+from src.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
+from src.domain.work import RunView
+from src.llm import anthropic_provider, openai_compat_provider
+from src.llm.base import ChatMessage, CompletionRequest, TransientLLMError
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.fake_provider import FakeProvider
 
 CAT = ModelCatalog([ModelInfo(id="m", provider="fake", performance_score=50, price_in=1, price_out=2)])
 
 
 def test_an_executor_built_without_limits_uses_the_workflow_defaults():
-    from adw.config import WorkflowConfig
+    from src.config import WorkflowConfig
 
     ex, wf = AgentExecutor({}, CAT), WorkflowConfig()
     assert (ex.max_turns, ex._max_parallel) == (wf.max_agent_turns, wf.max_parallel_llm) == (40, 8)
@@ -102,7 +102,7 @@ def test_anthropic_strips_blocks_before_fallback_boundary():
 
 
 def test_openai_wire_format():
-    from adw.llm.base import ToolCall
+    from src.llm.base import ToolCall
 
     wire = openai_compat_provider._to_wire("sys", [
         ChatMessage(role="user", content="hi"),
@@ -173,8 +173,8 @@ def _fake_anthropic(message, calls):
 
 
 async def test_anthropic_request_shape_and_refusal():
-    from adw.llm.anthropic_provider import FALLBACK_BETA, AnthropicProvider
-    from adw.llm.base import CompletionRequest, RefusalError, ToolSpec
+    from src.llm.anthropic_provider import FALLBACK_BETA, AnthropicProvider
+    from src.llm.base import CompletionRequest, RefusalError, ToolSpec
 
     msg = SimpleNamespace(
         stop_reason="tool_use", model="claude-opus-5",
@@ -204,8 +204,8 @@ async def test_anthropic_request_shape_and_refusal():
 
 
 async def test_cached_input_tokens_are_counted_in_cost():
-    from adw.llm.anthropic_provider import AnthropicProvider
-    from adw.llm.base import CompletionRequest
+    from src.llm.anthropic_provider import AnthropicProvider
+    from src.llm.base import CompletionRequest
 
     msg = SimpleNamespace(
         stop_reason="tool_use", model="m",
@@ -245,7 +245,7 @@ async def test_agent_error_carries_spend_so_far():
 
 
 async def test_gemini_maps_retryable_errors_to_transient():
-    from adw.llm.gemini_provider import GeminiProvider
+    from src.llm.gemini_provider import GeminiProvider
 
     class APIError(Exception):
         def __init__(self, code):
@@ -273,7 +273,7 @@ async def test_gemini_maps_retryable_errors_to_transient():
 
 
 def test_resume_does_not_wait_on_runs_that_cannot_finish():
-    from adw.orchestration.context import resume_wait_reason
+    from src.orchestration.context import resume_wait_reason
 
     directive = _msg(type=MsgType.DIRECTIVE)
     assert resume_wait_reason(RunView([directive]), dispatched=3) is None
@@ -293,8 +293,8 @@ async def test_openai_compat_request_shape_tool_parsing_and_transient_errors():
     import httpx
     import openai
 
-    from adw.llm.base import CompletionRequest, ToolSpec
-    from adw.llm.openai_compat_provider import OpenAICompatProvider
+    from src.llm.base import CompletionRequest, ToolSpec
+    from src.llm.openai_compat_provider import OpenAICompatProvider
 
     real = openai.AsyncOpenAI(api_key="test")
     signature = inspect.signature(real.chat.completions.create)

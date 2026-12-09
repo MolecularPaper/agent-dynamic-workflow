@@ -9,7 +9,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from adw.config import (
+from src.config import (
     MESSENGER_DISCORD,
     MESSENGER_FILE,
     MESSENGER_MEMORY,
@@ -22,9 +22,9 @@ from adw.config import (
     default_providers,
     unknown_keys,
 )
-from adw.dashboard.settings import json_safe
-from adw.errors import SetupError
-from adw.llm.base import (
+from src.dashboard.settings import json_safe
+from src.errors import SetupError
+from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
     KIND_CLAUDE_CODE,
@@ -32,10 +32,10 @@ from adw.llm.base import (
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from adw.llm.catalog import ModelCatalog
-from adw.llm.router import ModelRouter
-from adw.secrets import SecretStore
-from adw.tools.base import ToolBox
+from src.llm.catalog import ModelCatalog
+from src.llm.router import ModelRouter
+from src.secrets import SecretStore
+from src.tools.base import ToolBox
 from tests.conftest import fake_catalog, sh
 
 
@@ -45,7 +45,7 @@ def test_operator_catalog_entries_refine_packaged_models_instead_of_replacing_th
         {"id": "claude-opus-5-5", "provider": "anthropic", "performance_score": 97},
         {"id": "gpt-9", "provider": "openai", "performance_score": 80},
     ]}))
-    with caplog.at_level("WARNING", logger="adw.llm.catalog"):
+    with caplog.at_level("WARNING", logger="src.llm.catalog"):
         catalog = ModelCatalog.load(extra)
     opus = catalog.get("claude-opus-5-5")
     assert opus.performance_score == 97 and opus.price_in == 4.0 and opus.price_out == 20.0 and opus.supports_effort
@@ -70,7 +70,7 @@ def test_unknown_configuration_keys_are_reported_not_refused(tmp_path, caplog):
     assert unknown_keys(AdwConfig, data) == ["worflow", "workflow.budget"]
     (tmp_path / ".adw").mkdir()
     (tmp_path / ".adw/config.yaml").write_text(yaml.safe_dump(data))
-    with caplog.at_level("WARNING", logger="adw.config"):
+    with caplog.at_level("WARNING", logger="src.config"):
         cfg = AdwConfig.load(tmp_path)
     assert cfg.workflow.budget_usd == 20.0 and "workflow.budget" in caplog.text and "worflow" in caplog.text
 
@@ -83,13 +83,13 @@ def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypat
     cfg.git.worktree_root = "../wt"
     assert cfg.worktree_root(project) == (tmp_path / "wt").resolve()
     cfg.git.worktree_root = "wt"
-    with caplog.at_level("WARNING", logger="adw.config"):
+    with caplog.at_level("WARNING", logger="src.config"):
         assert cfg.worktree_root(project) == (project / "wt").resolve()
     assert "inside the repository" in caplog.text
 
 
 async def test_tool_arguments_must_be_an_object(tmp_path):
-    from adw.tools.fs import fs_tools
+    from src.tools.fs import fs_tools
 
     box = ToolBox("wkr:x", fs_tools(tmp_path, writable=True))
     with pytest.raises(ValueError, match="JSON object"):  # a tool error the model sees, not a failed turn
@@ -110,7 +110,7 @@ def test_non_finite_numbers_reach_the_page_as_text():
 def test_secret_values_must_be_strings(tmp_path, caplog):
     store = SecretStore(tmp_path / "s.yaml")
     store.path.write_text("OPENAI_API_KEY: 0123\nGEMINI_API_KEY: '0123'\nANTHROPIC_API_KEY: yes\n")
-    with caplog.at_level("WARNING", logger="adw.secrets"):
+    with caplog.at_level("WARNING", logger="src.secrets"):
         assert store.load() == {"GEMINI_API_KEY": "0123"}
     assert "must be quoted" in caplog.text and "OPENAI_API_KEY" in caplog.text
 
@@ -172,7 +172,7 @@ def test_operator_paths_default_under_adw_home_and_resolve_relative_to_the_proje
     assert cfg.trace_dir(project) is None and cfg.log_file(project) is None
     cfg = AdwConfig.model_validate({"messenger": {"file": {"dir": "../ledger"}},
                                     "logging": {"trace_dir": "traces", "file": "~/adw.log"}})
-    with caplog.at_level("WARNING", logger="adw.config"):
+    with caplog.at_level("WARNING", logger="src.config"):
         assert cfg.ledger_dir(project) == (tmp_path / "ledger").resolve()
         assert cfg.trace_dir(project) == (project / "traces").resolve()
         assert cfg.log_file(project) == (tmp_path / "h" / "adw.log").resolve()

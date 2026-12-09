@@ -5,9 +5,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from adw.cli import app
-from adw.domain.envelope import MsgType
-from adw.messaging.memory_transport import InMemoryMessenger
+from src.cli import app
+from src.domain.envelope import MsgType
+from src.messaging.memory_transport import InMemoryMessenger
 from tests.conftest import sh
 
 runner = CliRunner()
@@ -35,9 +35,9 @@ def test_status_and_cancel_do_not_need_llm_keys(tmp_path, monkeypatch):
     root = _project(tmp_path)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     messenger = InMemoryMessenger()
-    monkeypatch.setattr("adw.cli._messenger", lambda _root: messenger)
+    monkeypatch.setattr("src.cli._messenger", lambda _root: messenger)
 
-    from adw.domain.envelope import Envelope
+    from src.domain.envelope import Envelope
 
     asyncio.run(messenger.post(Envelope(run="r1", type=MsgType.DIRECTIVE, sender="user", to="director", summary="d",
                                         payload={"instruction": "x", "base_branch": "main", "requested_by": "u"})))
@@ -58,10 +58,10 @@ def test_status_and_cancel_do_not_need_llm_keys(tmp_path, monkeypatch):
 def test_models_sync_explains_a_provider_that_cannot_list_models(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from adw.llm.claude_code_provider import ClaudeCodeProvider
+    from src.llm.claude_code_provider import ClaudeCodeProvider
 
     root = _project(tmp_path)
-    monkeypatch.setattr("adw.agents.factory.build_providers",
+    monkeypatch.setattr("src.agents.factory.build_providers",
                         lambda cfg, catalog: {"anthropic": ClaudeCodeProvider(sdk=SimpleNamespace())})
     result = runner.invoke(app, ["models", "sync", "--project", str(root)])
     assert result.exit_code == 0, result.output
@@ -169,7 +169,7 @@ def test_models_sync_accepts_an_emptied_operator_catalog(tmp_path, monkeypatch):
     async def list_models():
         return ["new-model"]
 
-    monkeypatch.setattr("adw.agents.factory.build_providers",
+    monkeypatch.setattr("src.agents.factory.build_providers",
                         lambda cfg, catalog: {"local": SimpleNamespace(list_models=list_models)})
     for text in ("models:\n", "models: {}\n", "other: 1\n"):  # emptied list, empty mapping, key dropped
         catalog.write_text(text)
@@ -185,7 +185,7 @@ def test_models_commands_read_the_operator_files_as_utf8(tmp_path, monkeypatch):
 
     import yaml
 
-    from adw.domain.org import REGISTRY_PATH
+    from src.domain.org import REGISTRY_PATH
 
     root = _project(tmp_path)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
@@ -200,7 +200,7 @@ def test_models_commands_read_the_operator_files_as_utf8(tmp_path, monkeypatch):
     async def list_models():
         return ["new-model"]
 
-    monkeypatch.setattr("adw.agents.factory.build_providers",
+    monkeypatch.setattr("src.agents.factory.build_providers",
                         lambda cfg, catalog: {"local": SimpleNamespace(list_models=list_models)})
     result = runner.invoke(app, ["models", "sync", "--project", str(root)])
     assert result.exit_code == 0, result.output
@@ -209,7 +209,7 @@ def test_models_commands_read_the_operator_files_as_utf8(tmp_path, monkeypatch):
 
 
 def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tools(tmp_path):
-    from adw.config import AdwConfig
+    from src.config import AdwConfig
 
     root = _project(tmp_path)
     cfg = AdwConfig.load(root)
@@ -222,7 +222,7 @@ def test_dashboard_command_serves_without_llm_keys(tmp_path, monkeypatch):
     root = _project(tmp_path)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     messenger = InMemoryMessenger()
-    monkeypatch.setattr("adw.cli._messenger", lambda _root: messenger)
+    monkeypatch.setattr("src.cli._messenger", lambda _root: messenger)
     urls: list[str] = []
 
     async def stop_immediately() -> None:
@@ -232,15 +232,15 @@ def test_dashboard_command_serves_without_llm_keys(tmp_path, monkeypatch):
             res = await client.get(urls[0] + "api/overview")
             assert res.status_code == 200 and res.json()["health"] == {"live": False}
 
-    original = __import__("adw.cli", fromlist=["_start_dashboard"])._start_dashboard
+    original = __import__("src.cli", fromlist=["_start_dashboard"])._start_dashboard
 
     async def record(runtime, host, port, live):
         server = await original(runtime, host, port, live)
         urls.append(server.url)
         return server
 
-    monkeypatch.setattr("adw.cli._start_dashboard", record)
-    monkeypatch.setattr("adw.cli._wait_forever", stop_immediately)
+    monkeypatch.setattr("src.cli._start_dashboard", record)
+    monkeypatch.setattr("src.cli._wait_forever", stop_immediately)
     result = runner.invoke(app, ["dashboard", "--port", "0", "--project", str(root)])
     assert result.exit_code == 0, result.output
     assert "dashboard at http://127.0.0.1:" in result.output
@@ -250,14 +250,14 @@ def test_message_only_commands_use_an_observe_only_messenger(tmp_path, monkeypat
     root = _project(tmp_path)
     cfg = root / ".adw" / "config.yaml"
     cfg.write_text(cfg.read_text().replace("guild_id: 123456789012345678", "guild_id: 42"))
-    from adw.cli import _messenger
+    from src.cli import _messenger
 
     messenger = _messenger(root)
     assert messenger.register_commands is False and messenger.tree.get_commands() == []
 
 
 def test_cli_commands_export_the_saved_secrets_before_reading_the_config(tmp_path, monkeypatch):
-    from adw.secrets import SecretStore
+    from src.secrets import SecretStore
 
     root = _project(tmp_path)
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
@@ -289,8 +289,8 @@ def test_an_unreadable_secrets_file_ends_a_command_with_one_line(tmp_path, monke
 
 
 def test_init_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
-    from adw.config import AdwConfig
-    from adw.project import init_project
+    from src.config import AdwConfig
+    from src.project import init_project
 
     for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
         root = tmp_path / name

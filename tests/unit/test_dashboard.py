@@ -7,10 +7,10 @@ import httpx
 import pytest
 import yaml
 
-from adw.dashboard import data
-from adw.dashboard.server import DashboardServer
-from adw.domain.envelope import Envelope, MsgType, StoredMessage, Usage
-from adw.domain.work import RunView
+from src.dashboard import data
+from src.dashboard.server import DashboardServer
+from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from src.domain.work import RunView
 from tests.conftest import build_runtime
 
 
@@ -183,7 +183,7 @@ async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line
             raise KeyError("W1/develop")  # a read of the run data that fails
 
         monkeypatch.setattr(s.server.run_list, "run_ids", broken)
-        with caplog.at_level("WARNING", logger="adw.dashboard.jsonapi"):
+        with caplog.at_level("WARNING", logger="src.dashboard.jsonapi"):
             res = await s.client.get("/api/overview")
         assert res.status_code == 400 and res.json() == {"error": "'W1/develop'"}
         said = [r.getMessage() for r in caplog.records if "answered 400" in r.getMessage()]
@@ -242,7 +242,7 @@ async def test_the_server_reports_its_url(repo, host):
 
 
 async def test_a_wildcard_bind_needs_allowed_hosts_and_honours_them(repo):
-    from adw.errors import SetupError
+    from src.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     with pytest.raises(SetupError, match="allowed_hosts"):
@@ -355,8 +355,8 @@ async def test_the_bind_host_is_compared_case_insensitively(repo):
 
 
 async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
-    from adw.dashboard.guard import host_of
-    from adw.errors import SetupError
+    from src.dashboard.guard import host_of
+    from src.errors import SetupError
 
     assert host_of("192.168.1.5:8765") == "192.168.1.5"  # what the 421 message and a pasted URL contain
     assert host_of("HTTP://Adw.Example:8080/dash") == "adw.example"
@@ -383,7 +383,7 @@ async def test_allowed_hosts_entries_are_normalised_to_host_names(repo):
 
 
 async def test_a_port_in_use_is_a_setup_error(repo):
-    from adw.errors import SetupError
+    from src.errors import SetupError
 
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     first = DashboardServer(rt, port=0)
@@ -399,7 +399,7 @@ async def test_a_port_in_use_is_a_setup_error(repo):
 async def test_settings_and_secrets_are_read_only_on_a_network_dashboard(repo, tmp_path, monkeypatch):
     """`adw dashboard` on 0.0.0.0 has no authentication: the configuration bounds what Workers may run,
     so it must not be writable from the network (the desktop application and a loopback bind may write)."""
-    from adw.secrets import SecretStore
+    from src.secrets import SecretStore
 
     async with _Server(repo) as s:
         s.server.secrets = SecretStore(tmp_path / "s.yaml")
@@ -449,9 +449,9 @@ async def test_actions_on_a_network_dashboard_need_the_operator_token(repo, monk
 
 
 def test_a_network_dashboard_lists_its_token_among_the_secrets_and_validates_the_name():
-    from adw.config import AdwConfig
-    from adw.dashboard.settings import ConfigInvalid, validate_config
-    from adw.secrets import secret_names
+    from src.config import AdwConfig
+    from src.dashboard.settings import ConfigInvalid, validate_config
+    from src.secrets import secret_names
 
     cfg = AdwConfig(project="p")
     assert "ADW_DASHBOARD_TOKEN" not in secret_names(cfg)  # loopback: no token is used

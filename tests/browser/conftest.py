@@ -1,4 +1,4 @@
-"""Headless-browser tests of the dashboard page (``src/adw/resources/dashboard.html``).
+"""Headless-browser tests of the dashboard page (``src/resources/dashboard.html``).
 
 The page's JavaScript cannot be covered by the HTTP-level tests in ``tests/unit``; these tests drive it in a
 real Chromium through Playwright (``uv sync --extra browser`` and ``uv run playwright install chromium``).
@@ -20,12 +20,12 @@ from typing import Any, NoReturn
 import pytest
 import yaml
 
-from adw.config import CONFIG_PATH
-from adw.dashboard.server import DashboardServer
-from adw.desktop.controller import AppController
-from adw.messaging.memory_transport import InMemoryMessenger
-from adw.project import init_project
-from adw.secrets import SecretStore
+from src.config import CONFIG_PATH
+from src.dashboard.server import DashboardServer
+from src.desktop.controller import AppController
+from src.messaging.memory_transport import InMemoryMessenger
+from src.project import init_project
+from src.secrets import SecretStore
 
 
 def _unavailable(reason: str) -> NoReturn:
