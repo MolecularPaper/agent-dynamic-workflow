@@ -66,10 +66,11 @@ class _Desktop:
 
 async def test_without_a_runtime_only_the_app_and_settings_endpoints_work(tmp_path, monkeypatch, repo):
     async with _Desktop(tmp_path, monkeypatch) as d:
-        for path in ("/api/overview", "/api/runs/r1", "/api/org", "/api/models"):
+        for path in ("/api/overview", "/api/runs/r1", "/api/org", "/api/models", "/api/models/check"):
             res = await d.client.get(path)
             assert res.status_code == 409 and res.json()["runtime_stopped"] is True, path
         assert (await d.client.post("/api/runs", json={"instruction": "x"})).status_code == 409
+        assert (await d.client.post("/api/models/sync", json={})).status_code == 409
         status = (await d.client.get("/api/app/status")).json()
         assert status["desktop"] is True and status["project"] is None and status["runtime"]["running"] is False
         assert (await d.client.get("/api/settings")).status_code == 409  # no project yet
