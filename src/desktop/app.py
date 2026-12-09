@@ -29,6 +29,7 @@ _START_TIMEOUT = 60  # seconds the server and the controller may take to start
 _SHUTDOWN_TIMEOUT = 30  # seconds the controller may take to stop the runtime after the window closes
 _SERVER_STOP_TIMEOUT = 10  # seconds the dashboard server may take to stop
 _LOOP_JOIN_TIMEOUT = 5  # seconds waited for the event loop's thread to end
+_MAX_PORT = 65535
 
 
 def _webview():
@@ -110,10 +111,22 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
     return 0
 
 
+def _port(text: str) -> int:
+    """The value of ``--port``: argparse reports anything but 0 to 65535 as a usage error, before a socket is
+    asked for it."""
+    try:
+        port = int(text)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= _MAX_PORT:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port number (0 to {_MAX_PORT}; 0 = any free port)")
+    return port
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
-    parser.add_argument("--port", type=int, default=DASHBOARD_PORT,
+    parser.add_argument("--port", type=_port, default=DASHBOARD_PORT,
                         help=f"loopback port (default {DASHBOARD_PORT}; 0 = any free port)")
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
