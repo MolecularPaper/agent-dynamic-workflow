@@ -40,7 +40,11 @@ class ActionRoutes:
         text = str(body.get("text", "")).strip()
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
-        budget = body.get("budget_usd")
+        asked_budget = body.get("budget_usd")
+        try:
+            budget = float(asked_budget) if asked_budget else None
+        except (TypeError, ValueError):  # a list or a word: refused here, before the run is read
+            return web.json_response({"error": "budget_usd must be a number"}, status=400)
         run = await self._run_list.existing(request)
         # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
         # Discord) the answer would be dropped silently, and if another question opened since, it would
@@ -52,7 +56,7 @@ class ActionRoutes:
         if asked and asked != questions[-1].id:
             return web.json_response({"error": f"question {asked} is no longer the open question of run {run} "
                                                "(answered elsewhere, and another question is open now)"}, status=409)
-        return web.json_response({"result": await self._context.rt.answer(run, text, float(budget) if budget else None)})
+        return web.json_response({"result": await self._context.rt.answer(run, text, budget)})
 
     async def cancel(self, request: web.Request) -> web.Response:
         return web.json_response({"result": await self._context.rt.cancel(await self._run_list.existing(request))})
