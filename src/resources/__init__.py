@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib import resources
 
-EXAMPLE_CONFIG = "adw.example.yaml"  # what ``adw init`` writes as the configuration of a project
+EXAMPLE_CONFIG = "adw.example.yaml"  # what ``init_project`` writes as the configuration of a project
 MODEL_CATALOG = "models.yaml"
 DASHBOARD_PAGE = "dashboard.html"
 
