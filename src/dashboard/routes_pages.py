@@ -24,14 +24,16 @@ from src.gitops import naming
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
+# What an overview row is derived from: message count, last message id, the provider the run waits for and its
+# pause kind (if any), the time the pause ends (if any), acknowledged messages.
+_SummaryKey = tuple[int, str, tuple[str, str] | None, str | None, int]
 
 
 class PageRoutes:
     def __init__(self, context: DashboardContext, run_list: RunList):
         self._context = context
         self._run_list = run_list
-        # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
-        self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
+        self._summaries: dict[str, tuple[_SummaryKey, dict[str, Any]]] = {}  # overview rows, rebuilt when the key changes
 
     def reset(self) -> None:
         """Drop the overview rows cached from the previous runtime (another project or messenger)."""
@@ -72,8 +74,8 @@ class PageRoutes:
             # that did not change since the last poll (every finished one) is not rebuilt.
             until = (health.get("paused_until") or {}).get(run)
             # acks are not messages: a run whose last message was just processed changes state without growing
-            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run), until,
-                   sum(1 for m in view.messages if m.acked))
+            key: _SummaryKey = (len(view.messages), view.messages[-1].message_id if view.messages else "",
+                                paused.get(run), until, sum(1 for m in view.messages if m.acked))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
                 provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
