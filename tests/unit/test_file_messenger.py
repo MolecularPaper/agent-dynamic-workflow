@@ -145,10 +145,10 @@ async def test_one_serving_process_per_ledger(tmp_path):
     observer = FileMessenger(tmp_path / "ledger", exclusive=False)
     await observer.observe()
     assert await observer.history("r1") == []  # reading beside the serving process is fine
-    with pytest.raises(SetupError, match="adw serve is running"):
+    with pytest.raises(SetupError, match="another process serves this ledger"):
         await observer.post(env())  # a post from a second process would never reach the serving runtime
     await first.close()
-    await observer.post(env())  # the serving process is gone: `adw cancel` from another process works
+    await observer.post(env())  # the serving process is gone: a cancel from an observing process works
     assert len(await observer.history("r1")) == 1
     await observer.close()
     await second.observe()  # the lock was released by close()
@@ -161,7 +161,7 @@ async def test_a_reader_beside_the_serving_process_never_truncates_and_sees_new_
     await serving.observe()  # holds the lock: the only process allowed to repair a file
     a = env(summary="one")
     await serving.post(a)
-    reader = FileMessenger(ledger, exclusive=False)  # adw status, the standalone dashboard
+    reader = FileMessenger(ledger, exclusive=False)  # the desktop application in observe mode
     assert [x.envelope.id for x in await reader.history("r1")] == [a.id]
     path = ledger / "r1.jsonl"
     good = path.read_bytes()
@@ -249,12 +249,12 @@ async def test_a_reopened_serving_messenger_reads_what_happened_while_the_lock_w
     await panel.post(env(summary="one"))
     await panel.close()  # the lock is released; the panel is stopped
 
-    cli = FileMessenger(ledger)  # adw resume / adw run on the same ledger meanwhile
-    await cli.observe()
-    await cli.post(env(summary="two"))
-    await cli.post(env(type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done", payload={"title": "t"}))
-    await cli.ack("r1", (await cli.history("r1"))[0].envelope.id)
-    await cli.close()
+    other = FileMessenger(ledger)  # another serving process on the same ledger meanwhile
+    await other.observe()
+    await other.post(env(summary="two"))
+    await other.post(env(type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done", payload={"title": "t"}))
+    await other.ack("r1", (await other.history("r1"))[0].envelope.id)
+    await other.close()
 
     await panel.observe()  # the same object takes the lock again: its pre-stop memory is not trusted
     history = await panel.history("r1")
@@ -279,7 +279,8 @@ async def test_a_reopened_serving_messenger_reads_what_happened_while_the_lock_w
 
 
 async def test_a_post_without_a_serving_process_repairs_a_torn_tail_first(tmp_path):
-    """`adw cancel` while no `adw serve` runs: the crash left a torn last line; the CANCEL must not merge into it."""
+    """A cancel from an observing process while no process serves the ledger: the crash left a torn last line;
+    the CANCEL must not merge into it."""
     ledger = tmp_path / "ledger"
     serving = FileMessenger(ledger, fsync=False)
     await serving.observe()
@@ -289,7 +290,7 @@ async def test_a_post_without_a_serving_process_repairs_a_torn_tail_first(tmp_pa
     path = ledger / "r1.jsonl"
     path.write_bytes(path.read_bytes() + b'{"v":1,"k":"msg","seq":2,"env":{"run":"r1"')  # the process died mid-write
 
-    cancel = FileMessenger(ledger, exclusive=False)  # adw cancel: no lock, nobody else holds one either
+    cancel = FileMessenger(ledger, exclusive=False)  # observe mode: no lock, nobody else holds one either
     await cancel.observe()
     c = env(type=MsgType.CANCEL, sender="user", to="director", summary="stop")
     await cancel.post(c)
@@ -298,7 +299,7 @@ async def test_a_post_without_a_serving_process_repairs_a_torn_tail_first(tmp_pa
     assert RunView(await FileMessenger(ledger).history("r1")).cancelled
     assert read_ledger(path, repair=False).dropped == 0  # the torn bytes were cut back, every line parses
 
-    restarted = FileMessenger(ledger, fsync=False)  # adw serve comes back and sees the cancel
+    restarted = FileMessenger(ledger, fsync=False)  # the serving process comes back and sees the cancel
     await restarted.observe()
     history = await restarted.history("r1")
     assert [m.message_id for m in history] == ["1", "2"] and RunView(history).cancelled

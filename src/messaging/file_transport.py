@@ -15,7 +15,7 @@ file cut back to its last complete record; a corrupt line elsewhere is skipped w
 
 One serving process per ledger: ``start`` takes ``<ledger_dir>/.lock`` (an exclusive advisory lock, where the
 platform has ``fcntl``). Unlike Discord, a second process's posts would never reach the serving runtime (there
-is no gateway echo), so an observe-only messenger (``adw status``, ``adw cancel``, the standalone dashboard) may
+is no gateway echo), so an observe-only messenger (the desktop application in observe mode) may
 read the ledger but its ``post`` is refused while a serving process holds the lock. Only the process holding the
 lock repairs a file; a reader beside it drops a partial last line in memory (it may be an append in progress)
 and re-reads a run whenever its file has grown, since nothing else tells it about new records.
@@ -135,7 +135,7 @@ def _take_lock(directory: Path) -> int | None:
     except OSError as exc:
         os.close(fd)
         raise SetupError(f"another ADW process serves the ledger {directory} ({LOCK_NAME} is held); stop it "
-                         "first, or use its dashboard and /adw commands") from exc
+                         "first, or use its dashboard") from exc
     return fd
 
 
@@ -258,7 +258,7 @@ class FileMessenger(InMemoryMessenger):
             await self._load_locked(run)
             if not self.serving:
                 if _locked_elsewhere(self.ledger_dir):
-                    raise SetupError("adw serve is running on this ledger: post through its dashboard or /adw commands")
+                    raise SetupError("another process serves this ledger: post through its dashboard")
                 # No process holds the lock, so this post is the only writer: a torn last line (a crash in the
                 # middle of a write) is cut back now, or the new record would land behind those bytes and merge
                 # with them into one unparseable line. A reader never does this (the tail may be an append in
