@@ -9,7 +9,6 @@ dependencies = [
     "openai>=1.40",
     "pydantic>=2.7",
     "pyyaml>=6.0",
-    "typer>=0.12",
     "httpx>=0.27",
     "discord.py>=2.4",
     "aiohttp>=3.9",
@@ -18,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
 claude-code = ["claude-agent-sdk>=0.2.159"]
-desktop = ["pywebview>=5.0"]        # native window for `adw desktop` (without it the system browser is used)
+desktop = ["pywebview>=5.0"]        # native window for `adw-desktop` (without it the system browser is used)
 build = ["pyinstaller>=6.10"]       # `python -m src.desktop.build`: one-file executable
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "claude-agent-sdk>=0.2.159"]
 browser = ["playwright>=1.56"]   # tests/browser: headless Chromium checks of the dashboard page (`playwright install chromium`)
