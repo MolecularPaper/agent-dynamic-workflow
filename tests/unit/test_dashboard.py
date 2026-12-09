@@ -132,6 +132,10 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
         question = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="budget?",
                             payload={"kind": "budget"})
         await s.messenger.post(question)
+        for not_a_number in ("much", [5], {"usd": 5}):  # refused as a bad request, and the question stays open
+            res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": not_a_number})
+            assert res.status_code == 400 and "budget_usd must be a number" in res.json()["error"]
+        assert (await s.messenger.history(run))[-1].envelope.id == question.id
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
         assert res.status_code == 200 and "answer recorded" in res.json()["result"]
         answer = (await s.messenger.history(run))[-1].envelope
