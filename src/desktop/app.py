@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import signal
 import sys
 import threading
 import webbrowser
@@ -75,13 +76,25 @@ async def start_all(controller: AppController, port: int) -> str:
     return url
 
 
+def _stop_on_sigterm(stop: asyncio.Event) -> None:
+    """End the browser mode on SIGTERM as on Ctrl+C: a process supervisor stops the program with that signal, and
+    the runtime must still be stopped (which synchronises the ledger mirror once more) and the state saved. An
+    event loop without signal handlers (Windows) keeps the default: the process ends at once."""
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    except (NotImplementedError, RuntimeError):  # no handlers on this loop, or not the main thread
+        pass
+
+
 async def _serve_in_browser(controller: AppController, port: int, open_browser: bool) -> None:
     url = await start_all(controller, port)
     print(f"ADW dashboard at {url} (Ctrl+C to stop)", flush=True)
     if open_browser:
         webbrowser.open(url)
+    stop = asyncio.Event()
+    _stop_on_sigterm(stop)
     try:
-        await asyncio.Event().wait()
+        await stop.wait()
     finally:
         await controller.shutdown()
         await controller.server.stop()
