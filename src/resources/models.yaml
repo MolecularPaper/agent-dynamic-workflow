@@ -8,8 +8,8 @@
 # Anthropic entries (IDs, prices, context) follow the Claude API model table
 # (claude-api skill, cached 2026-06-24). Entries with performance_score: null are
 # ignored by the router until an operator scores them. Non-Anthropic models are not
-# listed because their current line-up is not verified here; add them with
-# `adw models sync` (discovers IDs from each provider's models API) and score them.
+# listed because their current line-up is not verified here; add them with the sync
+# button of the dashboard's model page (discovers IDs from each provider's models API) and score them.
 models:
   - id: claude-fable-5-1
     provider: anthropic
