@@ -57,7 +57,7 @@
 | `dashboard.host` / `port` | `127.0.0.1` / 8765 | 대시보드 바인드 주소. 인증이 없으므로 루프백 주소를 유지한다(09 문서 7절) |
 | `dashboard.allowed_hosts` | 없음 | 루프백 이름과 `host` 외에 허용할 `Host` 헤더 값(호스트 이름 또는 IP). 포트·스킴이 붙어 있어도 호스트만 취하고, IPv6는 `fd00::1`과 `[fd00::1]:8765` 표기를 모두 받는다. `0.0.0.0`·`::` 같은 와일드카드 바인드에는 필수이며, 없으면 시작을 거부한다 |
 | `logging.trace_dir` | 없음 | 설정하면 run·에이전트별 턴 트레이스 JSONL(`<dir>/<run>/<주소>.jsonl`)을 남긴다(04 문서 1절, 07 문서 1절). 상대 경로는 프로젝트 기준 |
-| `logging.file` / `level` | 없음 / `INFO` | `adw.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
+| `logging.file` / `level` | 없음 / `INFO` | `src.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
 | `dashboard.token_env` | `ADW_DASHBOARD_TOKEN` | 루프백이 아닌 바인드에서 조치(run 시작·답변·취소·재전달·목록 새로고침)가 `X-ADW-Token` 헤더로 요구하는 값을 담은 환경 변수. 변수가 없으면 네트워크에서는 조회 전용이다. 이름은 다른 비밀값 변수와 같은 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함)을 따르며, 대시보드 바인드가 루프백이 아니면 'API 키·토큰' 화면에도 나타난다 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
