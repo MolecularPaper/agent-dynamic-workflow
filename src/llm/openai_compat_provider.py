@@ -36,9 +36,10 @@ _NO_API_KEY = "not-needed"  # sent when no key is configured: the SDK requires o
 
 def _error_code(exc: openai.APIStatusError) -> str:
     code = getattr(exc, "code", None)
-    if not code and isinstance(getattr(exc, "body", None), dict):
-        error = exc.body.get("error")
-        code = (error.get("code") or error.get("type")) if isinstance(error, dict) else exc.body.get("code")
+    body = getattr(exc, "body", None)
+    if not code and isinstance(body, dict):
+        error = body.get("error")
+        code = (error.get("code") or error.get("type")) if isinstance(error, dict) else body.get("code")
     return str(code or "")
 
 
