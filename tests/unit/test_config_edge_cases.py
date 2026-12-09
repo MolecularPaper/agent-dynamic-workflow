@@ -32,7 +32,7 @@ from src.llm.base import (
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from src.llm.catalog import ModelCatalog
+from src.llm.catalog import ModelCatalog, add_unscored_models
 from src.llm.router import ModelRouter
 from src.secrets import SecretStore
 from src.tools.base import ToolBox
@@ -53,6 +53,45 @@ def test_operator_catalog_entries_refine_packaged_models_instead_of_replacing_th
     extra.write_text("models: [not-a-mapping]\n")
     with pytest.raises(SetupError, match="mappings"):
         ModelCatalog.load(extra)
+
+
+def test_discovered_models_are_added_unscored_to_the_operator_catalog(tmp_path):
+    path = tmp_path / ".adw" / "models.yaml"  # neither the file nor its directory exists yet
+    discovered = {"openai": ["gpt-9", "gpt-9-mini"], "anthropic": ["claude-opus-5-5"]}  # the last one is packaged
+    added = add_unscored_models(path, discovered)
+    assert added == [{"id": "gpt-9", "provider": "openai"}, {"id": "gpt-9-mini", "provider": "openai"}]
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"models": [
+        {"id": "gpt-9", "provider": "openai", "performance_score": None},
+        {"id": "gpt-9-mini", "provider": "openai", "performance_score": None}]}
+    catalog = ModelCatalog.load(path)
+    assert catalog.get("gpt-9").performance_score is None  # listed, never routed to until the operator scores it
+
+    written = path.read_bytes()
+    assert add_unscored_models(path, discovered) == [] and path.read_bytes() == written  # nothing new: no rewrite
+    assert not path.with_name("models.yaml.tmp").exists()
+
+
+def test_model_sync_accepts_an_emptied_catalog_and_keeps_the_operator_text_as_utf8(tmp_path):
+    """The catalog is a UTF-8 file whatever the locale encoding is (cp949 on a Korean Windows)."""
+    path = tmp_path / "models.yaml"
+    for text in ("models:\n", "models: {}\n", "other: 1\n", ""):  # emptied list, empty mapping, key dropped, empty file
+        path.write_text(text, encoding="utf-8")
+        assert add_unscored_models(path, {"local": ["new-model"]}) == [{"id": "new-model", "provider": "local"}]
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["models"] == [
+            {"id": "new-model", "provider": "local", "performance_score": None}]
+
+    path.write_text("note: 한글로 적은 메모\nmodels:\n  - id: scored\n    provider: local\n    performance_score: 50\n",
+                    encoding="utf-8")
+    assert add_unscored_models(path, {"local": ["scored", "new-model"]}) == [{"id": "new-model", "provider": "local"}]
+    assert "한글로 적은 메모" in path.read_text(encoding="utf-8")  # readable, not \u escapes
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert [m["id"] for m in saved["models"]] == ["scored", "new-model"] and saved["models"][0]["performance_score"] == 50
+
+    for text in ("models: [unclosed\n", "- id: m\n", "models:\n  - id: m\n    provider: p\n    price_in: three\n"):
+        path.write_text(text, encoding="utf-8")  # not YAML, a list instead of a mapping, a wrong type
+        with pytest.raises(SetupError, match=str(path)):
+            add_unscored_models(path, {"local": ["new-model"]})
+        assert path.read_text(encoding="utf-8") == text  # a file the catalog cannot load is never rewritten
 
 
 def test_workflow_and_tool_bounds_are_validated():
