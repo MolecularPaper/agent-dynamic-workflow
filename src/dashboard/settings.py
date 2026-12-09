@@ -75,7 +75,7 @@ _LABELS: dict[str, tuple[str, str]] = {
     "workflow.failover_on_usage_limit": ("사용량 한도 시 모델 대체", "구독 사용량 한도로 정지된 프로바이더의 부서·팀 에이전트를 다른 모델로 옮긴다. 한도가 풀려도 되돌리지 않는다"),
     "logging": ("로깅", ""),
     "logging.trace_dir": ("트레이스 디렉터리", "에이전트 턴·도구 호출을 run별 JSONL로 기록(비우면 끔). 상대 경로는 프로젝트 기준"),
-    "logging.file": ("로그 파일", "adw.* 로그를 이 파일에도 기록(비우면 끔). 비밀값은 가려진다"),
+    "logging.file": ("로그 파일", "src.* 로그를 이 파일에도 기록(비우면 끔). 비밀값은 가려진다"),
     "logging.level": ("로그 파일 수준", "DEBUG | INFO | WARNING"),
     "git": ("Git", ""),
     "git.remote": ("원격 이름", ""),
