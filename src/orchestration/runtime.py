@@ -209,7 +209,7 @@ class Runtime:
     async def on_message(self, stored: StoredMessage) -> None:
         env = stored.envelope
         # Only a FINAL_REPORT completes a run for wait_finished: an ERROR leaves it resumable (/adw resume
-        # re-dispatches the failed message), so a waiting CLI must not return on it.
+        # re-dispatches the failed message), so a caller that waits must not return on it.
         if env.type == MsgType.FINAL_REPORT and env.to == USER:
             self.finished_event(env.run).set()
         if env.type == MsgType.CANCEL:
@@ -564,7 +564,7 @@ class Runtime:
 
     # ------------------------------------------------------------------ resume
     async def resume(self, run: str, *, lift_limit: bool = False) -> int:
-        """Re-dispatch the run's unprocessed messages. Inside ``adw serve`` (``/adw resume``) the
+        """Re-dispatch the run's unprocessed messages (``/adw resume``, the run page's button). The
         history this process already holds is used as is, so running handlers are not disturbed. An explicit
         resume lifts the provider cooldowns the run waits for (the operator asked for a retry now); a plan
         usage limit stays, its reset time being the provider's, not ours.
@@ -605,7 +605,7 @@ class Runtime:
 
     async def _ensure_loaded(self, run: str) -> None:
         """Fetch a run's history from the messenger once per process when this process does not hold
-        it (no DIRECTIVE seen yet), e.g. after ``adw serve`` restarted. Serialized per run: two
+        it (no DIRECTIVE seen yet), e.g. after the serving process restarted. Serialized per run: two
         concurrent rebuilds of the same run would interleave and scramble the message order."""
         if run in self._loaded:
             return
@@ -618,7 +618,7 @@ class Runtime:
 
     async def loaded_view(self, run: str) -> RunView:
         """View of a run, fetching its history from the messenger first when this process has none
-        (e.g. a slash command after ``adw serve`` restarted)."""
+        (e.g. a slash command after the serving process restarted)."""
         await self._ensure_loaded(run)
         return await self.view(run)
 
