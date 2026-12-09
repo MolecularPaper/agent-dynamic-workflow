@@ -26,7 +26,7 @@ class CommandSink(Protocol):
 
 
 async def _ignore_message(_: StoredMessage) -> None:
-    """Handler for a process that only reads and posts (``adw status``, the dashboard in observe mode)."""
+    """Handler for a process that only reads and posts (the desktop application in observe mode)."""
 
 
 class Messenger(ABC):
