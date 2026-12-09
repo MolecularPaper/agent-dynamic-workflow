@@ -44,7 +44,7 @@ _LABELS: dict[str, tuple[str, str]] = {
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
     "models.strategy": ("하위 계층 선택 전략", "cost_efficient | balanced | quality_first"),
-    "models.catalog_path": ("추가 카탈로그 경로", "adw models sync 결과와 운영자 점수(프로젝트 상대 경로)"),
+    "models.catalog_path": ("추가 카탈로그 경로", "모델 화면의 동기화 결과와 운영자 점수(프로젝트 상대 경로)"),
     "models.providers": ("프로바이더", "kind가 claude_code이면 API 키 대신 claude CLI 로그인을 쓴다. 기본 프로바이더(anthropic, openai, gemini)는 항상 존재하며 키가 없으면 쓰이지 않는다"),
     "models.providers.*.kind": ("종류", "anthropic | claude_code | openai_compat | gemini"),
     "models.providers.*.api_key_env": ("API 키 환경 변수", "값은 'API 키·토큰'에서 저장한다. 인증 없는 로컬 서버는 비운다"),
