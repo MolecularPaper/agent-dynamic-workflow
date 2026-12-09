@@ -3,7 +3,9 @@
 This module holds the server's lifecycle (``start``, ``stop``), the runtime it serves (``attach``, ``detach``)
 and the route table. The handlers are in the route groups:
 
-- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``
+- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``
+- ``routes_models.py``: ``/api/models`` (the catalog), ``/api/models/check`` and the action
+  ``POST /api/models/sync``
 - ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
   ``/api/runs/{run}/answer|cancel|resume|redeliver``
 - ``routes_settings.py``: ``/api/settings`` and ``/api/secrets``
@@ -33,6 +35,7 @@ from src.dashboard.guard import AccessGuard, host_of
 from src.dashboard.jsonapi import errors_as_json
 from src.dashboard.routes_actions import ActionRoutes
 from src.dashboard.routes_app import AppRoutes
+from src.dashboard.routes_models import ModelRoutes
 from src.dashboard.routes_pages import PageRoutes
 from src.dashboard.routes_settings import SettingsRoutes
 from src.dashboard.run_list import RunList
@@ -89,6 +92,7 @@ class DashboardServer:
         self.url: str | None = None
         self.run_list = RunList(self._context)
         self._pages = PageRoutes(self._context, self.run_list)
+        models = ModelRoutes(self._context)
         actions = ActionRoutes(self._context, self.run_list)
         settings = SettingsRoutes(self._context)
         panel = AppRoutes(self._context)
@@ -100,7 +104,9 @@ class DashboardServer:
             web.get("/api/overview", self._pages.overview),
             web.get("/api/runs/{run}", self._pages.run),
             web.get("/api/org", self._pages.org),
-            web.get("/api/models", self._pages.models),
+            web.get("/api/models", models.models),
+            web.get("/api/models/check", models.check),
+            web.post("/api/models/sync", models.sync),
             web.post("/api/runs", actions.start_run),
             web.post("/api/runs/refresh", actions.refresh_runs),
             web.post("/api/runs/{run}/answer", actions.answer),
