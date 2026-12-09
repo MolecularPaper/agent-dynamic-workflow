@@ -113,7 +113,7 @@ class SecretStore:
 
     def read(self) -> tuple[dict[str, str], dict[str, Any], list[str]]:
         """``(values, kept, problems)`` from the file. A file that cannot be read is a ``SetupError`` (one line
-        from the CLI, 400 from the dashboard) with the path to repair, not a traceback.
+        in the application panel, 400 from the dashboard) with the path to repair, not a traceback.
 
         - Entries whose *name* the store would refuse (``check_name``) are dropped with a warning and are not
           written back: ``export`` puts every value into the environment, and only names this module accepts
