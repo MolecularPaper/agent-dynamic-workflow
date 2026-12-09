@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import sys
 from pathlib import Path
 
 import httpx
@@ -398,3 +400,38 @@ def test_the_port_option_takes_port_numbers_only(capsys):
             main(["--browser", "--no-open", "--port", value])
         assert exit_info.value.code == 2
         assert f"'{value}' is not a port number (0 to 65535" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="asyncio has no signal handlers on Windows")
+async def test_browser_mode_stops_the_runtime_and_the_server_on_sigterm(monkeypatch):
+    """A process supervisor ends the program with SIGTERM: the runtime used to be dropped without a stop (no
+    last ledger mirror sync, no saved state) because the signal ended the process at once."""
+    from src.desktop import app
+
+    stopped: list[str] = []
+
+    class Server:
+        async def stop(self) -> None:
+            stopped.append("server")
+
+    class Controller:
+        server = Server()
+
+        async def shutdown(self) -> None:
+            stopped.append("runtime")
+
+    async def start_all(controller, port):
+        return "http://127.0.0.1:1/"
+
+    monkeypatch.setattr(app, "start_all", start_all)
+    serving = asyncio.create_task(app._serve_in_browser(Controller(), 0, open_browser=False))
+    for _ in range(100):  # until the handler is installed: the default action would end the test process
+        if signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        serving.cancel()
+        pytest.fail("no SIGTERM handler was installed")
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.wait_for(serving, 5)
+    assert stopped == ["runtime", "server"]
