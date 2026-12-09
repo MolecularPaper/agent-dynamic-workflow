@@ -59,8 +59,8 @@ class ActionRoutes:
 
     async def resume(self, request: web.Request) -> web.Response:
         if not self._context.live:
-            return web.json_response({"error": "resume needs the process that runs the agents: use "
-                                               "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
+            return web.json_response({"error": "resume needs the process that runs the agents: use its "
+                                               "dashboard, or /adw resume in Discord"},
                                      status=409)
         # {"lift_usage_limit": true}: the operator knows that the plan's limit is gone before the time the provider
         # gave; without it a usage-limit pause stays (its reset time is the provider's)
@@ -71,7 +71,8 @@ class ActionRoutes:
     async def redeliver(self, request: web.Request) -> web.Response:
         """Give the run's undeliverable messages (or the one named by ``message_id``) a new set of attempts."""
         if not self._context.live:
-            return web.json_response({"error": "redelivery needs the process that runs the agents (`adw serve`)"},
+            return web.json_response({"error": "redelivery needs the process that runs the agents: use its "
+                                               "dashboard"},
                                      status=409)
         body = await json_object(request) if request.can_read_body else {}
         message_id = str(body.get("message_id") or "").strip() or None
