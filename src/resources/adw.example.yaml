@@ -85,5 +85,5 @@ rules:
 
 logging:
   trace_dir: null                       # e.g. ~/.adw/traces/my-project: one JSONL per run and agent (prompts, completions, tool calls)
-  file: null                            # e.g. ~/.adw/logs/my-project.log: adw.* log records (secret values redacted)
+  file: null                            # e.g. ~/.adw/logs/my-project.log: src.* log records (secret values redacted)
   level: INFO
