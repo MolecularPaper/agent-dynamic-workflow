@@ -277,9 +277,12 @@ class AppController:
         except OSError as exc:
             raise ValueError(f"cannot list {base}: {exc}") from exc
         for child in children:
-            if child.name.startswith(".") or not child.is_dir():
+            try:
+                listed = not child.name.startswith(".") and child.is_dir()
+            except OSError:  # an entry this user may not examine is not offered
                 continue
-            entries.append({"name": child.name, "path": str(child), "git": is_git_root(child)})
+            if listed:
+                entries.append({"name": child.name, "path": str(child), "git": is_git_root(child)})
         parent = str(base.parent) if base.parent != base else ("/" if os.name == "nt" else None)
         return {"path": str(base), "parent": parent, "git": is_git_root(base), "entries": entries}
 
