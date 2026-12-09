@@ -132,19 +132,17 @@ class Runtime:
         self._commands = UserCommands(self)
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self, *, auto_resume: bool | None = None) -> None:
-        """``auto_resume`` (default: ``workflow.auto_resume`` and a transport with a local history) re-dispatches
-        the pending messages of unfinished runs. One-shot commands (``adw run``, ``adw resume <run>``) pass
-        ``False``: they work on their own run only. On Discord a run's history is a scan of the whole guild, so
-        a serving process there starts without it and the operator resumes a run with ``/adw resume``."""
+    async def start(self) -> None:
+        """Connect the messenger and, with ``workflow.auto_resume`` on a transport with a local history,
+        re-dispatch the pending messages of unfinished runs. On Discord a run's history is a scan of the whole
+        guild, so a serving process there starts without it and the operator resumes a run with ``/adw resume``
+        or the run page's redelivery button."""
         if self.mirror is not None:
             await self.mirror.restore()
         await self.messenger.start(self.on_message)
         if self.mirror is not None:
             await self.mirror.start()
-        if auto_resume is None:
-            auto_resume = self.cfg.workflow.auto_resume and self.messenger.local_history
-        if auto_resume:
+        if self.cfg.workflow.auto_resume and self.messenger.local_history:
             await self._auto_resume()
 
     async def stop(self) -> None:

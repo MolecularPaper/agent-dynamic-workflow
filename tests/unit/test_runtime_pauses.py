@@ -365,7 +365,7 @@ async def test_an_expired_pause_without_a_timer_does_not_hold_messages(repo):
     assert stub.seen == ["pln:develop"] and rt._pauses == {}  # dropped on sight, never a permanent hold
 
 
-async def test_auto_resume_is_for_local_histories_and_serving_processes_only(repo):
+async def test_auto_resume_is_for_local_histories_and_can_be_turned_off(repo):
     class GuildScan(ColdCacheMessenger):  # Discord-like: loading a run's history scans the whole server
         local_history = False
 
@@ -381,23 +381,17 @@ async def test_auto_resume_is_for_local_histories_and_serving_processes_only(rep
     await rt2.idle()
     assert messenger.loaded == [] and stub2.seen == []
     await rt2.stop()
-    rt3, _, _, _ = two_providers(repo, messenger=messenger)
-    stub3 = Stub()
-    rt3.handlers["pln"] = stub3
-    await rt3.start(auto_resume=True)  # asked for explicitly
-    await rt3.idle()
-    assert "r1" in messenger.loaded and stub3.seen == ["pln:develop"]
-    await rt3.stop()
 
-    local = InMemoryMessenger()  # a local history, but a one-shot command (adw run, adw resume <run>)
+    local = InMemoryMessenger()  # a local history, but the operator turned workflow.auto_resume off
     local.deliver = False
+    rt3, _, _, _ = two_providers(repo, messenger=local)
+    await _start_run(rt3)
+    await rt3.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
     rt4, _, _, _ = two_providers(repo, messenger=local)
-    await _start_run(rt4)
-    await rt4.send("r1", MsgType.PLAN_REQUEST, "mgr:develop", "pln:develop", work_item="W1/develop")
-    rt5, _, _, _ = two_providers(repo, messenger=local)
-    stub5 = Stub()
-    rt5.handlers["pln"] = stub5
-    await rt5.start(auto_resume=False)
-    await rt5.idle()
-    assert stub5.seen == []  # other runs are left alone
-    await rt5.stop()
+    rt4.cfg.workflow.auto_resume = False
+    stub4 = Stub()
+    rt4.handlers["pln"] = stub4
+    await rt4.start()
+    await rt4.idle()
+    assert stub4.seen == []  # the pending message waits for an explicit resume
+    await rt4.stop()
