@@ -48,10 +48,11 @@ def new_run_id(now: datetime | None = None) -> str:
 
 
 def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
-    """Why ``adw resume`` should not wait for the run to finish, or None when waiting makes sense.
+    """Why a resume will not bring the run to its end, or None when it can: the reply to the operator's
+    resume command says so.
 
-    Completion is only signalled by a FINAL_REPORT delivered to this process, so waiting on a run
-    that is finished, cancelled, waiting for the user or has nothing to process would never return.
+    A run that is finished, cancelled, waiting for the user or has nothing to process does not move on by
+    being resumed.
     """
     if view.finished:
         return "the run has already finished"
