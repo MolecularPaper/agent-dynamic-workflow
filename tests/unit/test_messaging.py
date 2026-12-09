@@ -291,7 +291,7 @@ def test_the_command_tree_reports_errors():
 
 
 def test_an_observe_only_messenger_registers_no_slash_commands():
-    """`adw dashboard`/`adw status` share the bot token with `adw serve`: Discord delivers interactions to
+    """An observing process shares the bot token with the serving one: Discord delivers interactions to
     both gateway sessions, so only the serving process may own the /adw commands."""
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
