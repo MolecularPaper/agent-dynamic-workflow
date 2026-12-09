@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -20,8 +21,25 @@ from src.orchestration.runtime import Runtime
 RUN_TIMEOUT = 240
 
 
+# Lets git use a bare repository it finds from the current directory, which is how the tests read the bare
+# remote they create. A host may forbid that: the Claude review workflow runs the suite with
+# `safe.bareRepository=explicit` in the global git configuration, where such a command exits with 128.
+_BARE_REPOSITORY_SETTING = ("safe.bareRepository", "all")
+
+
+def _git_env() -> dict[str, str]:
+    """This process's environment with ``_BARE_REPOSITORY_SETTING`` appended to what the host passes in
+    ``GIT_CONFIG_COUNT``. git reads these after its configuration files, so the host's files do not undo it.
+    Only the commands of ``sh`` get it: the code under test runs with the host's own configuration."""
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    key, value = _BARE_REPOSITORY_SETTING
+    return {**os.environ, "GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": key,
+            f"GIT_CONFIG_VALUE_{count}": value}
+
+
 def sh(*args: str, cwd: Path) -> str:
-    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True,
+                          env=_git_env()).stdout.strip()
 
 
 @pytest.fixture
