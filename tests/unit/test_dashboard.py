@@ -11,12 +11,14 @@ import yaml
 from src.dashboard import data, routes_models
 from src.dashboard.server import DashboardServer
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
 from src.domain.work import RunView
 from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
-from tests.conftest import build_runtime
+from tests.conftest import build_runtime, sh
 
 
 def _view(*envs: Envelope) -> RunView:
@@ -198,6 +200,18 @@ async def test_model_check_reports_the_assignments_and_why_an_organization_canno
         assert check["error"].startswith("no LLM provider is available")
 
 
+async def test_model_check_reads_the_committed_registry_as_utf8(repo):
+    """The registry is a UTF-8 file whatever the locale encoding is (cp949 on a Korean Windows)."""
+    registry = repo / REGISTRY_PATH
+    registry.parent.mkdir(parents=True)
+    registry.write_text(default_registry().to_yaml() + "# 한글로 적은 메모\n", encoding="utf-8")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "registry", cwd=repo)
+    async with _Server(repo) as s:
+        check = (await s.client.get("/api/models/check")).json()
+        assert check["from_registry"] is True and check["ok"] is True and check["changes"]
+
+
 def test_a_model_check_with_a_hierarchy_violation_is_not_ok():
     router = SimpleNamespace(available={"b", "a"}, assign=lambda org: ["wkr:develop/core/alice -> small"],
                              validate_hierarchy=lambda org: ["develop planner is not below management"])
@@ -223,13 +237,15 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
     async with _Server(repo) as s:
         s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed),
                                    "local": SimpleNamespace(list_models=refused),
-                                   "slow": SimpleNamespace(list_models=silent)}
+                                   "slow": SimpleNamespace(list_models=silent),
+                                   "code": ClaudeCodeProvider(sdk=SimpleNamespace())}
         assert (await s.client.get("/api/models/sync")).status_code == 405  # an action, never a GET
         res = await s.client.post("/api/models/sync", json={})
         body = res.json()
         assert res.status_code == 200 and body["path"] == str(path) and body["restart_required"] is True
         assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
-        assert body["errors"] == {"local": "401 for key [redacted]", "slow": "no answer within 0.05 seconds"}
+        assert body["errors"] == {"local": "401 for key [redacted]", "slow": "no answer within 0.05 seconds",
+                                  "code": "claude_code cannot list models; add them to the catalog by hand"}
         assert body["result"].startswith(f"added 2 models to {path}")
         assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
         # the runtime keeps the catalog it started with: the new ids are listed after a restart
