@@ -100,9 +100,9 @@ def run_of_thread(thread_name: str) -> str:
 
 class DiscordMessenger(Messenger):
     def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None, *, register_commands: bool = True):
-        """``register_commands=False`` for a process that only observes and posts (``adw status``,
-        ``adw dashboard``): it registers no ``/adw`` commands, so the interactions Discord also delivers
-        to this gateway session are ignored here and answered by ``adw serve`` alone."""
+        """``register_commands=False`` for a process that only observes and posts (the desktop application
+        in observe mode): it registers no ``/adw`` commands, so the interactions Discord also delivers
+        to this gateway session are ignored here and answered by the serving process alone."""
         if cfg.guild_id is None:
             raise SetupError("messenger.discord.guild_id must be configured in .adw/config.yaml")
         self.cfg = cfg
