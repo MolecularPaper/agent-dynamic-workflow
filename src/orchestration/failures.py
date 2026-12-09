@@ -178,6 +178,6 @@ class FailurePolicy:
                              kind=HANDLER_ERROR, retryable=False, attempt=attempt, partial=True)
                 return False
         await report(f" (attempt {attempt} of {limit}; it is not retried again: the message stays pending as "
-                     "undeliverable until it is redelivered from the dashboard or with `adw resume`)",
+                     "undeliverable until it is redelivered from the dashboard or with `/adw resume`)",
                      kind=HANDLER_ERROR, retryable=False, attempt=attempt, dead_letter=True)
         return True
