@@ -1,9 +1,9 @@
 """State of the desktop application: the selected project, the runtime running inside the process,
 and the operations the dashboard's app panel offers (choose a project, start or stop the runtime).
 
-The controller owns nothing the CLI does not: it calls the same ``init``, ``build_runtime`` and
-``DashboardServer`` code paths, so a project set up in the app is a normal ADW project and the other
-way round. Its only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
+The controller builds the runtime with ``init_project``, ``build_messenger`` and ``build_app``, the code
+paths of every ADW process, so a project set up in the app holds nothing but the files in its ``.adw``
+directory. The controller's only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
 runtime at launch).
 """
 
@@ -27,7 +27,7 @@ from src.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
 SERVE = "serve"  # mode: agents run in this process
-OBSERVE = "observe"  # mode: only read and post messages (agents run in `adw serve`)
+OBSERVE = "observe"  # mode: only read and post messages (agents run in another process, in serve mode)
 _MODES = (SERVE, OBSERVE)
 STOPPED = "stopped"  # states of the runtime, as the page reads them from the status
 _STARTING = "starting"
