@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import yaml
 
-from src.dashboard import data
+from src.dashboard import data, routes_models
 from src.dashboard.server import DashboardServer
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
+from src.domain.seed import default_registry
 from src.domain.work import RunView
+from src.llm.base import LLMError
+from src.llm.catalog import ModelCatalog, ModelInfo
+from src.llm.router import ModelRouter
 from tests.conftest import build_runtime
 
 
@@ -170,6 +175,89 @@ async def test_org_and_models_endpoints(repo):
         models = (await s.client.get("/api/models")).json()
         assert models["management_model"] == "claude-opus-5-5"
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
+
+
+async def test_model_check_reports_the_assignments_and_why_an_organization_cannot_be_staffed(repo):
+    async with _Server(repo) as s:
+        check = (await s.client.get("/api/models/check")).json()
+        assert check["ok"] is True and check["error"] is None and check["problems"] == []
+        assert check["ref"] == "HEAD" and check["from_registry"] is False and check["available"] == ["fake"]
+        assert {"div:engineering -> claude-opus-5-5", "mgr:develop -> dept-model",
+                "pln:develop -> team-model"} <= set(check["changes"])
+        assert (await s.client.get("/api/models/check")).json() == check  # a check assigns on a copy: nothing is kept
+
+        only_management = ModelCatalog([ModelInfo(id="claude-opus-5-5", provider="fake", performance_score=95)])
+        s.rt.router = ModelRouter(only_management, {"fake"}, s.rt.cfg.models.management_model)
+        check = (await s.client.get("/api/models/check")).json()
+        assert check["ok"] is False and check["changes"] == []
+        assert check["error"].startswith("cannot staff the organization with the available providers ['fake']")
+
+        s.rt.router.available = set()  # a runtime that only observes, started without any API key
+        check = (await s.client.get("/api/models/check")).json()
+        assert check["ok"] is False and check["available"] == []
+        assert check["error"].startswith("no LLM provider is available")
+
+
+def test_a_model_check_with_a_hierarchy_violation_is_not_ok():
+    router = SimpleNamespace(available={"b", "a"}, assign=lambda org: ["wkr:develop/core/alice -> small"],
+                             validate_hierarchy=lambda org: ["develop planner is not below management"])
+    assert data.model_check(router, default_registry()) == {
+        "available": ["a", "b"], "changes": ["wkr:develop/core/alice -> small"],
+        "problems": ["develop planner is not below management"], "error": None, "ok": False}
+
+
+async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(repo, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-appear")
+    monkeypatch.setattr(routes_models, "_LIST_MODELS_TIMEOUT", 0.05)
+
+    async def listed():
+        return ["claude-opus-5-5", "new-a", "new-b"]  # the first one is in the packaged catalog
+
+    async def refused():
+        raise LLMError("401 for key sk-must-not-appear")
+
+    async def silent():
+        await asyncio.sleep(3600)
+
+    path = repo / ".adw" / "models.yaml"
+    async with _Server(repo) as s:
+        s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed),
+                                   "local": SimpleNamespace(list_models=refused),
+                                   "slow": SimpleNamespace(list_models=silent)}
+        assert (await s.client.get("/api/models/sync")).status_code == 405  # an action, never a GET
+        res = await s.client.post("/api/models/sync", json={})
+        body = res.json()
+        assert res.status_code == 200 and body["path"] == str(path) and body["restart_required"] is True
+        assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
+        assert body["errors"] == {"local": "401 for key [redacted]", "slow": "no answer within 0.05 seconds"}
+        assert body["result"].startswith(f"added 2 models to {path}")
+        assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
+        # the runtime keeps the catalog it started with: the new ids are listed after a restart
+        assert "new-a" not in [m["id"] for m in (await s.client.get("/api/models")).json()["models"]]
+
+        written = path.read_bytes()
+        body = (await s.client.post("/api/models/sync", json={})).json()
+        assert body["added"] == [] and body["restart_required"] is False and path.read_bytes() == written
+        assert body["result"] == f"added 0 models to {path}"
+
+        path.write_text("models: [unclosed\n", encoding="utf-8")
+        res = await s.client.post("/api/models/sync", json={})
+        assert res.status_code == 400 and str(path) in res.json()["error"]
+        assert path.read_text(encoding="utf-8") == "models: [unclosed\n"  # an unreadable file is left as it is
+
+
+async def test_model_sync_writes_the_catalog_file_the_configuration_names(repo):
+    (repo / ".adw").mkdir()
+    (repo / ".adw" / "config.yaml").write_text("models:\n  catalog_path: ops/catalog.yaml\n", encoding="utf-8")
+
+    async def listed():
+        return ["new-a"]
+
+    async with _Server(repo) as s:
+        s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed)}
+        body = (await s.client.post("/api/models/sync", json={})).json()
+        assert body["path"] == str(repo / "ops" / "catalog.yaml") and (repo / "ops" / "catalog.yaml").exists()
+        assert not (repo / ".adw" / "models.yaml").exists()
 
 
 async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line_in_the_log(repo, monkeypatch, caplog):
