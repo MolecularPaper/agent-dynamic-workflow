@@ -328,8 +328,8 @@ class LeaderAgent(AgentHandler):
                             worker_branch: str, *, usage: Usage | None = None, retried: bool = False) -> str:
         """Merge an approved worker branch into the team branch. Returns ``"merged"``; ``"conflict"`` when the
         worker got a task to resolve the conflicts (the team branch is merged into its tree); or ``"rejected"``
-        when the conflict came back ``workflow.max_feedback_rounds`` times and the task restarts on the current
-        team branch instead. ``usage`` is the spend of the review turn that approved the work: when no REVIEW
+        when the conflict came back ``workflow.max_feedback_rounds`` times (0: never) and the task restarts on the
+        current team branch instead. ``usage`` is the spend of the review turn that approved the work: when no REVIEW
         follows (a conflict), it rides on the message sent here, or the budget never sees it."""
         result = await self.rt.git.merge(team_branch, worker_branch, f"Merge {kwi} into team")
         if result.merged:
@@ -344,7 +344,7 @@ class LeaderAgent(AgentHandler):
                 raise RuntimeError(f"merging {worker_branch} into {team_branch} keeps failing without conflicts")
             return await self._merge_worker(ctx, env, view, kwi, team_branch, worker_branch, usage=usage, retried=True)
         rounds = sum(1 for e in view.for_item(kwi) if e.type == MsgType.TASK and task_kind(e) == CONFLICT_TASK)
-        if rounds >= self.rt.cfg.workflow.max_feedback_rounds:
+        if self.rt.cfg.workflow.feedback_rounds_spent(rounds):
             note = (f"The result conflicted with the team branch through {rounds} resolution rounds (files: "
                     f"{conflicts}); the task restarts on the current team branch")
             await self.rt.send(env.run, MsgType.ESCALATION, env.to, LOG, work_item=kwi, reply_to=env.id,
