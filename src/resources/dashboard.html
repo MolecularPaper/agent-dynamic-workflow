@@ -69,7 +69,22 @@
   .fields input[type=text], .fields input[type=number], .fields select, .fields textarea { width: 100%; max-width: 560px; }
   .fields textarea { min-height: 56px; }
   .fields .ferr { grid-column: 2; color: var(--bad); font-size: 12px; }
-  .prov td input, .prov td select { width: 100%; min-width: 110px; }
+  .fields .wide { grid-column: 1 / -1; } .fields div.wide { overflow-x: auto; }
+  .prov td input, .prov td select { width: 100%; min-width: 84px; }
+  .prov button { white-space: nowrap; }
+  .prov th:nth-last-child(-n+4) [data-tip]:hover::after { left: auto; right: 0; }
+  .prov tbody [data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }
+  .settings { display: grid; gap: 14px; grid-template-columns: 220px minmax(0, 1fr); align-items: start; margin-top: 14px; }
+  .settings .panel:first-child { margin-top: 0; }
+  .side { position: sticky; top: 62px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .side input { width: 100%; margin-bottom: 8px; }
+  .side a { display: flex; gap: 6px; justify-content: space-between; align-items: center; padding: 6px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
+  .side a:hover, .side a.active { background: var(--chip); }
+  .side a.active { font-weight: 600; }
+  .side a.dim { color: var(--muted); }
+  .side a .chip { background: var(--panel); font-weight: 400; }
+  .side hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  @media (max-width: 800px) { .settings { grid-template-columns: 1fr; } .side { position: static; } }
   .browse { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow: auto; margin-top: 8px; }
   .browse div { padding: 4px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
   .browse div:hover { background: var(--chip); }
@@ -112,6 +127,7 @@
               // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
               browse: null, modeChoice: null,
+              group: null, query: "",  // settings screen: the menu entry of the address and the search text
               // model screen: the last answer of each button, kept until the screen is left, and a request in flight
               modelCheck: null, modelSync: null, modelBusy: false,
               refresh: false };  // the next load() forces a messenger rescan of the run list first
@@ -147,6 +163,8 @@
     let run = null;
     if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
     S.run = run;
+    S.group = S.route === "settings" && parts[1] ? parts[1] : null;
+    if (S.route !== "settings") S.query = "";
     if (S.route !== "models") dropModelResults();
   }
 
@@ -397,7 +415,7 @@
     const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다.</div>` : "";
     const cfgErr = a.config_error ? `<div class="msg err">설정 파일 오류: ${esc(a.config_error)}</div>` : "";
     const rtErr = r.error ? `<div class="msg err">런타임 시작 실패: ${esc(r.error)}</div>` : "";
-    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} (<a href="#/settings">설정</a>)</div>` : "";
+    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} (<a href="#/settings/secrets">설정</a>)</div>` : "";
     const picker = desktop ? `<div class="row2" style="margin-top:6px"><input id="app-project-path" placeholder="git 저장소 폴더 경로" size="48" value="${esc(a.project || "")}">
         <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
     const controls = desktop ? `<div class="row2" style="margin-top:6px"><label><span class="tip"${tip("에이전트 실행: 이 프로그램이 run을 처리한다.\n관찰 전용: 메신저 이력과 git만 읽으며, run은 에이전트 실행 방식의 다른 프로그램이 처리한다.")}>실행 방식</span> <select id="rt-mode" ${busy ? "disabled" : ""}>
@@ -419,10 +437,29 @@
 
   // Settings: a form generated from the configuration model (GET /api/settings), saved as a whole to
   // .adw/config.yaml; secrets are shown as set/unset only and saved one at a time (POST /api/secrets).
+  // The menu on the left has one entry per top-level section of the file (a section's `group`) and one for the
+  // secrets. A search text shows the matching fields of every entry instead of the selected entry.
+  const SECRETS_GROUP = "secrets", SECRETS_LABEL = "API 키·토큰";
+  function settingsGroups(st) {
+    const groups = [];
+    for (const sec of st.form) {
+      let g = groups.find((x) => x.key === sec.group);
+      if (!g) groups.push(g = { key: sec.group, label: sec.group_label, sections: [] });
+      g.sections.push(sec);
+    }
+    return groups;
+  }
+  const currentGroup = (groups) => S.group === SECRETS_GROUP || groups.some((g) => g.key === S.group) ? S.group : groups[0].key;
+  // The entry of a validation error: its location is the path of a field or of a value inside one (a provider's).
+  const groupOf = (groups, loc) => groups.find((g) => g.sections.some((sec) => sec.fields.some((f) => loc === f.path || loc.startsWith(f.path + "."))));
+  const has = (texts, q) => texts.some((t) => String(t || "").toLowerCase().includes(q));
+  const fieldMatches = (f, q) => has([f.label, f.path, f.help, ...(f.fields || []).flatMap((k) => [k.label, k.help])], q);
+  const matchingFields = (sec, q) => has([sec.label, sec.help], q) ? sec.fields : sec.fields.filter((f) => fieldMatches(f, q));
+  const secretRows = (q) => (S.secrets ? S.secrets.secrets : []).filter((r) => !q || has([SECRETS_LABEL, r.name, ...r.used_by], q));
   const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
   function renderField(f) {
     const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
-    const lab = `<label for="${id}"><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
+    const lab = `<label for="${id}"${f.type === "providers" ? ' class="wide"' : ""}><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
     const empty = f.nullable ? ' placeholder="(없음)"' : "";  // an empty input of a nullable field means no value
     let input;
     if (f.type === "boolean") input = `<div><input type="checkbox" id="${id}" data-path="${esc(f.path)}" data-type="boolean" data-nodraft ${v ? "checked" : ""}></div>`;
@@ -441,7 +478,7 @@
       if (k.type === "enum") return `<select id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft>${k.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${k.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
       return `<input type="text" id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft value="${v == null ? "" : esc(v)}" placeholder="${k.nullable ? "(없음)" : ""}">`;
     };
-    return `<div><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
+    return `<div class="wide"><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
       names.map((n) => `<tr><td><code>${esc(n)}</code></td>${f.fields.map((k) => `<td>${cell(n, k, provs[n][k.path])}</td>`).join("")}
         <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">삭제</button>`}</td></tr>`).join("") +
       `<tr><td${tip("소문자로 시작하고 소문자, 숫자, -, _만 사용할 수 있다.")}><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
@@ -451,19 +488,42 @@
   function renderSettings() {
     const st = S.settings, a = S.app; if (!st) return a ? renderApp() : "";
     const dirty = Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
+    const q = S.query.trim().toLowerCase(), groups = settingsGroups(st);
+    const found = (g) => g.sections.map((sec) => [sec, matchingFields(sec, q)]).filter(([, fields]) => fields.length);
+    const current = q ? null : currentGroup(groups);
+    const rejected = {};  // menu entry -> number of values the last save rejected
+    for (const loc of Object.keys(S.fieldErrors)) { const g = groupOf(groups, loc); if (g) rejected[g.key] = (rejected[g.key] || 0) + 1; }
+    const entry = (key, label, count) => `<a href="#/settings/${esc(key)}" class="${current === key ? "active" : ""}${q && !count ? " dim" : ""}">${esc(label)}<span>${
+      rejected[key] ? `<span class="chip bad">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
+    const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="설정 검색" value="${esc(S.query)}">
+      ${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</aside>`;
     const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음)"}</span></h2>
       ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
       ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
       <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${st.restart_required ? tip("저장한 값은 런타임을 재시작해야 적용된다.") : ""}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></section>`;
-    const sections = st.form.map((sec) => `<section class="panel"><h2><span${sec.help ? ` class="tip"${tip(sec.help)}` : ""}>${esc(sec.label)}</span>${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
-      <div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
-    return head + renderSecrets() + sections;
+    const section = ([sec, fields]) => `<section class="panel"><h2><span${sec.help ? ` class="tip"${tip(sec.help)}` : ""}>${esc(sec.label)}</span>${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
+      <div class="fields">${fields.map(renderField).join("")}</div></section>`;
+    let body;
+    if (q) body = groups.flatMap(found).map(section).join("") + (secretRows(q).length ? renderSecrets(q) : "") || '<p class="muted">일치하는 설정이 없습니다.</p>';
+    else if (current === SECRETS_GROUP) body = renderSecrets("");
+    else body = groups.find((g) => g.key === current).sections.map((sec) => section([sec, sec.fields])).join("");
+    return `<div class="settings">${side}<div>${head}${body}</div></div>`;
   }
 
-  function renderSecrets() {
+  // A rejected save: leave the search and, unless the entry on screen has a rejected value itself, open the first
+  // entry that has one.
+  function showRejected() {
+    const groups = settingsGroups(S.settings);
+    const keys = Object.keys(S.fieldErrors).map((loc) => groupOf(groups, loc)).filter(Boolean).map((g) => g.key);
+    if (!keys.length) return;
+    S.query = "";
+    if (!keys.includes(currentGroup(groups))) location.hash = "#/settings/" + keys[0];
+  }
+
+  function renderSecrets(q) {
     const sc = S.secrets; if (!sc) return "";
     const src = (r) => !r.set ? '<span class="chip bad">없음</span>' : r.source === "store" ? `<span class="chip ok">저장됨 ${esc(r.hint || "")}</span>` : `<span class="chip ok">환경 변수 ${esc(r.hint || "")}</span>`;
-    const rows = sc.secrets.map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
+    const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
     const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("파일을 secrets.yaml.broken-<시각>으로 옮기고 빈 저장소로 계속한다. 값은 다시 입력해야 한다.")}>깨진 파일 치우기</button></div>` : "";
@@ -472,7 +532,7 @@
     const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
     const storage = "설정이 참조하는 환경 변수만 나열한다. 저장한 값은 이 파일에 소유자 전용 권한(0600)의 평문으로 보관하고 이 프로세스의 환경 변수로 내보낸다."
       + (sc.restart_required ? "\n실행 중인 런타임의 LLM 프로바이더 목록은 재시작한 뒤에 변경된다." : "");
-    return `<section class="panel"><h2><span class="tip"${tip(storage)}>API 키·토큰</span> <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
+    return `<section class="panel"><h2><span class="tip"${tip(storage)}>${SECRETS_LABEL}</span> <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
       <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
   }
 
@@ -563,6 +623,9 @@
   }
 
   function bindSettings() {
+    const query = $("#settings-search"); if (query) query.addEventListener("input", () => { S.query = query.value; render(); });
+    // A menu entry leaves the search; the entry that is already open raises no hashchange, so it is redrawn here.
+    document.querySelectorAll(".side a").forEach((el) => el.addEventListener("click", () => { S.query = ""; if (location.hash === el.getAttribute("href")) render(); }));
     document.querySelectorAll("[data-path]").forEach((el) => el.addEventListener(el.dataset.type === "boolean" || el.dataset.type === "enum" ? "change" : "input", () => {
       S.edits[el.dataset.path] = parseField(el); const save = $("#settings-save"), reset = $("#settings-reset");
       if (save) { save.disabled = false; save.textContent = `설정 저장 (${Object.keys(S.edits).length + (S.provEdits ? 1 : 0)}건 변경)`; } if (reset) reset.disabled = false;
@@ -595,7 +658,7 @@
             r = await api("/api/settings", { config: cfg, overwrite: true });
           }
           S.edits = {}; S.provEdits = null; return r; }
-        catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); throw e; } });
+        catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); showRejected(); throw e; } });
     });
     const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { dropEdits(); render(); });
     document.querySelectorAll("[data-secret]").forEach((el) => el.addEventListener("input", () => { S.secretEdits[el.dataset.secret] = el.value; }));

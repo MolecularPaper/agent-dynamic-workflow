@@ -12,6 +12,12 @@ from src.config import CONFIG_PATH, MODELS_PATH
 from tests.browser.conftest import open_project
 
 
+async def open_settings(page, group: str, selector: str) -> None:
+    """Open one entry of the settings menu and wait for an element of its form."""
+    await page.click(f".side a[href='#/settings/{group}']")
+    await page.wait_for_selector(selector)
+
+
 async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.goto(desktop.url)
     await page.wait_for_selector("text=선택되지 않음")
@@ -28,12 +34,17 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert (desktop.alpha / CONFIG_PATH).exists()
 
     # settings: edit fields of several types, add a provider, save, reload shows the saved values
+    # (the form shows one menu entry at a time; edits made under one entry are kept while another is open)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     await page.fill("#f-messenger-discord-guild_id", "123456789012345678")  # > 2^53: must survive as a string
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     await page.fill("#f-workflow-budget_usd", "42.5")
-    await page.select_option("#f-models-strategy", "quality_first")
+    await open_settings(page, "checks", "#f-checks-commands")
     await page.fill("#f-checks-commands", "pytest -q\nruff check")
+    await open_settings(page, "models", "#f-models-strategy")
+    await page.select_option("#f-models-strategy", "quality_first")
     await page.fill("#prov-new-name", "deepseek")
     await page.select_option("#prov-new-kind", "openai_compat")
     await page.click("#prov-add")
@@ -42,25 +53,35 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert "5건 변경" in await page.inner_text("#settings-save")
     await page.click("#settings-save")
     await page.wait_for_selector(".msg.ok:has-text('saved')")
-    await page.wait_for_function("document.querySelector('#f-messenger-discord-guild_id').value === '123456789012345678'")
-    assert await page.input_value("#f-models-strategy") == "quality_first"
+    await page.wait_for_function("document.querySelector('#f-models-strategy').value === 'quality_first'")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
+    assert await page.input_value("#f-messenger-discord-guild_id") == "123456789012345678"
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.input_value("#f-workflow-budget_usd") == "42.5"
+    await open_settings(page, "checks", "#f-checks-commands")
     assert await page.input_value("#f-checks-commands") == "pytest -q\nruff check"
     saved = yaml.safe_load((desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8"))
     assert saved["messenger"]["discord"]["guild_id"] == 123456789012345678
     assert saved["models"]["providers"]["deepseek"]["base_url"] == "https://api.deepseek.com"
-    assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
 
-    # an invalid value: the error is shown at the field, nothing is written
+    # an invalid value: nothing is written; saved from another entry, the page opens the entry of the rejected
+    # field, shows the error at the field and counts it in the menu
     before = (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     await page.fill("#f-messenger-discord-guild_id", "1.5")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     await page.click("#settings-save")
     await page.wait_for_selector(".ferr")
+    assert await page.evaluate("location.hash") == "#/settings/messenger"
     assert "integer" in (await page.locator(".ferr").first.inner_text())
+    assert "오류 1" in await page.inner_text(".side a[href='#/settings/messenger']")
     assert (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8") == before
     await page.click("#settings-reset")
+    assert "오류" not in await page.inner_text(".side")
 
     # a secret: saved to the store, shown as set with a hint, never echoed into the page
+    await open_settings(page, "secrets", ".secret-row")
+    assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
     await page.fill("#sec-DEEPSEEK_API_KEY", "sk-deepseek-0123456789abcdef")
     await page.click("[data-secret-save='DEEPSEEK_API_KEY']")
     await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY saved')")
@@ -114,8 +135,10 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     await open_project(page, desktop.alpha)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-max_rejects")
     assert await page.input_value("#f-workflow-max_rejects") == "2"
     await page.fill("#f-workflow-max_rejects", "9")
+    await open_settings(page, "models", "#prov-new-name")
     await page.fill("#prov-new-name", "alphallm")
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-alphallm-base_url")
@@ -125,10 +148,12 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
     await page.wait_for_function("document.body.innerText.includes('bravo/.adw/config.yaml')")
-    assert await page.input_value("#f-workflow-max_rejects") == "2"
+    await open_settings(page, "models", "table.prov")
     providers = await page.locator("table.prov tbody tr td:first-child code").all_inner_texts()
     assert "bravo_llm" in providers and "alphallm" not in providers
     assert await page.locator("#settings-save").is_disabled()
+    await open_settings(page, "workflow", "#f-workflow-max_rejects")
+    assert await page.input_value("#f-workflow-max_rejects") == "2"
 
     await page.fill("#f-workflow-budget_usd", "7")
     await page.click("#settings-save")
@@ -148,6 +173,7 @@ async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, 
     await open_project(page, desktop.alpha)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "models", "#prov-new-name")
     await page.fill("#prov-new-name", "constructor")
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-constructor-base_url")
