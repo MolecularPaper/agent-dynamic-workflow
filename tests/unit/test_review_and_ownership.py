@@ -151,6 +151,21 @@ async def test_at_the_limit_the_superior_rules_and_an_accept_is_marked_as_forced
     assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is not None
 
 
+@pytest.mark.parametrize("verdict", ["FEEDBACK", "REJECT"])
+async def test_with_a_limit_of_zero_the_verdict_of_the_reviewer_stands_after_any_number_of_rounds(repo, verdict):
+    script = Script(leader_review={**FEEDBACK, "verdict": verdict})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.workflow.max_feedback_rounds = rt.cfg.workflow.max_rejects = 0
+    await spend_rounds(rt, run, LDR, WKR, KWI, verdict, n=10)
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    view = await view_of(messenger, run)
+    assert script.log == [("leader_review", LDR)]  # no limit: the Manager is not asked to rule
+    assert view.of_type(MsgType.ESCALATION) == [] and view.of_type(MsgType.ARBITRATION) == []
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict(verdict) and "forced" not in review.payload
+    assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is None
+
+
 async def test_a_revise_ruling_binds_both_sides_and_is_given_once_per_attempt(repo):
     script = Script(leader_review=FEEDBACK,
                     arbitrate={"decision": "revise", "instructions": "1. rename f to g\n2. add the test", "rationale": "close"})
@@ -746,6 +761,24 @@ async def test_a_conflict_that_keeps_coming_back_restarts_the_task_on_the_curren
     assert redo.payload["kind"] == "work" and redo.payload["instructions"] == "write a.py" and "3 resolution rounds" in redo.payload["note"]
     assert await rt.git.rev(branch) == team_head  # restarted on what the team branch is now
     assert view.of_type(MsgType.ESCALATION)[-1].payload["conflict_rounds"] == 3
+
+
+async def test_with_a_limit_of_zero_a_conflict_that_keeps_coming_back_is_handed_back_for_resolution(repo):
+    script = Script(leader_review={"verdict": "APPROVE", "comments": "fine"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.workflow.max_feedback_rounds = 0
+    team_branch, branch = naming.team_branch(run, TWI), naming.worker_branch(run, KWI, "alice")
+    await rt.git.commit_file(branch, "calc.py", "mine = 1\n", "K1")
+    team_head = await rt.git.commit_file(team_branch, "calc.py", "theirs = 2\n", "K2 landed first")
+    for _ in range(5):  # more conflict rounds than the default limit of 3
+        await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                      payload={"kind": "conflict", "conflicts": ["calc.py"], "instructions": "resolve"})
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    last = view.last(MsgType.TASK, work_item=KWI)
+    assert last.payload["kind"] == "conflict" and last.payload["conflicts"] == ["calc.py"]
+    assert view.of_type(MsgType.ESCALATION) == [] and view.of_type(MsgType.REVIEW) == []
+    assert await rt.git.rev(team_branch) == team_head and await rt.git.rev(branch) != team_head  # no restart
 
 
 async def test_the_contracts_of_the_levels_above_reach_the_teams_and_the_workers(repo):
