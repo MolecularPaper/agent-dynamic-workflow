@@ -253,7 +253,7 @@
       <dl><dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
       <dt>메일박스</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> 대기 ${m.queued}`).join(", ") : "없음"}</dd>
       <dt>프로바이더 정지</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip warn">${esc(p.provider)} ${p.kind === "usage_limit" ? "사용량 한도" : `재시도 ${p.attempt}회차`} · ${when(p.until)}까지${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : "없음(모든 프로바이더 정상)"}</dd>
-      ${h.ledger_mirror ? `<dt>원장 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
+      ${h.ledger_mirror ? `<dt>이력 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
       <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
       <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
       : "";  // observe mode: this process has no mailboxes or pauses of its own to show
