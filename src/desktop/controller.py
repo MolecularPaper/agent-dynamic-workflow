@@ -36,6 +36,17 @@ _STOPPING = "stopping"
 _ERROR = "error"
 
 
+def _directory(path: Path) -> Path:
+    """``path`` resolved, when it is a directory this user may examine (ValueError otherwise)."""
+    try:
+        found = path.is_dir()
+    except OSError as exc:  # below a folder this user may not enter: only "not found" is answered False
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    if not found:
+        raise ValueError(f"{path} is not a directory")
+    return path.resolve()
+
+
 class AppController:
     def __init__(self, *, state_path: Path | None = None, secrets: SecretStore | None = None,
                  messenger_factory: Callable[[AdwConfig, str], Any] | None = None):
@@ -125,10 +136,7 @@ class AppController:
 
     # ------------------------------------------------------------------ project
     async def open_project(self, path: str) -> dict[str, Any]:
-        root = Path(path).expanduser()
-        if not root.is_dir():
-            raise ValueError(f"{root} is not a directory")
-        root = root.resolve()
+        root = _directory(Path(path).expanduser())
         if not is_git_root(root):
             raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
         if self.runtime is not None or self.state == _STARTING:
@@ -268,9 +276,7 @@ class AppController:
         if os.name == "nt" and path == "/":
             drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").exists()]
             return {"path": "/", "parent": None, "entries": [{"name": d, "path": d, "git": False} for d in drives]}
-        if not base.is_dir():
-            raise ValueError(f"{base} is not a directory")
-        base = base.resolve()
+        base = _directory(base)
         entries = []
         try:
             children = sorted(base.iterdir(), key=lambda p: p.name.lower())
