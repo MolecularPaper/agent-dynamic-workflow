@@ -41,8 +41,8 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.fill("#f-messenger-discord-guild_id", "123456789012345678")  # > 2^53: must survive as a string
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     await page.fill("#f-workflow-budget_usd", "42.5")
-    await open_settings(page, "checks", "#f-checks-commands")
-    await page.fill("#f-checks-commands", "pytest -q\nruff check")
+    await open_settings(page, "tools", "#f-tools-allowed_commands")
+    await page.fill("#f-tools-allowed_commands", "pytest -q\nruff check")
     await open_settings(page, "models", "#f-models-strategy")
     await page.select_option("#f-models-strategy", "quality_first")
     await page.fill("#prov-new-name", "deepseek")
@@ -58,8 +58,8 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert await page.input_value("#f-messenger-discord-guild_id") == "123456789012345678"
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.input_value("#f-workflow-budget_usd") == "42.5"
-    await open_settings(page, "checks", "#f-checks-commands")
-    assert await page.input_value("#f-checks-commands") == "pytest -q\nruff check"
+    await open_settings(page, "tools", "#f-tools-allowed_commands")
+    assert await page.input_value("#f-tools-allowed_commands") == "pytest -q\nruff check"
     saved = yaml.safe_load((desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8"))
     assert saved["messenger"]["discord"]["guild_id"] == 123456789012345678
     assert saved["models"]["providers"]["deepseek"]["base_url"] == "https://api.deepseek.com"

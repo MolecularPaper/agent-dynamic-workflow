@@ -187,20 +187,13 @@ class SandboxConfig(BaseModel):
 
 
 class ToolsConfig(BaseModel):
+    # Command prefixes the runtime runs for an agent: a Worker's ``run_command``, and the final checks the
+    # Director names in its dispatch plan (there is no setting for those commands).
     allowed_commands: list[str] = Field(
         default_factory=lambda: ["pytest", "python -m pytest", "ruff", "npm test", "npm run lint", "go test"]
     )
     command_timeout: int = Field(default=600, ge=1)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
-
-
-class ChecksConfig(BaseModel):
-    commands: list[str] = Field(default_factory=list)
-    # gate: a failing check command is not just quoted in the final report. The Director gets a work order to
-    # make the checks pass (the commands, exit codes and output tails are its objective), up to max_fix_rounds
-    # times; a run that still fails then ends with `checks_passed: false` in its FINAL_REPORT.
-    gate: bool = False
-    max_fix_rounds: int = Field(default=2, ge=0)
 
 
 class RulesConfig(BaseModel):
@@ -300,7 +293,6 @@ class AdwConfig(BaseModel):
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
-    checks: ChecksConfig = Field(default_factory=ChecksConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

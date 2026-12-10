@@ -109,7 +109,7 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         fields = {f["path"]: f for s in body["form"] for f in s["fields"]}
         assert fields["messenger.discord.guild_id"]["type"] == "integer" and fields["messenger.discord.guild_id"]["nullable"]
         assert fields["models.strategy"]["choices"] == ["cost_efficient", "balanced", "quality_first"]
-        assert fields["checks.commands"]["type"] == "string_list"
+        assert fields["tools.allowed_commands"]["type"] == "string_list"
         # the settings menu: one group per top-level section, nested sections with their parent's
         groups = {s["path"]: (s["group"], s["group_label"]) for s in body["form"]}
         assert groups[""] == ("general", "일반") and groups["workflow"] == ("workflow", "워크플로우")

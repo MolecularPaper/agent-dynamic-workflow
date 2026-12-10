@@ -270,6 +270,5 @@ def config_summary(cfg: AdwConfig) -> dict[str, Any]:
         "workflow": cfg.workflow.model_dump(),
         "git": cfg.git.model_dump(),
         "tools": cfg.tools.model_dump(),
-        "checks": cfg.checks.model_dump(),
         "rules": cfg.rules.model_dump(),
     }
