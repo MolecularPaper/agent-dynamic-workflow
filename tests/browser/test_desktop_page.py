@@ -127,6 +127,82 @@ async def test_runtime_screens_are_in_the_menu_only_while_a_runtime_is_running(p
     assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
 
 
+async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field(page, desktop):
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    await page.click("a[href='#/settings']")
+    await page.wait_for_selector("#settings-save")
+    entries = await page.locator(".side a").evaluate_all("(els) => els.map((el) => el.getAttribute('href').split('/').pop())")
+    assert entries[0] == "general" and entries[-1] == "secrets"
+    assert {"messenger", "models", "workflow", "git", "tools", "rules", "logging"} <= set(entries)
+
+    # without an entry in the address the first one is open; only the open entry's fields are in the page
+    assert await page.locator("#f-project").count() == 1 and await page.locator("#f-workflow-budget_usd").count() == 0
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.locator("#f-project").count() == 0
+    assert "active" in (await page.get_attribute(".side a[href='#/settings/workflow']", "class") or "")
+
+    # a search text: the matching fields of every entry, their number beside the entry, the caret stays in the box
+    await page.type("#settings-search", "PUSH")
+    await page.wait_for_selector("#f-git-push")
+    assert await page.locator("#f-messenger-file-mirror-push_branches").count() == 1
+    assert await page.locator("#f-workflow-budget_usd").count() == 0
+    assert (await page.inner_text(".side a[href='#/settings/git']")).split() == ["Git", "1"]
+    assert "dim" in (await page.get_attribute(".side a[href='#/settings/workflow']", "class") or "")
+    assert await page.evaluate("document.activeElement.id") == "settings-search"
+    await page.fill("#settings-search", "discord_bot")  # the name of a secret's variable
+    await page.wait_for_selector(".secret-row")
+    assert await page.locator(".secret-row td:first-child").all_inner_texts() == ["DISCORD_BOT_TOKEN"]
+    assert await page.locator(".fields").count() == 0
+    await page.fill("#settings-search", "no such setting")
+    await page.wait_for_selector("text=일치하는 설정이 없습니다.")
+
+    # an edit made among the search results is kept; a menu entry leaves the search
+    await page.fill("#settings-search", "budget_usd")
+    await page.wait_for_selector("#f-workflow-budget_usd")
+    await page.fill("#f-workflow-budget_usd", "33")
+    await page.click(".side a[href='#/settings/git']")
+    await page.wait_for_selector("#f-git-remote")
+    assert await page.input_value("#settings-search") == ""
+    assert "1건 변경" in await page.inner_text("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.input_value("#f-workflow-budget_usd") == "33"
+
+    # the smallest window of the desktop program: the provider table scrolls inside its panel, not the page
+    await page.set_viewport_size({"width": 900, "height": 600})
+    await open_settings(page, "models", "table.prov")
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, desktop):
+    """A label that needs an explanation shows it while the pointer is on it, also after the automatic refresh
+    has redrawn the page; the page body carries no explanatory text."""
+    tooltip = "(selector) => getComputedStyle(document.querySelector(selector), '::after').content"
+    mode = "label:has(#rt-mode) .tip"
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    assert await page.locator("#rt-mode option").all_inner_texts() == ["에이전트 실행", "관찰 전용"]
+    assert await page.evaluate(tooltip, mode) == "none"
+    await page.hover(mode)
+    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
+    await page.evaluate("""() => { window.redrawn = 0;
+        new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
+    await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
+    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
+
+    await page.click("a[href='#/settings']")
+    await page.wait_for_selector("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.locator(".fields label small").count() == 0
+    budget = "label[for='f-workflow-budget_usd'] .tip"
+    assert await page.get_attribute(budget, "data-tip") == "초과 시 Director가 사용자 승인을 요청한다"
+    await page.hover(budget)
+    assert "초과 시 Director가" in await page.evaluate(tooltip, budget)
+    assert await page.locator("label[for='f-workflow-max_agent_turns'] .tip").count() == 0  # nothing to explain
+
+
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
     """Edits made for project A must neither show in project B's form nor be written to B's file
     (regression: the provider table used to be replaced wholesale, deleting B's own providers)."""
