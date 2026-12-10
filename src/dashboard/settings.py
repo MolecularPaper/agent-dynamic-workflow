@@ -19,14 +19,16 @@ from src.config import CONFIG_PATH, AdwConfig, default_providers
 from src.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
 from src.secrets import SecretStore
 
-# Korean labels and help texts by dotted path (the schema carries the English field names only).
+# Korean labels and help texts by dotted path (the schema carries the English field names only). The page shows
+# a help text as the hover tooltip of its label: it says what the label and the input do not already say (a
+# select shows its choices, a list input its one-per-line placeholder).
 _LABELS: dict[str, tuple[str, str]] = {
     "project": ("프로젝트 이름", "브랜치·worktree 이름과 화면에 표시되는 이름"),
     "messenger": ("메신저", ""),
-    "messenger.type": ("메신저 종류", "운영에서는 discord. memory는 테스트 전용"),
+    "messenger.type": ("메신저 종류", "discord: 운영용. file: 메시지를 run마다 JSONL 파일에 기록. memory: 테스트 전용"),
     "messenger.discord": ("Discord", ""),
     "messenger.discord.guild_id": ("서버(길드) id", "Discord 서버 설정 > 위젯, 또는 개발자 모드에서 서버 우클릭 > ID 복사"),
-    "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "값은 아래 'API 키·토큰'에서 저장한다"),
+    "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "값은 'API 키·토큰'에서 저장한다"),
     "messenger.discord.control_channel": ("명령 채널", "slash command를 받는 텍스트 채널 이름"),
     "messenger.discord.org_channel": ("조직 채널", "HR과 Director의 조직 변경 스레드"),
     "messenger.discord.runs_forum": ("run 포럼", "run마다 게시글 1개"),
@@ -43,10 +45,10 @@ _LABELS: dict[str, tuple[str, str]] = {
     "models": ("모델", ""),
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
-    "models.strategy": ("하위 계층 선택 전략", "cost_efficient | balanced | quality_first"),
+    "models.strategy": ("하위 계층 선택 전략", ""),
     "models.catalog_path": ("추가 카탈로그 경로", "모델 화면의 동기화 결과와 운영자 점수(프로젝트 상대 경로)"),
     "models.providers": ("프로바이더", "kind가 claude_code이면 API 키 대신 claude CLI 로그인을 쓴다. 기본 프로바이더(anthropic, openai, gemini)는 항상 존재하며 키가 없으면 쓰이지 않는다"),
-    "models.providers.*.kind": ("종류", "anthropic | claude_code | openai_compat | gemini"),
+    "models.providers.*.kind": ("종류", ""),
     "models.providers.*.api_key_env": ("API 키 환경 변수", "값은 'API 키·토큰'에서 저장한다. 인증 없는 로컬 서버는 비운다"),
     "models.providers.*.base_url": ("기본 URL", "openai_compat 서버 주소(예: https://api.deepseek.com)"),
     "models.providers.*.cli_path": ("claude CLI 경로", "claude_code에서 PATH에 없을 때만"),
@@ -60,7 +62,7 @@ _LABELS: dict[str, tuple[str, str]] = {
     "workflow.auto_resume": ("시작 시 자동 재개", "런타임이 시작되면 끝나지 않은 run의 미처리 메시지를 다시 투입한다"),
     "workflow.retry_backoff_minutes": ("프로바이더 재시도 대기(분)", "재시도 소진 후 n번째 대기 시간. 마지막 값이 반복된다. 비우면 /adw resume까지 대기"),
     "workflow.max_handler_attempts": ("메시지 처리 시도 횟수", "프로바이더 외 사유(턴 한도, 도구 오류 등)로 실패한 메시지를 다시 시도하는 총 횟수. 소진하면 배달 실패 목록에 남는다"),
-    "workflow.handler_retry_seconds": ("메시지 재시도 간격(초)", "실패한 메시지의 다음 시도까지 대기 시간"),
+    "workflow.handler_retry_seconds": ("메시지 재시도 간격(초)", ""),
     "workflow.review_limit_action": ("검토 한도 도달 시 처리", "arbitrate: 상위자가 수락·수정 지시·재작업 중 하나로 결정. accept: 미해결 사항을 남기고 수락(이전 방식)"),
     "workflow.tool_repeat_limit": ("동일 도구 호출 반복 한도", "파일 변경 없이 같은 호출을 이 횟수보다 많이 반복하면 오류로 응답한다. 0이면 사용 안 함"),
     "workflow.tool_idle_limit": ("변경 없는 호출 경고 한도", "Worker가 파일 변경 없이 이 횟수만큼 호출하면 결과에 경고를 덧붙인다. 0이면 사용 안 함"),
@@ -70,17 +72,17 @@ _LABELS: dict[str, tuple[str, str]] = {
     "logging": ("로깅", ""),
     "logging.trace_dir": ("트레이스 디렉터리", "에이전트 턴·도구 호출을 run별 JSONL로 기록(비우면 끔). 상대 경로는 프로젝트 기준"),
     "logging.file": ("로그 파일", "src.* 로그를 이 파일에도 기록(비우면 끔). 비밀값은 가려진다"),
-    "logging.level": ("로그 파일 수준", "DEBUG | INFO | WARNING"),
+    "logging.level": ("로그 파일 수준", ""),
     "git": ("Git", ""),
     "git.remote": ("원격 이름", ""),
     "git.push": ("완료 시 push", ""),
     "git.create_pr": ("완료 시 PR/MR 생성", "GITHUB_TOKEN 또는 GITLAB_TOKEN이 필요하다"),
-    "git.hosting": ("호스팅", "auto | github | gitlab"),
+    "git.hosting": ("호스팅", ""),
     "git.gitlab_url": ("GitLab 주소", "자체 호스팅 GitLab(선택)"),
     "git.keep_branches": ("run 브랜치 유지", ""),
     "git.worktree_root": ("worktree 루트", "비우면 ~/.adw/worktrees/<project>"),
     "tools": ("도구", ""),
-    "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어. 한 줄에 하나"),
+    "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어"),
     "tools.command_timeout": ("명령 제한 시간(초)", ""),
     "tools.sandbox": ("샌드박스", ""),
     "tools.sandbox.kind": ("실행 위치", "none: 이 사용자 권한으로 호스트에서 실행(파일 샌드박스 밖과 프로세스 환경에 접근 가능), docker: 명령마다 새 컨테이너"),
@@ -90,13 +92,13 @@ _LABELS: dict[str, tuple[str, str]] = {
     "tools.sandbox.cpus": ("CPU 제한", ""),
     "tools.sandbox.pids_limit": ("프로세스 수 제한", ""),
     "tools.sandbox.docker_path": ("docker 실행 파일", ""),
-    "tools.sandbox.extra_args": ("docker run 추가 인자", "한 줄에 하나"),
+    "tools.sandbox.extra_args": ("docker run 추가 인자", ""),
     "checks": ("최종 검증", ""),
-    "checks.commands": ("검증 명령", "최종 보고 전에 run 브랜치에서 실행. 한 줄에 하나"),
+    "checks.commands": ("검증 명령", "최종 보고 전에 run 브랜치에서 실행"),
     "checks.gate": ("검증 실패 시 수정 지시", "검증 명령이 실패하면 최종 보고 대신 수정 작업 지시서를 발행한다"),
     "checks.max_fix_rounds": ("검증 수정 최대 횟수", "이 횟수 뒤에도 실패하면 checks_passed=false로 최종 보고한다"),
     "rules": ("규칙", ""),
-    "rules.paths": ("규칙 파일 경로", "모든 에이전트 프롬프트에 주입. 한 줄에 하나"),
+    "rules.paths": ("규칙 파일 경로", "모든 에이전트 프롬프트에 주입"),
 }
 
 
