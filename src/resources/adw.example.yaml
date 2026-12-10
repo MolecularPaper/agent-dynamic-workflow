@@ -58,18 +58,17 @@ git:
   keep_branches: true
 
 tools:
+  # Command prefixes a Worker may run. The Director picks the final checks of a run (the repository's test and
+  # lint commands, run on the run branch before the final report) from commands that begin with one of these.
   allowed_commands: ["pytest", "python -m pytest", "ruff"]
   command_timeout: 600
   sandbox:                              # where Worker commands and checks run
     kind: none                          # none: on the host; docker: one throw-away container per command
-    # Switch to docker once `image` provides every tool in allowed_commands and checks.commands
+    # Switch to docker once `image` provides every tool in allowed_commands
     # (python:3.12-slim has neither pytest nor ruff, and network: none blocks installing them):
     # kind: docker
     # image: my-project-ci:latest       # e.g. built FROM python:3.12-slim with `pip install pytest ruff`
     # network: none                     # use bridge if tests need to download packages
-
-checks:
-  commands: ["python -m pytest -q"]     # run on the run branch before the final report
 
 rules:
   paths: ["AGENTS.md", ".adw/rules"]    # quoted into every agent's user prompt as repository data (never system instructions)
