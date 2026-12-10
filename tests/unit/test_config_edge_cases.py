@@ -32,8 +32,9 @@ from src.llm.base import (
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from src.llm.catalog import ModelCatalog
+from src.llm.catalog import ModelCatalog, add_unscored_models
 from src.llm.router import ModelRouter
+from src.project import init_project
 from src.secrets import SecretStore
 from src.tools.base import ToolBox
 from tests.conftest import fake_catalog, sh
@@ -55,11 +56,50 @@ def test_operator_catalog_entries_refine_packaged_models_instead_of_replacing_th
         ModelCatalog.load(extra)
 
 
+def test_discovered_models_are_added_unscored_to_the_operator_catalog(tmp_path):
+    path = tmp_path / ".adw" / "models.yaml"  # neither the file nor its directory exists yet
+    discovered = {"openai": ["gpt-9", "gpt-9-mini"], "anthropic": ["claude-opus-5-5"]}  # the last one is packaged
+    added = add_unscored_models(path, discovered)
+    assert added == [{"id": "gpt-9", "provider": "openai"}, {"id": "gpt-9-mini", "provider": "openai"}]
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"models": [
+        {"id": "gpt-9", "provider": "openai", "performance_score": None},
+        {"id": "gpt-9-mini", "provider": "openai", "performance_score": None}]}
+    catalog = ModelCatalog.load(path)
+    assert catalog.get("gpt-9").performance_score is None  # listed, never routed to until the operator scores it
+
+    written = path.read_bytes()
+    assert add_unscored_models(path, discovered) == [] and path.read_bytes() == written  # nothing new: no rewrite
+    assert not path.with_name("models.yaml.tmp").exists()
+
+
+def test_model_sync_accepts_an_emptied_catalog_and_keeps_the_operator_text_as_utf8(tmp_path):
+    """The catalog is a UTF-8 file whatever the locale encoding is (cp949 on a Korean Windows)."""
+    path = tmp_path / "models.yaml"
+    for text in ("models:\n", "models: {}\n", "other: 1\n", ""):  # emptied list, empty mapping, key dropped, empty file
+        path.write_text(text, encoding="utf-8")
+        assert add_unscored_models(path, {"local": ["new-model"]}) == [{"id": "new-model", "provider": "local"}]
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["models"] == [
+            {"id": "new-model", "provider": "local", "performance_score": None}]
+
+    path.write_text("note: 한글로 적은 메모\nmodels:\n  - id: scored\n    provider: local\n    performance_score: 50\n",
+                    encoding="utf-8")
+    assert add_unscored_models(path, {"local": ["scored", "new-model"]}) == [{"id": "new-model", "provider": "local"}]
+    assert "한글로 적은 메모" in path.read_text(encoding="utf-8")  # readable, not \u escapes
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert [m["id"] for m in saved["models"]] == ["scored", "new-model"] and saved["models"][0]["performance_score"] == 50
+
+    for text in ("models: [unclosed\n", "- id: m\n", "models:\n  - id: m\n    provider: p\n    price_in: three\n"):
+        path.write_text(text, encoding="utf-8")  # not YAML, a list instead of a mapping, a wrong type
+        with pytest.raises(SetupError, match=str(path)):
+            add_unscored_models(path, {"local": ["new-model"]})
+        assert path.read_text(encoding="utf-8") == text  # a file the catalog cannot load is never rewritten
+
+
 def test_workflow_and_tool_bounds_are_validated():
     with pytest.raises(ValidationError):
         AdwConfig.model_validate({"workflow": {"max_parallel_llm": 0}})  # a semaphore of 0 blocks every call
     for bad in ({"workflow": {"max_agent_turns": 0}}, {"workflow": {"budget_usd": 0}}, {"workflow": {"budget_usd": ".inf"}},
-                {"tools": {"command_timeout": 0}}, {"dashboard": {"port": 70000}}):
+                {"tools": {"command_timeout": 0}}):
         with pytest.raises(ValidationError):
             AdwConfig.model_validate(bad)
     AdwConfig.model_validate({"workflow": {"max_feedback_rounds": 0, "max_rejects": 0}})
@@ -73,6 +113,48 @@ def test_unknown_configuration_keys_are_reported_not_refused(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="src.config"):
         cfg = AdwConfig.load(tmp_path)
     assert cfg.workflow.budget_usd == 20.0 and "workflow.budget" in caplog.text and "worflow" in caplog.text
+
+
+def test_a_configuration_file_that_cannot_be_used_is_one_setup_error_naming_the_file(tmp_path):
+    """Every start-up path reports it as one line (the application panel shows the message), not as a traceback."""
+    (tmp_path / ".adw").mkdir()
+    path = tmp_path / ".adw/config.yaml"
+    for text in ("models:\n  providers:\n    anthropic:\n      kind: anthropik\n",  # a typo in a schema value
+                 "models: [unclosed\n",  # not YAML
+                 "- project: demo\n"):  # a list instead of a mapping
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(SetupError, match=r"^\.adw/config\.yaml: "):
+            AdwConfig.load(tmp_path)
+
+
+def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
+    for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
+        root = tmp_path / name
+        root.mkdir()
+        sh("git", "init", "-q", "-b", "main", cwd=root)
+        assert init_project(root) == [".adw/config.yaml", ".adw/org/registry.yaml"]
+        assert AdwConfig.load(root).project == name  # not an int, float or bool
+
+
+def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tools(tmp_path):
+    init_project(tmp_path)
+    cfg = AdwConfig.load(tmp_path)
+    # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
+    assert cfg.tools.sandbox.kind == SANDBOX_NONE
+    assert "kind: docker" in (tmp_path / ".adw/config.yaml").read_text(encoding="utf-8")  # documented, commented out
+
+
+def test_a_configuration_file_with_the_removed_dashboard_section_still_loads(tmp_path, caplog):
+    """Every file made from the earlier example has a ``dashboard`` section (bind address, port, token variable).
+    The dashboard is served on the loopback address only now: the section is reported and ignored."""
+    (tmp_path / ".adw").mkdir()
+    (tmp_path / ".adw/config.yaml").write_text(
+        "project: demo\ndashboard:\n  enabled: true\n  host: 0.0.0.0\n  port: 8765\n  allowed_hosts: [adw.example]\n"
+        "workflow:\n  budget_usd: 7\n", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="src.config"):
+        cfg = AdwConfig.load(tmp_path)
+    assert cfg.workflow.budget_usd == 7 and not hasattr(cfg, "dashboard")
+    assert "unknown setting dashboard is ignored" in caplog.text
 
 
 def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypatch, caplog):

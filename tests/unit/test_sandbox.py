@@ -201,7 +201,7 @@ async def test_a_cancelled_command_is_killed_with_everything_it_started(tmp_path
         if pidfile.exists() and pidfile.read_text().strip():
             break
         await asyncio.sleep(0.02)
-    task.cancel()  # e.g. Ctrl-C on adw serve: the command's own session no longer receives SIGINT
+    task.cancel()  # e.g. the runtime is stopped: the command's own session receives no signal of the terminal
     with pytest.raises(asyncio.CancelledError):
         await task
     pid = int(pidfile.read_text())

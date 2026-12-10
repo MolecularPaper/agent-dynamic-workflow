@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from types import SimpleNamespace
 
 import yaml
 
-from src.config import CONFIG_PATH
+from src.config import CONFIG_PATH, MODELS_PATH
 from tests.browser.conftest import open_project
 
 
@@ -127,3 +129,46 @@ async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, 
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-constructor-base_url")
     assert "이미 있습니다" not in await page.inner_text("body")
+
+
+async def test_model_screen_checks_the_assignment_and_adds_listed_models_to_the_catalog(page, desktop):
+    """The two buttons of the model screen: the check shows why the organization cannot be staffed or what it
+    assigned, and the sync asks before it rewrites the operator's catalog file."""
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    await page.select_option("#rt-mode", "observe")
+    await page.click("#rt-start")
+    await page.wait_for_selector("#start-form", timeout=15000)
+    await page.click("a[href='#/models']")
+    await page.wait_for_selector("#models-check")
+    await page.click("#models-check")
+    await page.wait_for_selector("#models-check-result.err:has-text('배정 불가')")  # no API key: no provider
+
+    async def listed() -> list[str]:
+        return ["claude-opus-5-5", "new-<b>model</b>"]  # the first one is in the packaged catalog
+
+    runtime = desktop.server.rt
+    runtime.router.available = {"anthropic"}
+    runtime.executor.providers = {"anthropic": SimpleNamespace(list_models=listed)}
+    await page.click("#models-check")
+    await page.wait_for_selector("#models-check-result.ok:has-text('계층 위반 없음')")
+    assert "div:engineering -> claude-opus-5-5" in await page.inner_text("main")
+
+    catalog = desktop.alpha / MODELS_PATH
+    await page.click("#models-sync")  # Playwright dismisses the confirmation: nothing is requested or written
+    assert await page.locator("#models-sync-result").count() == 0 and not catalog.exists()
+    page.once("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
+    await page.click("#models-sync")
+    await page.wait_for_selector("#models-sync-result:has-text('모델 1개를 추가했습니다')")
+    assert "new-<b>model</b> (anthropic)" in await page.inner_text("main")  # shown as text, not as markup
+    assert yaml.safe_load(catalog.read_text(encoding="utf-8")) == {
+        "models": [{"id": "new-<b>model</b>", "provider": "anthropic", "performance_score": None}]}
+    assert await page.locator("#models-check-result").count() == 1  # the check's answer stays beside the sync's
+
+    await page.click("a[href='#/org']")  # the answers describe this visit of the screen: they go with it
+    await page.wait_for_selector(".tree")
+    await page.click("a[href='#/models']")
+    await page.wait_for_selector("#models-check")
+    assert await page.locator("#models-check-result").count() == 0
+    assert await page.locator("#models-sync-result").count() == 0

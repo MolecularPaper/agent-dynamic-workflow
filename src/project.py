@@ -1,4 +1,4 @@
-"""Target project set-up shared by ``adw init`` and the desktop app."""
+"""Target project set-up: what the desktop application creates in a project it opens."""
 
 from __future__ import annotations
 
@@ -18,7 +18,10 @@ GIT_DIR = ".git"  # what a folder holds when it is the root of a git working tre
 
 
 def is_git_root(path: Path) -> bool:
-    return (path / GIT_DIR).exists()
+    try:
+        return (path / GIT_DIR).exists()
+    except OSError:  # a folder this user may not enter: ``exists`` only answers False for "not found"
+        return False
 
 
 def init_project(root: Path) -> list[str]:

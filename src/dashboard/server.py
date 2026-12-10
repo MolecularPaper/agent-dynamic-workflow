@@ -3,7 +3,9 @@
 This module holds the server's lifecycle (``start``, ``stop``), the runtime it serves (``attach``, ``detach``)
 and the route table. The handlers are in the route groups:
 
-- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``, ``/api/models``
+- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``
+- ``routes_models.py``: ``/api/models`` (the catalog), ``/api/models/check`` and the action
+  ``POST /api/models/sync``
 - ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
   ``/api/runs/{run}/answer|cancel|resume|redeliver``
 - ``routes_settings.py``: ``/api/settings`` and ``/api/secrets``
@@ -16,31 +18,24 @@ configured): the paths in ``_NEEDS_RUNTIME`` answer 409 until ``attach()`` is ca
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
-from src.config import (
-    DASHBOARD_HOST,
-    DASHBOARD_PORT,
-    DASHBOARD_TOKEN_ENV,
-    LOOPBACK_HOSTS,
-)
+from src.config import DASHBOARD_HOST, DASHBOARD_PORT
 from src.dashboard.context import DashboardContext
-from src.dashboard.guard import AccessGuard, host_of
+from src.dashboard.guard import AccessGuard
 from src.dashboard.jsonapi import errors_as_json
 from src.dashboard.routes_actions import ActionRoutes
 from src.dashboard.routes_app import AppRoutes
+from src.dashboard.routes_models import ModelRoutes
 from src.dashboard.routes_pages import PageRoutes
 from src.dashboard.routes_settings import SettingsRoutes
 from src.dashboard.run_list import RunList
 from src.errors import SetupError
 from src.secrets import SecretStore
 
-log = logging.getLogger(__name__)
-_WILDCARD = frozenset({"", "0.0.0.0", "::", "[::]"})  # bind addresses that listen on every interface
 # Path prefixes of the routes that call the runtime: the guard answers them 409 while none is attached.
 _NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
 
@@ -62,33 +57,27 @@ class _ContextAttribute:
 class DashboardServer:
     rt = _ContextAttribute()
     live = _ContextAttribute()
-    host = _ContextAttribute()
-    allowed_hosts = _ContextAttribute()
-    token_env = _ContextAttribute()
     project_root = _ContextAttribute()
     secrets = _ContextAttribute()
     controller = _ContextAttribute()
 
-    def __init__(self, runtime=None, *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, live: bool = True,
-                 allowed_hosts: list[str] | None = None, project_root: Path | None = None,
-                 secrets: SecretStore | None = None, controller=None, token_env: str = DASHBOARD_TOKEN_ENV):
-        """``live``: the runtime's handlers run in this process (``adw serve``); otherwise the dashboard
-        only observes the messenger and git, and ``resume`` is not available. ``runtime`` may be None
-        (desktop app before start-up): settings, secrets and the app panel work, the rest answers 409.
-        ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop). ``token_env``
-        names the variable whose value network clients must send in ``X-ADW-Token`` for actions."""
+    def __init__(self, runtime=None, *, port: int = DASHBOARD_PORT, live: bool = True,
+                 project_root: Path | None = None, secrets: SecretStore | None = None, controller=None):
+        """``live``: the runtime's handlers run in this process (the serve mode of the desktop application);
+        otherwise the dashboard only observes the messenger and git, and ``resume`` is not available.
+        ``runtime`` may be None (desktop app before start-up): settings, secrets and the app panel work, the
+        rest answers 409. ``controller`` is the desktop ``AppController`` (project choice, runtime start/stop).
+        The server listens on the loopback address ``DASHBOARD_HOST`` only: it has no authentication."""
         self._context = DashboardContext(
-            rt=runtime, live=live, host=host.strip().lower(),
-            allowed_hosts=[h for h in (host_of(e) for e in allowed_hosts or [] if e.strip()) if h],
-            token_env=token_env,
+            rt=runtime, live=live,
             project_root=project_root or (Path(runtime.git.repo) if runtime is not None else None),
             secrets=secrets or (controller.secrets if controller is not None else SecretStore()),
             controller=controller)
         self.port = port
-        self._bad_hosts = [e for e in allowed_hosts or [] if e.strip() and host_of(e) is None]
         self.url: str | None = None
         self.run_list = RunList(self._context)
         self._pages = PageRoutes(self._context, self.run_list)
+        models = ModelRoutes(self._context)
         actions = ActionRoutes(self._context, self.run_list)
         settings = SettingsRoutes(self._context)
         panel = AppRoutes(self._context)
@@ -100,7 +89,9 @@ class DashboardServer:
             web.get("/api/overview", self._pages.overview),
             web.get("/api/runs/{run}", self._pages.run),
             web.get("/api/org", self._pages.org),
-            web.get("/api/models", self._pages.models),
+            web.get("/api/models", models.models),
+            web.get("/api/models/check", models.check),
+            web.post("/api/models/sync", models.sync),
             web.post("/api/runs", actions.start_run),
             web.post("/api/runs/refresh", actions.refresh_runs),
             web.post("/api/runs/{run}/answer", actions.answer),
@@ -134,28 +125,18 @@ class DashboardServer:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> str:
-        if self._bad_hosts:
-            raise SetupError(f"dashboard.allowed_hosts entries without a host name: {self._bad_hosts}")
-        if self.host in _WILDCARD and not self.allowed_hosts:
-            raise SetupError(f"dashboard.host {self.host!r} accepts connections from the network: set "
-                             "dashboard.allowed_hosts to the addresses browsers will use (every other Host "
-                             "header is refused), or keep the loopback address")
-        if self.host not in LOOPBACK_HOSTS:
-            log.warning("dashboard on %s is reachable from the network and has no authentication", self.host)
         self._runner = web.AppRunner(self.app, access_log=None)
         await self._runner.setup()
-        site = web.TCPSite(self._runner, self.host, self.port)
+        site = web.TCPSite(self._runner, DASHBOARD_HOST, self.port)
         try:
             await site.start()
         except OSError as exc:  # e.g. the port of another adw process: one line, like every other startup failure
             await self._runner.cleanup()
             self._runner = None
-            raise SetupError(f"dashboard cannot listen on {self.host}:{self.port} ({exc}); another adw process "
-                             "may already serve it: stop it or set dashboard.port") from exc
-        host, port = self._runner.addresses[0][:2]
-        self.port = port
-        shown = self.allowed_hosts[0] if self.host in _WILDCARD else host  # both without brackets or port
-        self.url = f"http://{'[' + shown + ']' if ':' in shown else shown}:{port}/"
+            raise SetupError(f"dashboard cannot listen on {DASHBOARD_HOST}:{self.port} ({exc}); another adw "
+                             "process may already serve it: stop it or choose another port with --port") from exc
+        self.port = self._runner.addresses[0][1]  # the port the system chose when 0 was asked for
+        self.url = f"http://{DASHBOARD_HOST}:{self.port}/"
         return self.url
 
     async def stop(self) -> None:

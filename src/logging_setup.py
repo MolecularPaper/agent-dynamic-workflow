@@ -41,7 +41,7 @@ def enable_file(path: Path | None, level: str = "INFO") -> logging.Handler | Non
     ``disable_file``."""
     if path is None:
         return None
-    # late import: src.secrets imports src.config, and this module is imported by the CLI before any of them
+    # late import: src.secrets imports src.config, and the entry point imports this module to set up stderr first
     from src.secrets import redact
 
     path = path.resolve()

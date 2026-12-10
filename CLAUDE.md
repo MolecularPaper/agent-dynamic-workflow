@@ -15,7 +15,9 @@
 - `src/`가 Python 패키지이며, 저장소 루트를 기준으로 `src.x` 형식으로만 import한다(`from src.errors import SetupError`).
 - `src/` 폴더 자체는 `sys.path`와 `PYTHONPATH`에 추가하지 않는다.
   추가하면 `import secrets`가 표준 라이브러리 대신 `src/secrets.py`를 가져온다.
-- CLI 명령 이름은 `adw`이며 `pyproject.toml`의 `[project.scripts]`가 `src.cli:app`에 연결한다.
+- 실행 진입점은 데스크톱 프로그램 하나이며, `pyproject.toml`의 `[project.scripts]`가 `adw-desktop`을 `src.desktop.app:main`에 연결한다.
+  명령줄 인터페이스(`adw` 명령, `src/cli.py`)는 삭제했다(사용자 결정, 2026-12-09).
+  운영자가 사용하는 기능은 CLI 명령으로 추가하지 않고 대시보드 화면(`src/dashboard/`, `src/resources/dashboard.html`)에 둔다.
 - 저장소 루트에 `scripts/` 폴더를 두지 않는다.
   빌드처럼 저장소에서 실행하는 코드도 패키지의 모듈로 두고 `python -m src.desktop.build`와 같이 실행한다.
 - 운영 테스트용 코드와 문서는 저장소에 추가하지 않는다.
@@ -46,7 +48,7 @@
 | PR 생성                                         | 실행 직전에 제목, 본문, 대상 브랜치를 제시하고 승인을 받는다                       |
 | 외부 시스템에 영향을 주거나 되돌릴 수 없는 작업 | 사용자의 명시적인 요청과 승인 범위 안에서만 수행한다                               |
 
-- 외부 시스템에 영향을 주거나 되돌릴 수 없는 작업은 파일과 브랜치의 삭제, `git reset --hard`, `git push --force`, PR과 이슈의 생성, 병합, 종료, 코멘트 작성, 외부 메시지 발송, 그리고 `adw serve`, `adw run`, `adw resume`처럼 LLM 프로바이더를 호출하여 API 비용이 발생하는 실행이다.
+- 외부 시스템에 영향을 주거나 되돌릴 수 없는 작업은 파일과 브랜치의 삭제, `git reset --hard`, `git push --force`, PR과 이슈의 생성, 병합, 종료, 코멘트 작성, 외부 메시지 발송, 그리고 데스크톱 프로그램(`adw-desktop`)에서 에이전트 실행 방식의 런타임 시작, run 시작, run 재개처럼 LLM 프로바이더를 호출하여 API 비용이 발생하는 실행이다.
 - 도구의 접근 권한, 실행 권한, 기능상 제약을 준수하며, 승인이나 추가 권한이 필요한 작업을 다른 경로로 우회하지 않는다.
 - 외부 도구와 외부 서비스에 전달하는 개인정보와 민감한 정보는 작업에 필요한 최소한의 범위로 제한한다.
   `ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`과 같은 API 키와 토큰의 값은 명령 인자, 로그, 커밋, PR 본문, 응답에 적지 않는다.

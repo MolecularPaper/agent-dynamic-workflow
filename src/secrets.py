@@ -84,8 +84,6 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
     if cfg.messenger.type == MESSENGER_DISCORD:
         uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
-    if not cfg.dashboard.on_loopback():
-        uses.setdefault(cfg.dashboard.token_env, []).append("dashboard (network actions)")
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if _SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
@@ -115,7 +113,7 @@ class SecretStore:
 
     def read(self) -> tuple[dict[str, str], dict[str, Any], list[str]]:
         """``(values, kept, problems)`` from the file. A file that cannot be read is a ``SetupError`` (one line
-        from the CLI, 400 from the dashboard) with the path to repair, not a traceback.
+        in the application panel, 400 from the dashboard) with the path to repair, not a traceback.
 
         - Entries whose *name* the store would refuse (``check_name``) are dropped with a warning and are not
           written back: ``export`` puts every value into the environment, and only names this module accepts

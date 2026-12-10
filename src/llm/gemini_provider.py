@@ -103,7 +103,8 @@ class GeminiProvider(LLMProvider):
         except httpx.TransportError as exc:
             raise TransientLLMError(str(exc)) from exc
         calls = [
-            ToolCall(id=fc.id or f"call_{i}", name=fc.name, arguments=dict(fc.args or {}))
+            # the SDK types a function call's name as optional: without one the toolbox refuses the call by name
+            ToolCall(id=fc.id or f"call_{i}", name=fc.name or "", arguments=dict(fc.args or {}))
             for i, fc in enumerate(resp.function_calls or [])
         ]
         meta = resp.usage_metadata

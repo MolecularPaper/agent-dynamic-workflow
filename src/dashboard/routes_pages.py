@@ -1,5 +1,5 @@
 """Read side of the dashboard's API: the page itself and the JSON its screens are drawn from (the overview of
-all runs, one run, the organization, the model catalog).
+all runs, one run, the organization).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
@@ -24,14 +24,16 @@ from src.gitops import naming
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
+# What an overview row is derived from: message count, last message id, the provider the run waits for and its
+# pause kind (if any), the time the pause ends (if any), acknowledged messages.
+_SummaryKey = tuple[int, str, tuple[str, str] | None, str | None, int]
 
 
 class PageRoutes:
     def __init__(self, context: DashboardContext, run_list: RunList):
         self._context = context
         self._run_list = run_list
-        # overview rows by ledger size (message count, last id) and the provider the run waits for, if any
-        self._summaries: dict[str, tuple[tuple[int, str, tuple[str, str] | None], dict[str, Any]]] = {}
+        self._summaries: dict[str, tuple[_SummaryKey, dict[str, Any]]] = {}  # overview rows, rebuilt when the key changes
 
     def reset(self) -> None:
         """Drop the overview rows cached from the previous runtime (another project or messenger)."""
@@ -72,8 +74,8 @@ class PageRoutes:
             # that did not change since the last poll (every finished one) is not rebuilt.
             until = (health.get("paused_until") or {}).get(run)
             # acks are not messages: a run whose last message was just processed changes state without growing
-            key = (len(view.messages), view.messages[-1].message_id if view.messages else "", paused.get(run), until,
-                   sum(1 for m in view.messages if m.acked))
+            key: _SummaryKey = (len(view.messages), view.messages[-1].message_id if view.messages else "",
+                                paused.get(run), until, sum(1 for m in view.messages if m.acked))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
                 provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
@@ -125,9 +127,3 @@ class PageRoutes:
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         return web.json_response({"ref": ref, "from_registry": text is not None,
                                  **data.org_tree(org, self._context.rt.catalog)})
-
-    async def models(self, request: web.Request) -> web.Response:
-        cfg = self._context.rt.cfg
-        available = {n for n, p in cfg.models.providers.items() if p.available()}
-        return web.json_response({"management_model": cfg.models.management_model, "strategy": cfg.models.strategy,
-                                 "models": data.catalog_rows(self._context.rt.catalog, available)})

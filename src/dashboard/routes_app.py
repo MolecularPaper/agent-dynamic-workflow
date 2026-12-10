@@ -1,8 +1,8 @@
 """Panel of the desktop application: ``/api/app/*`` reports the state of the application and passes the
 operator's choices (project folder, runtime start, stop and restart, folder picker) to the ``AppController``.
 
-Under the CLI there is no controller: the status is derived from what the server serves, and the other routes
-answer 409.
+A server built around a runtime (the tests) has no controller: the status is derived from what the server
+serves, and the other routes answer 409.
 """
 
 from __future__ import annotations
@@ -39,8 +39,8 @@ class AppRoutes:
 
     def _controller(self):
         if self._context.controller is None:
-            raise web.HTTPConflict(text='{"error": "not the desktop application: the project and the runtime are '
-                                        'fixed by the command line (adw serve / adw dashboard)"}',
+            raise web.HTTPConflict(text='{"error": "not the desktop application: the project and the runtime of '
+                                        'this server are fixed"}',
                                    content_type="application/json")
         return self._context.controller
 

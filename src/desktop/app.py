@@ -1,7 +1,7 @@
 """Desktop entry point: one process serves the dashboard on the loopback address and shows it in a
 native window (pywebview, when installed) or in the system browser.
 
-``adw desktop`` / ``adw-desktop`` / the PyInstaller executable all end up here. The asyncio loop (HTTP
+``adw-desktop``, ``python -m src.desktop`` and the PyInstaller executable all end up here. The asyncio loop (HTTP
 server, Discord client, agents) runs in a background thread because the GUI toolkit needs the main
 thread; closing the window stops the runtime and the server.
 """
@@ -11,12 +11,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import signal
 import sys
 import threading
 import webbrowser
 from pathlib import Path
 
-from src.config import DASHBOARD_HOST, DASHBOARD_PORT
+from src.config import DASHBOARD_PORT
 from src.desktop.controller import AppController
 from src.errors import SetupError
 from src.logging_setup import configure_stderr
@@ -29,6 +30,7 @@ _START_TIMEOUT = 60  # seconds the server and the controller may take to start
 _SHUTDOWN_TIMEOUT = 30  # seconds the controller may take to stop the runtime after the window closes
 _SERVER_STOP_TIMEOUT = 10  # seconds the dashboard server may take to stop
 _LOOP_JOIN_TIMEOUT = 5  # seconds waited for the event loop's thread to end
+_MAX_PORT = 65535
 
 
 def _webview():
@@ -49,7 +51,7 @@ def _build_server(controller: AppController, port: int):
 
     # The remembered (or --project) project is known before any runtime exists: settings and secrets must
     # open right away, e.g. to enter the key a failed auto-start is missing.
-    server = DashboardServer(None, host=DASHBOARD_HOST, port=port, live=False, controller=controller,
+    server = DashboardServer(None, port=port, live=False, controller=controller,
                              project_root=controller.project)
     controller.server = server
     return server
@@ -74,13 +76,25 @@ async def start_all(controller: AppController, port: int) -> str:
     return url
 
 
+def _stop_on_sigterm(stop: asyncio.Event) -> None:
+    """End the browser mode on SIGTERM as on Ctrl+C: a process supervisor stops the program with that signal, and
+    the runtime must still be stopped (which synchronises the ledger mirror once more) and the state saved. An
+    event loop without signal handlers (Windows) keeps the default: the process ends at once."""
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    except (NotImplementedError, RuntimeError):  # no handlers on this loop, or not the main thread
+        pass
+
+
 async def _serve_in_browser(controller: AppController, port: int, open_browser: bool) -> None:
     url = await start_all(controller, port)
     print(f"ADW dashboard at {url} (Ctrl+C to stop)", flush=True)
     if open_browser:
         webbrowser.open(url)
+    stop = asyncio.Event()
+    _stop_on_sigterm(stop)
     try:
-        await asyncio.Event().wait()
+        await stop.wait()
     finally:
         await controller.shutdown()
         await controller.server.stop()
@@ -110,10 +124,22 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
     return 0
 
 
+def _port(text: str) -> int:
+    """The value of ``--port``: argparse reports anything but 0 to 65535 as a usage error, before a socket is
+    asked for it."""
+    try:
+        port = int(text)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= _MAX_PORT:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port number (0 to {_MAX_PORT}; 0 = any free port)")
+    return port
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
-    parser.add_argument("--port", type=int, default=DASHBOARD_PORT,
+    parser.add_argument("--port", type=_port, default=DASHBOARD_PORT,
                         help=f"loopback port (default {DASHBOARD_PORT}; 0 = any free port)")
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")

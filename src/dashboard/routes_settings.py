@@ -1,8 +1,6 @@
 """Settings and secrets of the open project: ``/api/settings`` reads and writes ``.adw/config.yaml`` as a typed
 form (``settings.py`` builds and validates it), and ``/api/secrets`` reports and changes the secret store
 (status only, never values).
-
-Reading works on every dashboard; writing is for a dashboard on the loopback address only.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ from pathlib import Path
 import yaml
 from aiohttp import web
 
-from src.config import CONFIG_PATH, LOOPBACK_HOSTS, AdwConfig, unknown_keys
+from src.config import CONFIG_PATH, AdwConfig, unknown_keys
 from src.dashboard.context import DashboardContext
 from src.dashboard.jsonapi import json_object
 from src.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
@@ -44,17 +42,6 @@ class SettingsRoutes:
     def _restart_required(self) -> bool:
         return self._context.rt is not None
 
-    def _writable(self) -> None:
-        """Writing the configuration and the secrets is for the desktop application and a dashboard on the
-        loopback address only. A dashboard exposed to the network (0.0.0.0 + allowed_hosts) has no
-        authentication, and the configuration is what bounds Worker commands, the sandbox and the final
-        checks: rewriting it from the network would turn every run into command execution on the host, so not
-        even the action token (``AccessGuard._network_action_denied``) opens it."""
-        if self._context.host not in LOOPBACK_HOSTS:  # the desktop app always binds the loopback address
-            raise web.HTTPForbidden(text='{"error": "settings and secrets are read-only on a dashboard that is '
-                                         'reachable from the network: edit .adw/config.yaml and the environment on '
-                                         'the host, or use the desktop application"}', content_type="application/json")
-
     async def settings(self, request: web.Request) -> web.Response:
         """The configuration file as a typed form (values of the file, not of the running runtime)."""
         root = self._root()
@@ -77,7 +64,6 @@ class SettingsRoutes:
         })
 
     async def save_settings(self, request: web.Request) -> web.Response:
-        self._writable()
         body = await json_object(request)
         root = self._root()
         if (root / CONFIG_PATH).exists() and not body.get("overwrite"):
@@ -108,7 +94,6 @@ class SettingsRoutes:
                                  "error": error, "restart_required": self._restart_required()})
 
     async def save_secret(self, request: web.Request) -> web.Response:
-        self._writable()
         body = await json_object(request)
         if body.get("reset"):  # the file cannot be read: move it aside so the store is usable again
             aside = self._context.secrets.discard_broken()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,25 @@ def test_the_router_takes_the_management_model_and_the_provider_kinds_from_the_c
     cfg.models.providers["anthropic"] = ProviderConfig(kind="openai_compat", base_url="http://localhost:1/v1")
     with pytest.raises(SetupError, match="models.management_model"):  # the configured kind is not a Claude provider
         build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
+
+
+def test_a_management_model_the_catalog_does_not_list_is_a_setup_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    cfg = _config(tmp_path)
+    cfg.models.management_model = "claude-typo"
+    message = "models.management_model: model claude-typo is not in the catalog"
+    with pytest.raises(SetupError, match=message):
+        build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
+    for serve in (True, False):  # the observing runtime reads the same configuration
+        with pytest.raises(SetupError, match=message):
+            build_app(tmp_path, InMemoryMessenger(), cfg, serve=serve)
+
+
+def test_the_claude_code_kind_without_its_sdk_is_a_setup_error_naming_the_extra(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # the optional extra is not installed
+    cfg = _config(tmp_path, anthropic=ProviderConfig(kind="claude_code", cli_path="/opt/claude"))
+    with pytest.raises(SetupError, match="install the 'claude-code' extra"):
+        build_providers(cfg, load_catalog(cfg, tmp_path))
 
 
 def test_providers_are_built_only_when_usable(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import yaml
@@ -55,7 +56,7 @@ class ModelCatalog:
         text = packaged_text(MODEL_CATALOG)
         models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get(_MODELS_KEY, [])]
         catalog = cls(models)
-        if extra_path and extra_path.exists():  # operator-edited (see `adw models sync`)
+        if extra_path and extra_path.exists():  # operator-edited (see ``add_unscored_models``)
             try:
                 extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
                 for m in extra.get(_MODELS_KEY) or []:
@@ -95,3 +96,28 @@ class ModelCatalog:
 
     def to_yaml(self) -> str:
         return yaml.safe_dump({_MODELS_KEY: [m.model_dump() for m in self.all()]}, sort_keys=False)
+
+
+def add_unscored_models(path: Path, discovered: Mapping[str, Iterable[str]]) -> list[dict[str, str]]:
+    """Add the model ids ``discovered`` (by provider name) that neither the packaged catalog nor the operator's
+    catalog file ``path`` lists to that file, without a ``performance_score``: the router passes such a model
+    over until the operator scores it. Returns the added ``{"id", "provider"}`` entries. With none the file is
+    left as it is; a file that is written is dumped from its parsed content, so its comments are not kept."""
+    known = {m.id for m in ModelCatalog.load(path).all()}  # raises SetupError for a file the catalog cannot load
+    added: list[dict[str, str]] = []
+    for provider, ids in discovered.items():
+        for model_id in ids:
+            if model_id not in known:
+                known.add(model_id)
+                added.append({"id": model_id, "provider": provider})
+    if not added:
+        return added
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+    data = data if isinstance(data, dict) else {}  # an empty file
+    # ``or []``: the operator may have emptied the list or dropped the key
+    data[_MODELS_KEY] = [*(data.get(_MODELS_KEY) or []), *({**entry, "performance_score": None} for entry in added)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    tmp.replace(path)
+    return added

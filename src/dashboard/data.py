@@ -22,6 +22,7 @@ from src.domain.work import (
     depth,
 )
 from src.llm.catalog import ModelCatalog
+from src.llm.router import ModelRouter, NoEligibleModel
 from src.orchestration.status import render_status
 
 SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
@@ -233,6 +234,28 @@ def catalog_rows(catalog: ModelCatalog, available: set[str]) -> list[dict[str, A
     return sorted(rows, key=lambda r: (-(r["score"] or 0), r["id"]))
 
 
+def model_check(router: ModelRouter, org: OrgRegistry) -> dict[str, Any]:
+    """Whether ``router`` can staff ``org``: the assignments it makes (``changes``) and the hierarchy violations
+    left after them (``problems``). ``error`` says why nothing could be assigned; ``ok`` is true without an error
+    or a problem. ``org`` is modified in place, so the caller passes a registry it does not keep."""
+    available = sorted(router.available)
+    changes: list[str] = []
+    problems: list[str] = []
+    error = None
+    if not available:
+        error = ("no LLM provider is available: store the API key of at least one provider in the settings "
+                 "(Anthropic is required for the Management agents)")
+    else:
+        try:
+            changes = router.assign(org)
+        except NoEligibleModel as exc:
+            error = f"cannot staff the organization with the available providers {available}: {exc}"
+        else:
+            problems = router.validate_hierarchy(org)
+    return {"available": available, "changes": changes, "problems": problems, "error": error,
+            "ok": error is None and not problems}
+
+
 def config_summary(cfg: AdwConfig) -> dict[str, Any]:
     """The configuration without anything secret (keys and tokens are never in the config anyway;
     the environment variable *names* are shown so the operator can tell what is missing)."""
@@ -249,5 +272,4 @@ def config_summary(cfg: AdwConfig) -> dict[str, Any]:
         "tools": cfg.tools.model_dump(),
         "checks": cfg.checks.model_dump(),
         "rules": cfg.rules.model_dump(),
-        "dashboard": cfg.dashboard.model_dump(),
     }

@@ -18,10 +18,7 @@ from src.secrets import SecretStore
 @dataclass
 class DashboardContext:
     rt: Any  # Runtime; None while no runtime is attached (the desktop app before start-up)
-    live: bool  # the runtime's handlers run in this process (``adw serve``); otherwise it is only observed
-    host: str  # bind address, lowercased like the Host headers it is compared with
-    allowed_hosts: list[str]  # host names of ``dashboard.allowed_hosts``, as ``request.url.host`` reports them
-    token_env: str  # variable whose value network clients send in ``X-ADW-Token`` for actions
+    live: bool  # the runtime's handlers run in this process (serve mode); otherwise it is only observed
     project_root: Path | None  # the project whose configuration is read and written; None until one is open
     secrets: SecretStore
-    controller: Any  # the desktop ``AppController``; None under the CLI
+    controller: Any  # the desktop ``AppController``; None for a server built around a runtime (the tests)

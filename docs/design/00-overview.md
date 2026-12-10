@@ -54,8 +54,9 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 작업지시 | `WORK_ORDER`, work order | Division이 Department에 보내는 지시(02 문서) |
 | 작업용 브랜치 | run branch, `adw/<run>/_base` | PR의 head가 되는 run 단위 통합 브랜치(05 문서) |
 | 부서, 부서장 | Department, Manager | 문서는 Department·Manager로 통일한다 |
-| 재개 | resume(`/adw resume`, `adw resume`, `/api/runs/{run}/resume`) | 미처리(ack되지 않은) 메시지의 재전달 |
-| 콘솔 메신저 | `adw run --local`의 `ConsoleMessenger` | `InMemoryMessenger`를 상속해 게시물을 표준 출력에 찍는 개발용 전송 계층. `messenger.type: memory`는 테스트의 `InMemoryMessenger`이다 |
+| 재개 | resume(`/adw resume`, `/api/runs/{run}/resume`) | 미처리(ack되지 않은) 메시지의 재전달 |
+| 데스크톱 프로그램 | `adw-desktop`, `src/desktop/` | 관리자 대시보드를 창이나 브라우저로 제공하고 런타임을 시작·중지하는 유일한 실행 진입점(09 문서 8절) |
+| 실행 방식 | `serve`(에이전트 실행), `observe`(관찰 전용) | 데스크톱 프로그램이 런타임을 시작하는 방식. `serve`는 이 프로세스가 run을 처리하고, `observe`는 메신저 이력과 git만 읽는다(09 문서 7절) |
 
 ## 5. 구현 위치
 | 영역 | 경로 |
@@ -65,7 +66,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 설정 모델 | `src/config.py` (pydantic 설정 모델, 설정 파일의 경로 상수, `tools.sandbox.kind`와 `messenger.type`의 값 상수) |
 | 경로·비밀값 변수 이름 | `src/paths.py`(`adw_home`: `$ADW_HOME`, `bundled_claude_cli`: SDK에 포함된 Claude Code CLI의 경로, 명령 이름 상수 `CLAUDE_COMMAND`), `src/secret_names.py`(비밀값 저장소가 허용하는 변수 이름의 단어 `SECRET_HINTS`, 명령 실행 환경에서 제거하는 변수의 판정 `is_scrubbed`) |
 | 도메인 모델 | `src/domain/` (`address.py`: 주소와 팀 unit의 상수·조립·파싱 함수, `envelope.py`, `org.py`, `work.py`: `RunView`, payload 값의 상수, work item id의 조립·파싱 함수, `seed.py`) |
-| 메신저 | `src/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `memory_transport.py`) |
+| 메신저 | `src/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `file_transport.py`: 파일 원장, `memory_transport.py`, `envelope_codec.py`: 봉투 인코딩, `ratelimit.py`) |
 | 오케스트레이션 | `src/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기·LLM 호출, `pauses.py`: 프로바이더 정지(사용량 한도, 쿨다운), `failures.py`: 핸들러 실패 정책, `orgops.py`: run의 context 생성과 조직 변경, `delivery.py`: 최종 검증 명령·push·PR·worktree 정리, `commands.py`: 사용자 명령, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
 | 에이전트 실행 | `src/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, `factory.py`: 프로바이더와 런타임 조립(`build_runtime`, `build_app`), 프롬프트: `agents/prompts/*.md`) |
 | 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `ownership.py`(경로 소유: 계획이 선언한 경로의 검증, Worker가 변경할 수 있는 경로), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
@@ -73,11 +74,10 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | LLM | `src/llm/` (`base.py`: 프로바이더 프로토콜과 오류, 프로바이더 kind 상수 `KIND_*`, 재시도할 API 상태의 판정 `is_retryable_status`, `catalog.py`·`router.py`, 어댑터 `anthropic_provider.py`·`claude_code_provider.py`·`openai_compat_provider.py`·`gemini_provider.py`·`fake_provider.py`; 카탈로그: `resources/models.yaml`) |
 | 도구 | `src/tools/` (`base.py`: `Tool`·`ToolBox`·감사, `permissions.py`: 역할별 도구 세트, `fs.py`, `gitread.py`, `shell.py`) |
 | Git | `src/gitops/` (`naming.py`, `service.py`, `pr.py`) |
-| CLI | `src/cli.py` |
-| 프로젝트 초기화·비밀값 | `src/project.py`(`adw init`), `src/secrets.py`(`$ADW_HOME/secrets.yaml`, 저장한 값을 환경 변수로 내보낸 뒤 설정을 읽는 `load_config`) |
+| 프로젝트 초기화·비밀값 | `src/project.py`(`init_project`: 데스크톱 프로그램이 프로젝트를 열 때 설정 파일과 레지스트리를 생성), `src/secrets.py`(`$ADW_HOME/secrets.yaml`, 저장한 값을 환경 변수로 내보낸 뒤 설정을 읽는 `load_config`) |
 | 패키지 리소스 | `src/resources/` (`__init__.py`: 패키지에 포함된 파일을 읽는 `packaged_text`와 파일 이름 상수, `adw.example.yaml`, `models.yaml`, `dashboard.html`) |
-| 관리자 대시보드 | `src/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, 라우트 묶음 `routes_pages.py`(페이지와 조회)·`routes_actions.py`(run에 대한 조치)·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 앱 패널), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/resources/dashboard.html` |
-| 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점, `controller.py`: 프로젝트·런타임 제어, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
+| 관리자 대시보드 | `src/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, 라우트 묶음 `routes_pages.py`(페이지와 조회)·`routes_models.py`(모델 카탈로그, 모델 배정 점검, 프로바이더 모델 동기화)·`routes_actions.py`(run 조치)·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 앱 패널), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/resources/dashboard.html` |
+| 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점(`adw-desktop` 명령과 실행 옵션), `controller.py`: 프로젝트·런타임 제어, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
 ## 6. 계획 대비 변경 사항
@@ -89,7 +89,8 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | `orchestration/{review_loop,escalation,budget,recovery}.py` 등 세분 모듈 | 검토 루프·에스컬레이션은 `orchestration/base.py`, 예산·재개는 `runtime.py`·`context.py`, 프로바이더 정지와 실패 정책은 `pauses.py`·`failures.py`에 있다. | 모듈 수를 줄였다. `runtime.py`의 책임별 분할은 10 문서 4.4절에 기록했다. |
 | Telegram 등 추가 전송 계층 없음 | Discord만 구현. `messenger.type: memory`는 테스트용이다. | 사용자 결정(Discord만). 추가 방법은 아래 7절 |
 | Management 기본 모델 `claude-opus-5` | `claude-opus-5-5` | 사용자 결정(2026-09-25, `open-questions.md` 1번) |
-| `src/adw/` 아래에 패키지를 둔다. | 패키지 내용을 `src/` 바로 아래에 두며 import 이름은 `src`다(`from src.errors import SetupError`). CLI 명령 이름은 `adw`로 유지한다. | 사용자 결정(2026-12-08, `open-questions.md` 7번) |
+| `src/adw/` 아래에 패키지를 둔다. | 패키지 내용을 `src/` 바로 아래에 두며 import 이름은 `src`다(`from src.errors import SetupError`). | 사용자 결정(2026-12-08, `open-questions.md` 7번) |
+| `adw` CLI(`cli.py`, typer)로 실행한다. | CLI를 삭제하고 데스크톱 프로그램 `adw-desktop`만 제공한다. 모델 배정 점검과 프로바이더 모델 동기화는 대시보드 모델 화면으로 옮겼고, 대시보드는 루프백 주소에서만 제공한다. | 사용자 결정(2026-12-09, `open-questions.md` 8번) |
 | 계획에 없던 기능 | GitLab MR, Docker 샌드박스, Claude Code 로그인 프로바이더, 관리자 대시보드, 데스크톱 프로그램, 비밀값 저장소 | 사용자 추가 요청(2026-09-25~27). 각각 05·07·08·09 문서 |
 
 ## 7. 확장 지점

@@ -3,15 +3,18 @@
 ## 1. 파일
 | 파일 | 위치 | 용도 |
 |---|---|---|
-| `.adw/config.yaml` | 대상 프로젝트(커밋) | 프로젝트 설정. 예시: `src/resources/adw.example.yaml`(`adw init`이 복사) |
+| `.adw/config.yaml` | 대상 프로젝트(커밋) | 프로젝트 설정. 예시: `src/resources/adw.example.yaml`(데스크톱 프로그램이 프로젝트를 열 때 파일이 없으면 복사한다) |
 | `.adw/org/registry.yaml` | 대상 프로젝트(커밋) | 조직 레지스트리 |
-| `.adw/models.yaml`(`models.catalog_path`로 변경 가능) | 대상 프로젝트(선택) | 추가 모델 카탈로그(`adw models sync` 결과 + 운영자 점수). 패키지 카탈로그 위에 병합된다 |
+| `.adw/models.yaml`(`models.catalog_path`로 변경 가능) | 대상 프로젝트(선택) | 추가 모델 카탈로그(대시보드 모델 화면의 '프로바이더 모델 동기화' 결과 + 운영자 점수, 09 문서 7절). 패키지 카탈로그 위에 병합된다 |
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙. 모든 에이전트 프롬프트에 주입(`rules.paths`) |
-| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 설정을 읽는 모든 `adw` 명령(`serve`·`dashboard`·`desktop`·`run`·`resume`·`status`·`cancel`·`models *`; `init`과 `org show`는 설정을 읽지 않는다)과 데스크톱 앱이 시작할 때(설정을 읽기 전), 그리고 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `cli.py::_config`, `desktop/app.py`) |
+| `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
 
 ## 2. 설정 항목 전체(`src/config.py`)
 `AdwConfig`의 모든 키이다. 허용값이 정해진 항목은 설명에 적었다. 모르는 키는 기동 시 경고로 보고된다(`unknown_keys`, 대시보드 설정 화면에도 표시).
+`dashboard` 섹션(`enabled`, `host`, `port`, `allowed_hosts`, `token_env`)은 CLI와 함께 삭제했다(2026-12-09).
+기존 파일에 이 섹션이 남아 있으면 모르는 키로 경고한 뒤 무시하며, 설정 화면에서 저장하면 파일에서 삭제된다.
+대시보드의 주소는 `127.0.0.1`로 고정이고 포트는 `adw-desktop --port`로 지정한다(09 문서 7절·8절).
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
@@ -31,14 +34,22 @@
 | `models.management_effort` | `high` | Management effort. `low`·`medium`·`high`·`xhigh`·`max` |
 | `models.strategy` | `balanced` | 하위 계층 선택 전략. `cost_efficient`·`balanced`·`quality_first` |
 | `models.catalog_path` | 없음(`.adw/models.yaml`) | 패키지 카탈로그 위에 병합할 추가 카탈로그 경로 |
-| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path` |
+| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path`, `enabled`(기본 true. false이면 항목을 삭제하지 않고 그 프로바이더를 배정에서 제외한다. 기본 프로바이더 세 개는 설정을 읽을 때 항상 병합되므로 항목 삭제로는 제외할 수 없다) |
 | `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
-| `workflow.auto_resume` | true | 상시 서빙 프로세스가 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 넣는다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고, Discord와 1회성 명령(`adw run`·`adw resume`)에는 적용되지 않는다(06 문서 3절) |
+| `workflow.auto_resume` | true | 에이전트 실행 방식의 런타임이 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 전달한다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고 Discord에는 적용되지 않는다(06 문서 3절) |
 | `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
+| `workflow.max_handler_attempts` | 3 | 프로바이더 외의 사유(턴 한도, 도구 오류, 버그)로 실패한 메시지를 처리하는 총 시도 횟수(1 이상). 모두 소진하면 Worker의 부분 작업은 Leader에게 전달하고, 그 밖의 메시지는 배달 실패 목록에 남겨 운영자의 재전달을 기다린다 |
+| `workflow.handler_retry_seconds` | 30 | 실패한 메시지의 다음 시도까지 기다리는 시간(초, 0 이상) |
+| `workflow.review_limit_action` | `arbitrate` | 검토자의 FEEDBACK 횟수가 소진되었을 때의 처리. `arbitrate`: 상위자가 한 턴에 수락·수정 지시·재작업 중 하나로 결정한다. `accept`: 미해결 사항을 남기고 수락하며 ESCALATION으로 기록한다(이전 방식) |
+| `workflow.tool_repeat_limit` | 3 | 파일 변경 없이 동일한 도구 호출을 이 횟수보다 많이 반복하면 오류로 응답한다. 0이면 사용하지 않는다 |
+| `workflow.tool_idle_limit` | 30 | Worker가 파일 변경 없이 이 횟수만큼 도구를 호출하면 결과에 경고를 덧붙인다. 0이면 사용하지 않는다 |
+| `workflow.failover_after_minutes` | 15 | 프로바이더가 이 시간(분) 이상의 대기를 요구하면 해당 모델을 그 시각까지 배정에서 제외하고 Department와 Team의 에이전트를 다음 적격 모델로 옮긴다. 0이면 사용하지 않는다 |
+| `workflow.failover_on_usage_limit` | false | true이면 플랜 사용량 한도로 프로바이더가 정지되었을 때도 에이전트를 다른 모델로 옮긴다. 한도가 해제되어도 되돌리지 않는다 |
+| `workflow.ownership` | `enforce` | `enforce`: 한 계획의 부분(작업지시, Department 지시, Team 배정, Worker 작업)이 변경할 경로를 선언하고, 경로가 겹치는 부분은 의존 관계로 순서를 정하며, Worker는 자기 작업의 경로 밖 변경을 제출할 수 없다. `off`: 경로를 제한하지 않는다 |
 | `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 원장에 기록하고 전달 전에 대조한다(07 문서 1절) |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
@@ -52,13 +63,11 @@
 | `tools.sandbox.docker_path` | `docker` | docker CLI 경로. `kind: docker`인데 찾을 수 없으면 기동을 거부한다 |
 | `tools.sandbox.extra_args` | 없음 | `docker run` 추가 인자(예: `["--tmpfs", "/tmp"]`) |
 | `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
+| `checks.gate` | false | true이면 검증 명령이 실패했을 때 최종 보고 대신 Director가 검증을 통과시키는 작업지시를 발행한다 |
+| `checks.max_fix_rounds` | 2 | `checks.gate`의 수정 지시를 발행하는 최대 횟수(0 이상). 그 뒤에도 실패하면 `checks_passed: false`로 최종 보고한다 |
 | `rules.paths` | `AGENTS.md`, `.adw/rules` | 에이전트의 user 프롬프트에 데이터로 인용할 규칙 파일·디렉터리(04 문서 5절) |
-| `dashboard.enabled` | false | true이면 `adw serve`가 관리자 대시보드도 함께 띄운다(`adw serve --dashboard`와 같음) |
-| `dashboard.host` / `port` | `127.0.0.1` / 8765 | 대시보드 바인드 주소. 인증이 없으므로 루프백 주소를 유지한다(09 문서 7절) |
-| `dashboard.allowed_hosts` | 없음 | 루프백 이름과 `host` 외에 허용할 `Host` 헤더 값(호스트 이름 또는 IP). 포트·스킴이 붙어 있어도 호스트만 취하고, IPv6는 `fd00::1`과 `[fd00::1]:8765` 표기를 모두 받는다. `0.0.0.0`·`::` 같은 와일드카드 바인드에는 필수이며, 없으면 시작을 거부한다 |
 | `logging.trace_dir` | 없음 | 설정하면 run·에이전트별 턴 트레이스 JSONL(`<dir>/<run>/<주소>.jsonl`)을 남긴다(04 문서 1절, 07 문서 1절). 상대 경로는 프로젝트 기준 |
 | `logging.file` / `level` | 없음 / `INFO` | `src.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
-| `dashboard.token_env` | `ADW_DASHBOARD_TOKEN` | 루프백이 아닌 바인드에서 조치(run 시작·답변·취소·재전달·목록 새로고침)가 `X-ADW-Token` 헤더로 요구하는 값을 담은 환경 변수. 변수가 없으면 네트워크에서는 조회 전용이다. 이름은 다른 비밀값 변수와 같은 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함)을 따르며, 대시보드 바인드가 루프백이 아니면 'API 키·토큰' 화면에도 나타난다 |
 
 - Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
 
@@ -70,19 +79,18 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_DASHBOARD_TOKEN` | 네트워크에 바인드한 대시보드의 조치 토큰(`dashboard.token_env`로 이름 변경 가능, 09 문서 7절) |
 | `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 파일 원장(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
-| `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `browser` job이 설정) |
+| `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `test` 작업의 페이지 테스트 단계가 설정한다) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
-- 쓰기(`POST /api/settings`, `POST /api/secrets`)는 루프백 주소의 대시보드(데스크톱 앱은 항상 루프백)에서만 가능하다. `dashboard.host: 0.0.0.0`으로 네트워크에 노출한 대시보드에서는 설정·비밀값은 조치 토큰이 있어도 읽기 전용(403)이다. 그 경우 호스트에서 파일과 환경 변수를 직접 편집한다.
-- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/dashboard/settings.py::form_sections`). 모든 항목(메신저, 대시보드, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 고칠 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
+- 대시보드는 루프백 주소에서만 제공하므로(09 문서 7절) 설정과 비밀값의 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 프로그램을 실행한 기기에서만 가능하다.
+- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/dashboard/settings.py::form_sections`). 모든 항목(메신저, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙, 로깅)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 수정할 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
   - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.
-  - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다. `dashboard.host`·`port`는 다음 실행부터 적용된다.
+  - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다.
 - 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다. 같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`src.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`). 이름은 대문자·숫자·`_`이고 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다. 설정 API로 프로바이더의 `api_key_env`를 `LD_PRELOAD`나 `PATH`로 바꿔도 저장할 수 없다. 이 네 단어는 `tools/shell.py::scrubbed_env`가 Worker 명령과 docker의 환경에서 제거하는 단어이므로(`shell.py`가 같은 상수를 임포트한다), 저장된 값이 그 프로세스에 전달되지 않는다. git은 자격 증명 도우미가 토큰 환경 변수를 읽을 수 있어 환경 전체로 실행된다(`gitops/service.py`). 조회(`GET /api/secrets`)는 설정 여부, 출처(`store`: 이 파일, `environment`: 프로세스 환경), 12자 이상인 값의 마지막 4자만 돌려주고 값은 돌려주지 않는다.
-  - 같은 이름의 환경 변수가 이미 있어도 파일에 저장한 값이 우선한다(대시보드가 '저장됨'으로 표시하는 값이 실제로 쓰이는 값이다). 환경 변수 값으로 돌아가려면 저장된 값을 삭제한다. 삭제는 프로세스가 시작할 때 덮어쓰기 전에 기억해 둔 값을 되돌린다. 파일이 손상되어 읽을 수 없으면 CLI는 경로가 담긴 한 줄 오류로 끝나고, 데스크톱 앱은 앱 패널과 'API 키·토큰'에 표시한 채 계속 실행된다. 그 화면의 '깨진 파일 치우기'(`POST /api/secrets {reset: true}`)가 파일을 `secrets.yaml.broken-<시각>`으로 옮겨 빈 저장소로 계속하게 하며, 밖에서 파일을 고치면 다음 상태 조회에서 다시 읽어 반영한다.
+  - 같은 이름의 환경 변수가 이미 있어도 파일에 저장한 값이 우선한다(대시보드가 '저장됨'으로 표시하는 값이 실제로 쓰이는 값이다). 환경 변수 값으로 돌아가려면 저장된 값을 삭제한다. 삭제는 프로세스가 시작할 때 덮어쓰기 전에 기억해 둔 값을 되돌린다. 파일이 손상되어 읽을 수 없으면 데스크톱 앱은 앱 패널과 'API 키·토큰'에 표시한 채 계속 실행된다. 그 화면의 '깨진 파일 치우기'(`POST /api/secrets {reset: true}`)가 파일을 `secrets.yaml.broken-<시각>`으로 옮겨 빈 저장소로 계속하게 하며, 밖에서 파일을 수정하면 다음 상태 조회에서 다시 읽어 반영한다.
   - 손으로 편집한 파일에서 이름이 비밀값 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함, 대문자·숫자·`_`)에 맞지 않는 항목(`PATH`, `LD_PRELOAD` 등)은 내보내지 않고 다음 저장 때 삭제한다. 값이 따옴표 없는 숫자나 `yes`처럼 문자열이 아닌 항목은 내보내지 않지만 파일에는 그대로 보존하고, 'API 키·토큰' 화면 상단에 그 항목을 표시한다(따옴표를 붙이거나 화면에서 값을 다시 저장하면 해소된다).
   - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 `os.chmod`가 읽기 전용 플래그만 바꾸고 소유자 전용 권한 비트를 적용하지 못하므로(출처 R21) 사용자 프로필 폴더의 ACL에 의존한다.
   - 실행 중인 런타임의 LLM 프로바이더 목록은 시작 시점에 만들어지므로, 키를 새로 저장한 뒤에는 런타임을 재시작해야 그 프로바이더가 쓰인다.

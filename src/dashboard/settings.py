@@ -40,17 +40,11 @@ _LABELS: dict[str, tuple[str, str]] = {
     "messenger.file.mirror.branch": ("미러 브랜치", "adw/<이름>; run id 모양의 이름은 불가"),
     "messenger.file.mirror.interval_seconds": ("동기화 간격(초)", "최소 10"),
     "messenger.file.mirror.push_branches": ("adw/* 브랜치도 push", "끄면 원장 브랜치만 push한다"),
-    "dashboard": ("대시보드", ""),
-    "dashboard.enabled": ("adw serve에서도 제공", "true이면 adw serve가 대시보드를 함께 띄운다"),
-    "dashboard.host": ("바인드 주소", "인증이 없으므로 127.0.0.1을 유지한다"),
-    "dashboard.port": ("포트", ""),
-    "dashboard.allowed_hosts": ("허용 Host 헤더", "네트워크 바인드(0.0.0.0)에서 브라우저가 쓰는 주소. 한 줄에 하나"),
-    "dashboard.token_env": ("조치 토큰 변수", "네트워크 바인드에서 run 시작·답변·취소가 요구하는 X-ADW-Token 값을 담는 환경 변수. 변수가 없으면 네트워크에서는 조회만 가능"),
     "models": ("모델", ""),
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
     "models.strategy": ("하위 계층 선택 전략", "cost_efficient | balanced | quality_first"),
-    "models.catalog_path": ("추가 카탈로그 경로", "adw models sync 결과와 운영자 점수(프로젝트 상대 경로)"),
+    "models.catalog_path": ("추가 카탈로그 경로", "모델 화면의 동기화 결과와 운영자 점수(프로젝트 상대 경로)"),
     "models.providers": ("프로바이더", "kind가 claude_code이면 API 키 대신 claude CLI 로그인을 쓴다. 기본 프로바이더(anthropic, openai, gemini)는 항상 존재하며 키가 없으면 쓰이지 않는다"),
     "models.providers.*.kind": ("종류", "anthropic | claude_code | openai_compat | gemini"),
     "models.providers.*.api_key_env": ("API 키 환경 변수", "값은 'API 키·토큰'에서 저장한다. 인증 없는 로컬 서버는 비운다"),
@@ -239,8 +233,7 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     key could never be entered from the dashboard (the row would have to be hidden and the runtime would
     fail for a missing token). Reported per field so the form marks the right input."""
     errors = []
-    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env),
-              ("dashboard.token_env", cfg.dashboard.token_env)]
+    fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
     fields += [(f"models.providers.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
                if p.api_key_env and p.kind != KIND_CLAUDE_CODE]
     for loc, name in fields:

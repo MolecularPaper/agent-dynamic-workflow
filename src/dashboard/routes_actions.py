@@ -40,7 +40,11 @@ class ActionRoutes:
         text = str(body.get("text", "")).strip()
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
-        budget = body.get("budget_usd")
+        asked_budget = body.get("budget_usd")
+        try:
+            budget = float(asked_budget) if asked_budget else None
+        except (TypeError, ValueError):  # a list or a word: refused here, before the run is read
+            return web.json_response({"error": "budget_usd must be a number"}, status=400)
         run = await self._run_list.existing(request)
         # The form was drawn from an earlier poll. If the question has been answered meanwhile (e.g. on
         # Discord) the answer would be dropped silently, and if another question opened since, it would
@@ -52,15 +56,15 @@ class ActionRoutes:
         if asked and asked != questions[-1].id:
             return web.json_response({"error": f"question {asked} is no longer the open question of run {run} "
                                                "(answered elsewhere, and another question is open now)"}, status=409)
-        return web.json_response({"result": await self._context.rt.answer(run, text, float(budget) if budget else None)})
+        return web.json_response({"result": await self._context.rt.answer(run, text, budget)})
 
     async def cancel(self, request: web.Request) -> web.Response:
         return web.json_response({"result": await self._context.rt.cancel(await self._run_list.existing(request))})
 
     async def resume(self, request: web.Request) -> web.Response:
         if not self._context.live:
-            return web.json_response({"error": "resume needs the process that runs the agents: use "
-                                               "/adw resume in Discord while `adw serve` runs, or `adw resume`"},
+            return web.json_response({"error": "resume needs the process that runs the agents: use its "
+                                               "dashboard, or /adw resume in Discord"},
                                      status=409)
         # {"lift_usage_limit": true}: the operator knows that the plan's limit is gone before the time the provider
         # gave; without it a usage-limit pause stays (its reset time is the provider's)
@@ -71,7 +75,8 @@ class ActionRoutes:
     async def redeliver(self, request: web.Request) -> web.Response:
         """Give the run's undeliverable messages (or the one named by ``message_id``) a new set of attempts."""
         if not self._context.live:
-            return web.json_response({"error": "redelivery needs the process that runs the agents (`adw serve`)"},
+            return web.json_response({"error": "redelivery needs the process that runs the agents: use its "
+                                               "dashboard"},
                                      status=409)
         body = await json_object(request) if request.can_read_body else {}
         message_id = str(body.get("message_id") or "").strip() or None

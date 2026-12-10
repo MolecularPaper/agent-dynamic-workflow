@@ -197,6 +197,22 @@ async def test_a_thread_archived_after_the_scan_is_still_found():
     assert len(scans) == 2  # rescanned only for the thread that was active at the first scan
 
 
+async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
+    from src.errors import SetupError
+    from src.messaging.discord_transport import DiscordMessenger
+
+    with pytest.raises(SetupError, match="messenger.discord.guild_id must be configured"):
+        DiscordMessenger(DiscordConfig())
+    monkeypatch.delenv("ADW_TEST_TOKEN", raising=False)
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"))
+
+    async def handler(stored):
+        return None
+
+    with pytest.raises(SetupError, match="environment variable ADW_TEST_TOKEN is not set"):
+        await messenger.start(handler)
+
+
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
@@ -275,7 +291,7 @@ def test_the_command_tree_reports_errors():
 
 
 def test_an_observe_only_messenger_registers_no_slash_commands():
-    """`adw dashboard`/`adw status` share the bot token with `adw serve`: Discord delivers interactions to
+    """An observing process shares the bot token with the serving one: Discord delivers interactions to
     both gateway sessions, so only the serving process may own the /adw commands."""
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger

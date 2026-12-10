@@ -104,6 +104,8 @@
               // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
               browse: null, modeChoice: null,
+              // model screen: the last answer of each button, kept until the screen is left, and a request in flight
+              modelCheck: null, modelSync: null, modelBusy: false,
               refresh: false };  // the next load() forces a messenger rescan of the run list first
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -112,23 +114,12 @@
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
   const chip = (state, provider) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
 
-  // A dashboard bound to the network needs the operator's token (dashboard.token_env) for every action; the
-  // page asks for it once per tab when the server answers 403 token_required and keeps it in sessionStorage.
-  const token = { get: () => { try { return sessionStorage.getItem("adw-token") || ""; } catch (e) { return ""; } },
-                  set: (v) => { try { sessionStorage.setItem("adw-token", v); } catch (e) { /* private window */ } } };
-  async function api(path, body, retried) {
+  async function api(path, body) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
-    if (body && token.get()) opts.headers["X-ADW-Token"] = token.get();
     const res = await fetch(path, opts);
     let json = {};
     try { json = await res.json(); } catch (e) { json = { error: `${res.statusText || res.status}: 응답을 JSON으로 읽을 수 없습니다 (${e.message})` }; if (res.ok) throw new Error(json.error); }
-    if (!res.ok) {
-      if (res.status === 403 && json.token_required && !retried) {
-        const t = prompt("이 대시보드는 네트워크에서 열려 있어 조치에 토큰이 필요합니다. 서버의 ADW_DASHBOARD_TOKEN 값을 입력하세요.");
-        if (t) { token.set(t.trim()); return api(path, body, true); }
-      }
-      const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err;
-    }
+    if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
     return json;
   }
   const safeUrl = (u) => /^https?:\/\//i.test(String(u || "")) ? esc(u) : "";  // href sinks take web URLs only
@@ -145,6 +136,7 @@
     let run = null;
     if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
     S.run = run;
+    if (S.route !== "models") dropModelResults();
   }
 
   // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
@@ -163,7 +155,7 @@
       // model endpoints answer 409, so only the app panel and the settings pages are fetched.
       S.app = await api("/api/app/status");
       const running = S.app.runtime.running;
-      if (!running) { S.overview = null; S.detail = null; }
+      if (!running) { S.overview = null; S.detail = null; dropModelResults(); }
       if (running && (S.route === "overview" || S.route === "runs")) {
         if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
         S.overview = await api("/api/overview");
@@ -184,6 +176,8 @@
     render();
   }
   const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
+  // The check and the sync describe the runtime that answered them: they go with the screen and with that runtime.
+  const dropModelResults = () => { S.modelCheck = null; S.modelSync = null; };
 
   function editing() {
     const el = document.activeElement;
@@ -244,7 +238,7 @@
       ${h.ledger_mirror ? `<dt>원장 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
       <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
       <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
-      : `<p class="muted">이 대시보드는 메신저 이력과 git만 관찰합니다(에이전트는 <code>adw serve</code>가 처리). 메일박스·처리 중 메시지는 <code>adw serve</code>의 <code>dashboard.enabled: true</code>에서 보입니다.</p>`;
+      : `<p class="muted">이 프로그램은 관찰 전용 방식이므로 메신저 이력과 git만 읽습니다(에이전트는 에이전트 실행 방식의 다른 프로그램이 처리). 메일박스와 처리 중 메시지는 run을 처리하는 프로그램의 화면에 표시됩니다.</p>`;
     const providers = o.config.models.providers.map((p) => `<span class="chip ${p.available ? "ok" : "muted"}">${esc(p.name)} ${p.available ? "사용 가능" : "키 없음"}</span>`).join(" ");
     return `<div class="grid">${cards}</div>
       <div class="two">
@@ -338,9 +332,32 @@
       <h3>변경 이력</h3>${o.history.length ? "<ul>" + o.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}</section>`;
   }
 
+  function modelCheckResult() {
+    const c = S.modelCheck; if (!c) return "";
+    const org = c.from_registry ? `<code>${esc(c.ref)}</code>의 레지스트리` : "기본 조직(레지스트리 없음)";
+    const list = (title, rows) => rows.length ? `<h3>${title}</h3><ul>${rows.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "";
+    const head = c.error ? `배정 불가: ${esc(c.error)}`
+      : `${c.ok ? "계층 위반 없음" : `계층 위반 ${c.problems.length}건`} · 대상 ${org} · 사용 가능한 프로바이더 ${esc(c.available.join(", "))} · 배정 ${c.changes.length}건`;
+    return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list("계층 위반", c.problems) +
+      list("배정한 모델(점검에만 사용하며 저장하지 않습니다)", c.changes);
+  }
+
+  function modelSyncResult() {
+    const y = S.modelSync; if (!y) return "";
+    const errors = Object.entries(y.errors);
+    return `<div class="msg ok" id="models-sync-result">카탈로그 파일 <code>${esc(y.path)}</code>에 모델 ${y.added.length}개를 추가했습니다.${y.restart_required
+        ? " 추가한 모델은 런타임을 재시작한 뒤 아래 표에 미평가로 표시됩니다. 배정에 사용하려면 이 파일에 performance_score, price_in, price_out, context를 적으세요." : ""}</div>` +
+      (y.added.length ? `<ul>${y.added.map((a) => `<li><code>${esc(a.id)}</code> (${esc(a.provider)})</li>`).join("")}</ul>` : "") +
+      (errors.length ? `<div class="msg err" id="models-sync-errors">모델 목록을 받지 못한 프로바이더: ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
+  }
+
   function renderModels() {
     const m = S.models; if (!m) return "";
+    const busy = S.modelBusy ? "disabled" : "";
     return `<section class="panel"><h2>모델 카탈로그 <span class="muted">Management <code>${esc(m.management_model)}</code> · 전략 ${esc(m.strategy)}</span></h2>
+      <div class="toolbar"><button id="models-check" ${busy}>모델 배정 점검</button><button id="models-sync" ${busy}>프로바이더 모델 동기화</button>
+        <span class="muted">점검은 조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인하며 아무것도 저장하지 않습니다. 동기화는 프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가합니다.</span></div>
+      ${modelCheckResult()}${modelSyncResult()}
       <table><thead><tr><th>모델</th><th>프로바이더</th><th>상태</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th><th>기능</th><th>도메인</th></tr></thead><tbody>` +
       m.models.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.provider)}</td><td><span class="chip ${r.available ? "ok" : "muted"}">${r.available ? "사용 가능" : "키 없음"}</span></td>
         <td class="num">${r.score ?? '<span class="muted">미평가</span>'}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
@@ -350,13 +367,14 @@
   function runtimeChip() {
     const a = S.app; if (!a) return "";
     const r = a.runtime;
-    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 adw serve가 처리)</span>';
+    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 다른 프로그램이 처리)</span>';
     const [label, cls] = RT_LABEL[r.state] || [r.state, ""];
     return `<span class="chip ${cls}">${esc(label)}</span>`;
   }
 
-  // Desktop application panel: project folder, runtime start/stop. In `adw serve --dashboard` / `adw dashboard`
-  // the same panel only shows the fixed project and state (the API answers 409 to its actions).
+  // Desktop application panel: project folder, runtime start/stop. A server without the application's controller
+  // (the tests) reports `desktop: false`: the panel only shows its fixed project and state (the API answers 409
+  // to the panel's actions).
   function renderApp() {
     const a = S.app; if (!a) return "";
     const r = a.runtime, desktop = a.desktop, busy = r.state === "starting" || r.state === "stopping";
@@ -370,7 +388,7 @@
         <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
     const controls = desktop ? `<div class="row2" style="margin-top:6px"><label>실행 방식 <select id="rt-mode" ${busy ? "disabled" : ""}>
           <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행(이 프로그램이 run을 처리)</option>
-          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(다른 adw serve가 처리)</option></select></label>
+          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(에이전트 실행 방식의 다른 프로그램이 run을 처리)</option></select></label>
         ${r.running ? `<button id="rt-stop" class="danger" ${busy ? "disabled" : ""}>런타임 중지</button><button id="rt-restart" ${busy ? "disabled" : ""}>재시작</button>`
                     : `<button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>런타임 시작</button>`}</div>` : "";
     const steps = !r.running && desktop ? `<ol class="steps muted">
@@ -427,7 +445,7 @@
       ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
       ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
       <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button>
-        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다(대시보드 주소·포트는 다음 실행부터)." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
+        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
     const sections = st.form.map((sec) => `<section class="panel"><h2>${esc(sec.label)}${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
       ${sec.help ? `<p class="muted">${esc(sec.help)}</p>` : ""}<div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
     return head + renderSecrets() + sections;
@@ -487,7 +505,7 @@
                                                    b.dataset.message ? { message_id: b.dataset.message } : {}));
     }));
     document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
-    bindApp(); bindSettings();
+    bindApp(); bindModels(); bindSettings();
     const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
     const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
   }
@@ -516,6 +534,22 @@
     try { S.browse = await api("/api/app/browse?path=" + encodeURIComponent(path || "")); S.error = null; }
     catch (e) { S.error = `폴더 탐색 실패: ${e.message}`; }
     render();
+  }
+
+  // One request of the model screen at a time; its answer is dropped if the operator left the screen meanwhile.
+  async function modelAction(key, label, request) {
+    S.notice = null; S.error = null; S[key] = null; S.modelBusy = true; render();
+    try { const r = await request(); if (S.route === "models") S[key] = r; }
+    catch (e) { S.error = `${label} 실패: ${e.message}`; }
+    S.modelBusy = false; render();
+  }
+  function bindModels() {
+    const check = $("#models-check"); if (check) check.addEventListener("click", () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")));
+    const sync = $("#models-sync");
+    if (sync) sync.addEventListener("click", () => {
+      if (!confirm("프로바이더에 모델 목록을 요청하고, 카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록합니다.\n파일을 다시 기록하면 파일의 주석은 유지되지 않습니다. 계속합니까?")) return;
+      modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
+    });
   }
 
   function bindSettings() {

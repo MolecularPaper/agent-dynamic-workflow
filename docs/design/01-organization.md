@@ -57,7 +57,7 @@
   - Management 모델은 kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델이어야 한다. 프로바이더 이름이 아니라 `models.providers.<name>.kind`로 판정하므로, 이름이 `anthropic`이어도 `kind: openai_compat`이면 `ModelRouter` 생성 단계에서 `SetupError`로 거부한다.
   - Department 에이전트의 점수는 Management 모델 점수보다 낮아야 한다.
   - Team 에이전트의 점수는 소속 Department Manager의 점수보다 낮아야 한다. Manager가 Division을 겸임하면 Management 점수보다 낮아야 한다.
-- 예시(Anthropic 키만 있는 경우, `adw models check` 실제 출력)
+- 예시(Anthropic 키만 있는 경우. 삭제한 CLI 명령 `adw models check`의 당시 출력이며, 현재는 대시보드 모델 화면의 '모델 배정 점검'으로 확인한다)
   - Director, Division: `claude-opus-5-5`(96)
   - Manager: `claude-sonnet-5`(85)
   - Planner: `claude-haiku-4-5`(70)

@@ -76,8 +76,8 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
 
 def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None, *,
                   require_providers: bool = True):
-    """``require_providers=False`` builds a runtime that only reads and posts messages (the standalone
-    dashboard): no LLM key or Docker is needed, and its handlers must not be started."""
+    """``require_providers=False`` builds a runtime that only reads and posts messages (the observe mode of
+    the desktop application): no LLM key or Docker is needed, and its handlers must not be started."""
     from src.orchestration.runtime import Runtime
 
     cfg = cfg or AdwConfig.load(project_root)
@@ -134,8 +134,7 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
 def build_app(project_root: Path, messenger: Messenger, cfg: AdwConfig, *, serve: bool):
     """The runtime of a process, bound to its messenger. With ``serve`` it runs agents and receives the
     commands the messenger takes from the user. Without it the runtime only reads and posts messages (the
-    standalone dashboard, the observe mode of the desktop application): no command reaches it and its
-    handlers must not be started."""
+    observe mode of the desktop application): no command reaches it and its handlers must not be started."""
     runtime = build_runtime(project_root, messenger, cfg, require_providers=serve)
     messenger.commands = runtime if serve else None
     return runtime

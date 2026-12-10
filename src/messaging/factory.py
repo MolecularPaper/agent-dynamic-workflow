@@ -1,7 +1,7 @@
 """Build the messenger named by ``messenger.type`` in the configuration.
 
 The transports are imported lazily: ``discord.py`` is only loaded when a Discord messenger is asked for, so
-message-free commands and the tests stay fast and free of the gateway dependency.
+the tests and a project on another messenger stay fast and free of the gateway dependency.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from src.messaging.base import CommandSink, Messenger
 def build_messenger(cfg: AdwConfig, *, commands: CommandSink | None = None, observe_only: bool = False,
                     project_root: Path | None = None) -> Messenger:
     """``observe_only`` builds a transport that reads and posts but registers no user commands: for a second
-    process (``adw status``, ``adw cancel``, the dashboard in observe mode) beside a serving runtime.
+    process (the desktop application in observe mode) beside a serving runtime.
     ``commands`` is the runtime that serves user commands; it may also be assigned to
-    ``messenger.commands`` after construction, as the CLI does once the runtime exists. ``project_root``
+    ``messenger.commands`` after construction, as ``build_app`` does once the runtime exists. ``project_root``
     resolves the file messenger's relative ``messenger.file.dir`` and its default ``<project>`` name."""
     kind = cfg.messenger.type
     if kind == MESSENGER_DISCORD:

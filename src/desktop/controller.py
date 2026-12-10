@@ -1,9 +1,9 @@
 """State of the desktop application: the selected project, the runtime running inside the process,
 and the operations the dashboard's app panel offers (choose a project, start or stop the runtime).
 
-The controller owns nothing the CLI does not: it calls the same ``init``, ``build_runtime`` and
-``DashboardServer`` code paths, so a project set up in the app is a normal ADW project and the other
-way round. Its only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
+The controller builds the runtime with ``init_project``, ``build_messenger`` and ``build_app``, the code
+paths of every ADW process, so a project set up in the app holds nothing but the files in its ``.adw``
+directory. The controller's only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
 runtime at launch).
 """
 
@@ -27,13 +27,24 @@ from src.secrets import SecretStore, load_config
 
 log = logging.getLogger(__name__)
 SERVE = "serve"  # mode: agents run in this process
-OBSERVE = "observe"  # mode: only read and post messages (agents run in `adw serve`)
+OBSERVE = "observe"  # mode: only read and post messages (agents run in another process, in serve mode)
 _MODES = (SERVE, OBSERVE)
 STOPPED = "stopped"  # states of the runtime, as the page reads them from the status
 _STARTING = "starting"
 RUNNING = "running"
 _STOPPING = "stopping"
 _ERROR = "error"
+
+
+def _directory(path: Path) -> Path:
+    """``path`` resolved, when it is a directory this user may examine (ValueError otherwise)."""
+    try:
+        found = path.is_dir()
+    except OSError as exc:  # below a folder this user may not enter: only "not found" is answered False
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    if not found:
+        raise ValueError(f"{path} is not a directory")
+    return path.resolve()
 
 
 class AppController:
@@ -125,10 +136,7 @@ class AppController:
 
     # ------------------------------------------------------------------ project
     async def open_project(self, path: str) -> dict[str, Any]:
-        root = Path(path).expanduser()
-        if not root.is_dir():
-            raise ValueError(f"{root} is not a directory")
-        root = root.resolve()
+        root = _directory(Path(path).expanduser())
         if not is_git_root(root):
             raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
         if self.runtime is not None or self.state == _STARTING:
@@ -268,18 +276,19 @@ class AppController:
         if os.name == "nt" and path == "/":
             drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").exists()]
             return {"path": "/", "parent": None, "entries": [{"name": d, "path": d, "git": False} for d in drives]}
-        if not base.is_dir():
-            raise ValueError(f"{base} is not a directory")
-        base = base.resolve()
+        base = _directory(base)
         entries = []
         try:
             children = sorted(base.iterdir(), key=lambda p: p.name.lower())
         except OSError as exc:
             raise ValueError(f"cannot list {base}: {exc}") from exc
         for child in children:
-            if child.name.startswith(".") or not child.is_dir():
+            try:
+                listed = not child.name.startswith(".") and child.is_dir()
+            except OSError:  # an entry this user may not examine is not offered
                 continue
-            entries.append({"name": child.name, "path": str(child), "git": is_git_root(child)})
+            if listed:
+                entries.append({"name": child.name, "path": str(child), "git": is_git_root(child)})
         parent = str(base.parent) if base.parent != base else ("/" if os.name == "nt" else None)
         return {"path": str(base), "parent": parent, "git": is_git_root(base), "entries": entries}
 
