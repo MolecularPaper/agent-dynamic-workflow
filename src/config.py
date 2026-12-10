@@ -81,6 +81,8 @@ class ModelsConfig(BaseModel):
 
 
 class WorkflowConfig(BaseModel):
+    # Review loop limits: FEEDBACK rounds per attempt (conflict rounds are counted the same way, separately)
+    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop).
     max_feedback_rounds: int = Field(default=3, ge=0)
     max_rejects: int = Field(default=2, ge=0)
     max_agent_turns: int = Field(default=40, ge=1)
@@ -134,6 +136,14 @@ class WorkflowConfig(BaseModel):
     def accepts_at_review_limit(self) -> bool:
         """True when a reviewer out of feedback rounds accepts the work instead of asking its superior."""
         return self.review_limit_action == "accept"
+
+    def feedback_rounds_spent(self, rounds: int) -> bool:
+        """True when ``rounds`` FEEDBACK (or conflict) rounds reach ``max_feedback_rounds``; never when it is 0."""
+        return 0 < self.max_feedback_rounds <= rounds
+
+    def rejects_spent(self, rejects: int) -> bool:
+        """True when ``rejects`` REJECTs reach ``max_rejects``; never when it is 0."""
+        return 0 < self.max_rejects <= rejects
 
 
 GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
