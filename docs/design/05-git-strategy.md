@@ -37,7 +37,7 @@
 | Department → 작업용 | Division의 `can_merge` 사전 확인 | `REVIEW(FEEDBACK, conflict.sync_ref=작업용 브랜치)`를 보낸다. Manager, Leader를 거쳐 동기화 과제를 만든다. |
 
 - `can_merge`는 `merge`와 같은 `_merge_tree`를 쓰므로 같은 입력에 같은 답을 준다. merge-tree 자체가 실패하면(손상된 객체 등) "병합 가능"이 아니라 `GitError`로 끝나므로 검토 턴을 소모하지 않는다(`tests/integration/test_quality_regressions.py`).
-- 충돌 FEEDBACK은 품질 검토 라운드(`max_feedback_rounds`)에 포함되지 않지만 별도로 센다(`RunView.review_rounds(conflicts=True)`). 같은 work item에 `max_feedback_rounds`회의 충돌 FEEDBACK이 나간 뒤에도 병합할 수 없으면(다른 브랜치가 계속 먼저 병합되는 경합 등) 검토자는 충돌 FEEDBACK 대신 REJECT와 ESCALATION(Manager → `log`, Division → Director)을 보낸다. 제출 브랜치는 상위 브랜치로 리셋되고 작업지시가 다시 내려가므로 예산이 소진될 때까지 동기화를 반복하지 않는다(`AgentHandler.conflict_review`, `tests/integration/test_review_followups.py`).
+- 충돌 FEEDBACK은 품질 검토 라운드(`max_feedback_rounds`)에 포함되지 않지만 별도로 센다(`RunView.review_rounds(conflicts=True)`). 같은 work item에 `max_feedback_rounds`회의 충돌 FEEDBACK이 나간 뒤에도 병합할 수 없으면(다른 브랜치가 계속 먼저 병합되는 경합 등) 검토자는 충돌 FEEDBACK 대신 REJECT와 ESCALATION(Manager → `log`, Division → Director)을 보낸다. 제출 브랜치는 상위 브랜치로 리셋되고 작업지시가 다시 내려가므로 예산이 소진될 때까지 동기화를 반복하지 않는다(`AgentHandler.conflict_review`, `tests/integration/test_review_followups.py`). `max_feedback_rounds`가 0이면 충돌 라운드에도 상한이 없어 충돌 FEEDBACK을 계속 보낸다(03 문서 5절).
 - 동기화 과제에서는 sync_ref를 Worker 브랜치에 병합하므로, 이후 상향 병합이 충돌 없이 진행된다.
 - Worker 제출 시 해당 파일에 충돌 마커(`<<<<<<<`, `=======`, `>>>>>>>`)가 남아 있으면 제출을 거부한다(`files_with_markers`).
 - 모든 파일 수정은 Worker가 한다. Runtime은 `git merge`를 실행해 충돌 마커를 남기는 일까지만 한다.
