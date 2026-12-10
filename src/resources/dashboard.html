@@ -96,6 +96,7 @@
 <script>
 (() => {
   const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
+  const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
   const RT_LABEL = { stopped: ["런타임 중지", "muted"], starting: ["런타임 시작 중…", "warn"], stopping: ["런타임 중지 중…", "warn"],
                      error: ["런타임 오류", "bad"] };
   // state -> [label, chip class, tooltip]
@@ -166,6 +167,9 @@
       S.app = await api("/api/app/status");
       const running = S.app.runtime.running;
       if (!running) { S.overview = null; S.detail = null; dropModelResults(); }
+      // The address of a runtime screen leads to the overview once no runtime is running, so that a later start
+      // does not move the operator away from the screen the start button is on.
+      if (!running && RUNTIME_ROUTES.includes(S.route)) { history.replaceState(null, "", "#/overview"); parseRoute(); }
       if (running && (S.route === "overview" || S.route === "runs")) {
         if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
         S.overview = await api("/api/overview");
@@ -202,14 +206,18 @@
     $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : (a && a.project ? `프로젝트 ${a.project}` : "");
     $("#hdr-live").innerHTML = runtimeChip();
     $("#hdr-time").textContent = o ? `갱신 ${o.generated_at.replace("T", " ")}` : "";
-    $("#nav").innerHTML = ROUTES.map(([r, l]) => `<a href="#/${r}" class="${S.route === r ? "active" : ""}">${l}</a>`).join("");
+    const running = !!(a && a.runtime.running);
+    // Without a running runtime the run, org and model screens have nothing to show: their menu entries are
+    // hidden and their addresses show the overview.
+    const routes = running ? ROUTES : ROUTES.filter(([r]) => !RUNTIME_ROUTES.includes(r));
+    const route = routes.some(([r]) => r === S.route) ? S.route : "overview";
+    $("#nav").innerHTML = routes.map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${l}</a>`).join("");
     let html = "";
     if (S.error) html += `<div class="msg err">오류: ${esc(S.error)}</div>`;
     if (S.notice) html += `<div class="msg ok">${esc(S.notice)}</div>`;
-    const running = a && a.runtime.running;
-    if (S.route === "settings") html += renderSettings();
-    else if (!running) html += renderApp() + (a ? '<p class="muted">런타임이 실행 중이 아니므로 run·조직·모델 화면은 비어 있습니다. 위 패널에서 프로젝트를 열고 런타임을 시작하세요. 설정과 API 키는 <a href="#/settings">설정</a>에서 관리합니다.</p>' : "");
-    else html += (S.route === "overview" ? renderApp() : "") + { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels }[S.route]();
+    if (route === "settings") html += renderSettings();
+    else if (!running) html += renderApp();
+    else html += (route === "overview" ? renderApp() : "") + { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels }[route]();
     $("#main").innerHTML = html;
     document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined) el.value = v; });
     bind();
