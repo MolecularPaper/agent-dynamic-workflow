@@ -671,7 +671,13 @@
 
   // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the
   // new run's detail is being fetched, which takes seconds for a run whose history is not loaded yet.
-  window.addEventListener("hashchange", () => { parseRoute(); render(); load(); });
+  // Another entry of the settings menu is another part of the form that is already loaded: it is drawn without a
+  // request, so no response redraws the form a moment later under a field the operator has started to fill in.
+  window.addEventListener("hashchange", () => {
+    const within = S.route === "settings" && !!S.settings;
+    parseRoute(); render();
+    if (!(within && S.route === "settings")) load();
+  });
   setInterval(() => { if ($("#auto").checked && !editing()) load(); }, 5000);
   parseRoute(); load();
 })();
