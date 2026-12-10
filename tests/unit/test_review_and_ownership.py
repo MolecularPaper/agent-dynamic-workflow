@@ -18,6 +18,7 @@ from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
 from src.gitops import naming
 from src.orchestration.dag import join_contracts
+from src.orchestration.director import planned_checks
 from src.orchestration.ownership import (
     normalize_path,
     ownership_problem,
@@ -896,6 +897,64 @@ async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_repor
     report = view.last(MsgType.FINAL_REPORT)
     assert report is not None and report.payload["checks_passed"] is False and report.payload["checks"][0]["exit_code"] == 1
     assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 2
+
+
+async def test_the_director_names_the_final_checks_and_a_command_a_worker_cannot_run_is_sent_back(repo):
+    def dispatch(request, step):
+        orders = [{"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]
+        if step == 0:
+            return [("submit", {"work_orders": orders, "check_commands": [
+                "python3 -c pass", "make test", "python3 -c pass && rm -rf build", "python3 -c 'unbalanced"]})]
+        problem = request.messages[-1].content
+        assert "check_commands must be single commands without shell operators" in problem and "['python3 -c']" in problem
+        assert "not accepted: ['make test', 'python3 -c pass && rm -rf build', \"python3 -c 'unbalanced\"]" in problem
+        return [("submit", {"work_orders": orders, "check_commands": ["python3 -c pass", "python3 -c pass"]})]
+
+    script = Script(director_dispatch=dispatch)
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.tools.allowed_commands = ["python3 -c"]
+    assessment = Envelope(run=run, type=MsgType.ORG_ASSESSMENT, sender="hr", to="director", payload={"sufficient": True})
+    await rt.handlers["director"].on_org_assessment(assessment)
+    assert "## Final checks" in script.prompts["director_dispatch"]
+    assert "begins with one of ['python3 -c']" in script.prompts["director_dispatch"]
+    plan = (await view_of(messenger, run)).last(MsgType.DISPATCH_PLAN)
+    assert plan.payload["check_commands"] == ["python3 -c pass"]  # recorded once, with the plan
+    assert [w["id"] for w in plan.payload["work_orders"]] == ["W1"]
+
+
+def test_the_final_checks_of_a_run_are_those_of_its_dispatch_plan():
+    def view(*payloads) -> RunView:
+        return RunView(StoredMessage(envelope=_env(MsgType.DISPATCH_PLAN, "director", "log", None, **p), message_id=str(i))
+                       for i, p in enumerate(payloads))
+
+    follow_up, fix = {"work_orders": []}, {"work_orders": [], "kind": "check_fix"}
+    assert planned_checks(view({"work_orders": [], "check_commands": ["pytest -q"]}, follow_up, fix)) == ["pytest -q"]
+    assert planned_checks(view({"work_orders": [], "check_commands": []}, follow_up)) == []
+    assert planned_checks(view(follow_up)) == []  # a plan recorded before the plans carried the commands
+    assert planned_checks(view()) == []
+
+
+async def test_a_final_check_that_cannot_be_run_is_reported_and_no_fix_is_ordered_for_it(repo):
+    script = Script(director_final={"title": "t", "summary": "Not verified.", "details": "d", "risks": []})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    # the allow-list was narrowed after the plan was taken, and one allowed program is not installed
+    rt.cfg.tools.allowed_commands = ["true", "adw-no-such-program"]
+    head = ctx.org.division_head("engineering")
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={
+        "check_commands": ["true", "make test", "adw-no-such-program --version"],
+        "work_orders": [{"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]})
+    await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W1", payload={"verdict": "APPROVE", "comments": "ok"})
+    await rt.handlers["director"].schedule(ctx)
+    view = await view_of(messenger, run)
+    report = view.last(MsgType.FINAL_REPORT)
+    assert report is not None and report.payload["checks_passed"] is False
+    passed, refused, missing = report.payload["checks"]
+    assert (passed["command"], passed["exit_code"]) == ("true", 0)
+    assert refused["exit_code"] is None and refused["output"].startswith("not run: command not in the allow-list")
+    assert missing["exit_code"] is None and missing["output"].startswith("not run: ")
+    assert "not run: command not in the allow-list" in script.prompts["director_final"]
+    assert [p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"] == []
 
 
 async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_division_exists(repo):
