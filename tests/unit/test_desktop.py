@@ -391,6 +391,27 @@ def test_the_folder_browser_lists_a_directory_that_holds_folders_the_user_may_no
     assert [(e["name"], e["git"]) for e in listing["entries"]] == [("locked", False), ("plain", False), ("repo", True)]
 
 
+async def test_a_typed_path_below_a_folder_the_user_may_not_enter_is_a_request_error(tmp_path, monkeypatch):
+    """`Path.is_dir` re-raises "permission denied" for a path below a folder this user may not enter. Typed
+    into the folder browser or the project field, such a path was answered with a 500 instead of the 400 of a
+    path that is not a directory."""
+    is_dir = Path.is_dir
+
+    def guarded_is_dir(self, **kwargs):
+        if "locked" in self.parts:
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_dir(self, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", guarded_is_dir)
+    typed = tmp_path / "locked" / "project"
+    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+        AppController.browse(str(typed))
+    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+        await AppController(state_path=tmp_path / "desktop.json").open_project(str(typed))
+    with pytest.raises(ValueError, match="is not a directory"):
+        AppController.browse(str(tmp_path / "missing"))
+
+
 def test_the_port_option_takes_port_numbers_only(capsys):
     """A value outside 0 to 65535 used to reach the socket and end the program with a traceback."""
     from src.desktop.app import main
