@@ -46,6 +46,19 @@ def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
     return False
 
 
+def allowed_argv(command: str, allowed: list[str]) -> list[str]:
+    """The argv of ``command`` when it may run: a single command without shell operators that begins with an
+    entry of ``allowed``. Raises ``ToolDenied`` otherwise, and ``ValueError`` for quoting that cannot be split.
+    The one rule for every command the runtime runs for an agent: a Worker's ``run_command`` and the final
+    checks the Director names."""
+    if any(c in _FORBIDDEN_CHARS for c in command):
+        raise ToolDenied("shell operators are not allowed; pass a single command")
+    argv = shlex.split(command)
+    if not argv or not _is_allowed(argv, allowed):
+        raise ToolDenied(f"command not in the allow-list: {allowed}")
+    return argv
+
+
 def scrubbed_env() -> dict[str, str]:
     """This process's environment without the variables that hold credentials (``src.secret_names``)."""
     return {k: v for k, v in os.environ.items() if not is_scrubbed(k)}
@@ -196,12 +209,7 @@ def command_runner(cfg: SandboxConfig) -> CommandRunner:
 
 def shell_tools(root: Path, allowed: list[str], timeout: int, runner: CommandRunner = run_argv) -> list[Tool]:
     async def run_command(command: str) -> str:
-        if any(c in _FORBIDDEN_CHARS for c in command):
-            raise ToolDenied("shell operators are not allowed; pass a single command")
-        argv = shlex.split(command)
-        if not argv or not _is_allowed(argv, allowed):
-            raise ToolDenied(f"command not in the allow-list: {allowed}")
-        code, output = await runner(argv, root, timeout)
+        code, output = await runner(allowed_argv(command, allowed), root, timeout)
         return f"exit code {code}\n{output}"
 
     return [Tool("run_command", f"Run an allow-listed command in the repository root. Allowed prefixes: {allowed}",
