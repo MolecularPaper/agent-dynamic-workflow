@@ -64,7 +64,7 @@ ADW는 데스크톱 프로그램으로만 실행한다.
 | 예산 도달 | Director가 `QUESTION(kind=budget)`을 게시하고 run이 멈춘다. `/adw answer text:<답변> budget_usd:<추가액>` 또는 답변 폼의 '추가 예산'으로 예산을 늘리면 이어진다(07 문서 2절) |
 | 현황 | `/adw status` 또는 개요 화면과 실행 화면. 상태 문서는 실행 화면의 '상태 문서' 패널과 `GET /api/runs/{run}`의 `status_markdown`에 있다 |
 | 취소 | `/adw cancel run:<run>` 또는 실행 화면의 'run 취소' |
-| 재개 | 재시작 후에는 자동이다(`workflow.auto_resume`, 06 문서 3절). 수동 재개는 에이전트 실행 방식의 런타임이 실행 중일 때 Discord `/adw resume run:<run id>` 또는 실행 화면의 '미처리 메시지 재전달'로 한다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다(파일 원장은 락으로 두 번째 서빙 프로세스를 거부한다). |
+| 재개 | 재시작 후에는 자동이다(`workflow.auto_resume`, 06 문서 3절). 수동 재개는 에이전트 실행 방식의 런타임이 실행 중일 때 Discord `/adw resume run:<run id>` 또는 실행 화면의 '미처리 메시지 재전달'로 한다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다(메시지 이력 파일은 락으로 두 번째 서빙 프로세스를 거부한다). |
 | 프로바이더 정지 | 플랜 사용량 한도와 일시 오류 쿨다운은 프로바이더별로 걸리고 저절로 풀린다(`STATUS(kind=usage_limit|retry)`로 이력에 기록). 대시보드 개요의 "프로바이더 정지" 행과 run 목록의 상태 칩(`사용량 한도 정지 (anthropic)`, `프로바이더 재시도 대기 (openai)`)으로 본다. `/adw resume`은 쿨다운만 즉시 해제한다 |
 | 조직 조회 | 조직 화면(프로젝트 `HEAD`의 레지스트리). run의 조직은 실행 화면의 '이 run의 조직'에 있고, 다른 ref는 `GET /api/org?ref=adw/<run>/_base`로 조회한다 |
 | 모델 | 모델 화면: 카탈로그 목록, '모델 배정 점검', '프로바이더 모델 동기화'(7절) |
@@ -123,10 +123,27 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 | 실행 방식 | 데이터 원천 | 용도 |
 |---|---|---|
-| 에이전트 실행(`serve`) | 메신저 이력 + git + 이 프로세스의 메일박스·처리 중 메시지·오류·프로바이더별 정지 상태(사용량 한도·재시도 쿨다운)·원장 미러 상태 | 상시 운영. 이 프로세스가 run을 처리한다 |
+| 에이전트 실행(`serve`) | 메신저 이력 + git + 이 프로세스의 메일박스·처리 중 메시지·오류·프로바이더별 정지 상태(사용량 한도·재시도 쿨다운)·이력 미러 상태 | 상시 운영. 이 프로세스가 run을 처리한다 |
 | 관찰 전용(`observe`) | 메신저 이력(관찰 전용 연결) + git | 에이전트 실행 방식의 프로그램이 다른 프로세스나 다른 기기에서 실행 중일 때. LLM 키가 필요 없다. 에이전트는 실행하지 않으므로 재개(미처리 메시지의 재전달, `/api/runs/{run}/resume`)는 불가하다(`/adw resume` 사용). 관찰 전용 연결은 `/adw` slash command를 등록하지 않으므로(같은 봇 토큰의 두 게이트웨이 세션이 같은 인터랙션을 받는다) 명령은 에이전트 실행 방식의 프로세스만 응답한다 |
 
 기본 주소는 `http://127.0.0.1:8765/`이다. 포트는 `adw-desktop --port <번호>`로 지정하며(0은 빈 포트), 지정한 포트를 사용할 수 없으면 빈 포트를 선택한다. 화면은 개요(run 통계, 런타임 상태, 새 run 시작, run 목록), 실행(작업 항목 트리, 에이전트별 사용량, 열린 질문과 답변 폼, 에스컬레이션·오류, 메시지 타임라인, 브랜치·worktree, 상태 문서, run의 조직), 조직(레지스트리 트리와 변경 이력), 모델(카탈로그와 키 유무, 모델 배정 점검, 프로바이더 모델 동기화), 설정(설정 폼과 API 키·토큰)으로 구성되며 5초마다 갱신된다.
+
+화면 구성의 규칙은 다음과 같다(사용자 결정, 2026-12-10, `open-questions.md` 2절 9번과 13번).
+
+- 메뉴: 런타임이 실행 중이 아니면 실행, 조직, 모델 메뉴를 표시하지 않는다.
+  이 세 화면은 런타임의 데이터만 표시하기 때문이다.
+  런타임이 없는 상태에서 세 화면의 주소(`#/runs`, `#/org`, `#/models`)를 열면 개요 화면을 표시하고 주소를 `#/overview`로 바꾼다.
+- 설명: 화면 본문에 설명문을 두지 않는다.
+  값의 의미처럼 조작에 필요한 설명만 툴팁으로 제공하며, 툴팁이 있는 레이블은 점선 밑줄로 표시한다.
+  툴팁은 요소의 `data-tip` 속성을 CSS로 표시하는 방식이고, 마우스를 올리거나 키보드 초점을 두면 나타난다.
+  설정 항목의 툴팁 문구는 `src/dashboard/settings.py`의 `_LABELS`에 있다.
+- 설정 화면의 메뉴: 왼쪽 메뉴는 설정 파일의 최상위 섹션마다 한 항목(일반, 메신저, 모델, 워크플로우, Git, 도구, 규칙, 로깅)과 'API 키·토큰'으로 구성된다.
+  한 번에 한 항목의 폼만 표시하며 주소는 `#/settings/<항목>`이다(예: `#/settings/workflow`).
+  항목 분류는 서버가 섹션마다 `group`과 `group_label`로 내려 준다(`form_sections`).
+  다른 항목으로 이동해도 저장하지 않은 편집 내용은 유지되며, 메뉴 전환은 설정을 다시 조회하지 않는다.
+- 설정 검색: 메뉴 위의 검색란에 입력하면 레이블, 설정 경로(`workflow.budget_usd`), 툴팁 문구, 비밀값의 환경 변수 이름이 일치하는 항목을 모든 메뉴에서 찾아 한 화면에 표시하고, 메뉴 항목 옆에 일치한 개수를 표시한다.
+  운영자는 항목이 어느 메뉴에 있는지 모를 때 설정 파일의 키 이름으로 찾을 수 있다.
+- 저장 거부: 검증에 실패하면 오류가 있는 항목의 메뉴로 이동하고, 메뉴 항목 옆에 오류 개수를 표시한다.
 
 모델 화면의 두 버튼은 삭제한 CLI 명령 `adw models check`와 `adw models sync`의 기능이다(`src/dashboard/routes_models.py`).
 
@@ -223,7 +240,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - 모델 배치: Director·HR·Division은 `claude-opus-5-5`, Manager는 `claude-sonnet-5`, Develop·QA Worker는 `claude-sonnet-4-6`, Leader·Planner·Document/QA Worker는 `claude-haiku-4-5`로 라우터가 선택했다(성능 서열 Management > Department > Team 준수). 비용 상위는 run 1의 Engineering Division 1.19 USD·QA Worker 1.07 USD·QA Manager 1.03 USD, run 2의 Document Manager 0.91 USD·Document Leader 0.88 USD였다.
 - 산출물: run 1은 `calc/core.py`에 `power` 추가, `calc/__init__.py` export, 테스트 6건 추가(11 passed), QA 보고서 `reports/W1-verification-report.md`; run 2는 `divide` 예외 변경, 테스트 갱신, README `## Notes` 추가(5 passed). Director의 최종 보고는 두 run 모두 코드 요구사항 충족을 확인했다.
 - 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
-- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다(2026-10-16 보강: `messenger.type: file`과 원장 미러, 시작 시 자동 재개로 이 경우 run이 이어진다. 9절). Discord 메신저에서는 이력이 서버에 남아 `adw resume`(당시 명령. 현재는 `/adw resume` 또는 실행 화면의 '미처리 메시지 재전달')으로 이어진다(06 문서).
+- run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다(2026-10-16 보강: `messenger.type: file`과 이력 미러, 시작 시 자동 재개로 이 경우 run이 이어진다. 9절). Discord 메신저에서는 이력이 서버에 남아 `adw resume`(당시 명령. 현재는 `/adw resume` 또는 실행 화면의 '미처리 메시지 재전달')으로 이어진다(06 문서).
 - 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
 
 ### 검증(빌드 모듈 이동과 패키지 이름 변경 후, Linux x86_64, 2026-12-08)
@@ -256,12 +273,12 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - 비밀값 파일은 평문이다(08 문서 4절).
 
 ## 9. 무인 운영 점검표(서버·컨테이너, Discord 없이)
-2026-10-16에 추가된 장치(파일 원장, 원장 미러, 자동 재개, 프로바이더별 정지, 트레이스)를 쓰는 구성이다. 근거: 1차 테스트 run 3(8절)이 컨테이너 재시작으로 유실된 사례.
+2026-10-16에 추가된 장치(메시지 이력 파일, 이력 미러, 자동 재개, 프로바이더별 정지, 트레이스)를 쓰는 구성이다. 근거: 1차 테스트 run 3(8절)이 컨테이너 재시작으로 유실된 사례.
 
 1. 설정(`.adw/config.yaml`): `messenger.type: file`, `messenger.file.mirror.enabled: true`(디스크가 사라질 수 있는 기기), `workflow.auto_resume: true`, `workflow.retry_backoff_minutes`(기본값 유지), `logging.trace_dir`·`logging.file`(저장소 밖 경로, 예 `~/.adw/traces/<project>`·`~/.adw/logs/<project>.log`).
-2. 기동: `adw-desktop --project <저장소> --browser --no-open --verbose`(또는 단일 실행 파일에 같은 옵션)를 프로세스 감시자(systemd, 컨테이너 재시작 정책, cron 기반 watchdog) 아래 띄운다. 이 옵션에서는 창과 브라우저를 열지 않고 대시보드 서버와 런타임만 실행한다. 실행 방식은 `$ADW_HOME/desktop.json`의 `mode`를 따르며 기본값은 에이전트 실행(`serve`)이다. 자동 재개는 에이전트 실행 방식의 런타임이 시작될 때 일어난다. 프로세스 감시자가 SIGTERM으로 종료하면 Ctrl+C와 동일하게 런타임을 정지하고 원장 미러를 한 번 더 동기화한 뒤 종료한다(Windows에서는 SIGTERM 핸들러가 없어 즉시 종료된다). 시작 로그(`--verbose`의 표준 오류 또는 `logging.file`)에서 `ledger mirror: restored N run file(s)`(교체된 기기) 또는 `auto-resume: N pending message(s)`(재시작)를 확인한다.
-3. run 시작·질문 응답·취소는 대시보드 API(`POST /api/runs`, `/api/runs/<run>/answer`, `/api/runs/<run>/cancel`, 7절)로 한다. 파일 원장에는 slash command가 없다. 예산 질문(`QUESTION(kind=budget)`)은 `answer`의 `budget_usd`로 늘린다.
+2. 기동: `adw-desktop --project <저장소> --browser --no-open --verbose`(또는 단일 실행 파일에 같은 옵션)를 프로세스 감시자(systemd, 컨테이너 재시작 정책, cron 기반 watchdog) 아래 띄운다. 이 옵션에서는 창과 브라우저를 열지 않고 대시보드 서버와 런타임만 실행한다. 실행 방식은 `$ADW_HOME/desktop.json`의 `mode`를 따르며 기본값은 에이전트 실행(`serve`)이다. 자동 재개는 에이전트 실행 방식의 런타임이 시작될 때 일어난다. 프로세스 감시자가 SIGTERM으로 종료하면 Ctrl+C와 동일하게 런타임을 정지하고 이력 미러를 한 번 더 동기화한 뒤 종료한다(Windows에서는 SIGTERM 핸들러가 없어 즉시 종료된다). 시작 로그(`--verbose`의 표준 오류 또는 `logging.file`)에서 `ledger mirror: restored N run file(s)`(교체된 기기) 또는 `auto-resume: N pending message(s)`(재시작)를 확인한다.
+3. run 시작·질문 응답·취소는 대시보드 API(`POST /api/runs`, `/api/runs/<run>/answer`, `/api/runs/<run>/cancel`, 7절)로 한다. 메시지 이력 파일에는 slash command가 없다. 예산 질문(`QUESTION(kind=budget)`)은 `answer`의 `budget_usd`로 늘린다.
 4. 감시 항목(`GET /api/overview`의 `health`): `pauses`(프로바이더·종류·해제 시각·대기 run), `paused_runs`, `errors`, `ledger_mirror.last_sync_at`·`last_error`, `mailboxes`. 정지는 저절로 풀리므로 조치 대상은 `errors`와 `ledger_mirror.last_error`(push 실패: 자격 증명·네트워크), 그리고 `retryable: false`인 ERROR 메시지다.
-5. 재시작·교체 시험(운영 전 1회): 서빙 프로세스를 강제 종료한 뒤 다시 띄워 수동 재개 없이 run이 이어지는지, 원장 디렉터리를 비운 뒤 띄워 원격 `adw/ledger`에서 복원되는지 확인한다(`tests/integration/test_unattended.py`가 같은 시나리오를 자동으로 검증한다).
-6. 자료 수집: 원장(`$ADW_HOME/ledger/<project>/*.jsonl`, 모든 봉투와 ack), 트레이스(`logging.trace_dir`, 턴·도구 호출·재시도), 로그 파일, `git log --all`, run별 `GET /api/runs/<run>`(에이전트별 사용량). 원장과 트레이스에는 비밀값 치환이 적용되지만 저장소 밖에 두고 공유 전에 다시 검사한다.
-7. 알려진 한계: Windows에는 원장 락이 없다(`fcntl` 없음). 마지막 미러 동기화 이후의 메시지는 기기 교체 시 잃을 수 있다(기본 5분). Worker worktree는 미러하지 않는다. 프로바이더 정지 중에도 다른 프로바이더의 에이전트가 같은 run의 뒤 단계로 나아가므로, 정지가 길면 한 run 안에서 부서 간 진행 차이가 커진다(설계상 허용).
+5. 재시작·교체 테스트(운영 전 1회): 서빙 프로세스를 강제 종료한 뒤 다시 띄워 수동 재개 없이 run이 이어지는지, 이력 디렉터리를 비운 뒤 띄워 원격 `adw/ledger`에서 복원되는지 확인한다(`tests/integration/test_unattended.py`가 같은 시나리오를 자동으로 검증한다).
+6. 자료 수집: 메시지 이력(`$ADW_HOME/ledger/<project>/*.jsonl`, 모든 봉투와 ack), 트레이스(`logging.trace_dir`, 턴·도구 호출·재시도), 로그 파일, `git log --all`, run별 `GET /api/runs/<run>`(에이전트별 사용량). 메시지 이력과 트레이스에는 비밀값 치환이 적용되지만 저장소 밖에 두고 공유 전에 다시 검사한다.
+7. 알려진 한계: Windows에는 이력 디렉터리 락이 없다(`fcntl` 없음). 마지막 미러 동기화 이후의 메시지는 기기 교체 시 잃을 수 있다(기본 5분). Worker worktree는 미러하지 않는다. 프로바이더 정지 중에도 다른 프로바이더의 에이전트가 같은 run의 뒤 단계로 나아가므로, 정지가 길면 한 run 안에서 부서 간 진행 차이가 커진다(설계상 허용).
