@@ -19,6 +19,7 @@ from src.config import (
     MessengerConfig,
     ProviderConfig,
     SandboxConfig,
+    WorkflowConfig,
     default_providers,
     unknown_keys,
 )
@@ -103,6 +104,14 @@ def test_workflow_and_tool_bounds_are_validated():
         with pytest.raises(ValidationError):
             AdwConfig.model_validate(bad)
     AdwConfig.model_validate({"workflow": {"max_feedback_rounds": 0, "max_rejects": 0}})
+
+
+def test_a_review_limit_of_zero_is_never_reached():
+    limited = WorkflowConfig(max_feedback_rounds=3, max_rejects=2)
+    assert [limited.feedback_rounds_spent(n) for n in (0, 2, 3, 4)] == [False, False, True, True]
+    assert [limited.rejects_spent(n) for n in (0, 1, 2, 3)] == [False, False, True, True]
+    unlimited = WorkflowConfig(max_feedback_rounds=0, max_rejects=0)
+    assert not any(unlimited.feedback_rounds_spent(n) or unlimited.rejects_spent(n) for n in (0, 1, 1000))
 
 
 def test_unknown_configuration_keys_are_reported_not_refused(tmp_path, caplog):
