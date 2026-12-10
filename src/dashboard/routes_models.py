@@ -24,6 +24,8 @@ from src.secrets import redact
 
 _CHECKED_REF = "HEAD"  # the registry the check staffs: the one the organization screen shows by default
 _LIST_MODELS_TIMEOUT = 30.0  # seconds a provider has to answer its model listing
+_RUNTIME_CHANGED = ("the runtime was stopped or replaced while the providers were asked: "
+                    "nothing was written, synchronize again")
 
 
 class ModelRoutes:
@@ -52,9 +54,13 @@ class ModelRoutes:
     async def sync(self, request: web.Request) -> web.Response:
         """Ask every provider of the runtime for its model ids and add the unknown ones, unscored, to the
         operator's catalog file. A provider that cannot list its models is reported in ``errors`` and does not
-        stop the others."""
-        providers = self._context.rt.executor.providers
+        stop the others. The answers belong to the runtime that was attached when the request arrived: when
+        another one is attached by the time they are in, or none, nothing is written (409)."""
+        rt = self._context.rt
+        providers = rt.executor.providers
         answers = await asyncio.gather(*(self._listed(p) for p in providers.values()), return_exceptions=True)
+        if self._context.rt is not rt:  # the catalog file of the runtime attached now is not this request's
+            return web.json_response({"error": _RUNTIME_CHANGED}, status=409)
         discovered: dict[str, list[str]] = {}
         errors: dict[str, str] = {}
         for name, answer in zip(providers, answers, strict=True):
@@ -66,7 +72,7 @@ class ModelRoutes:
                 raise answer
             else:
                 discovered[name] = answer
-        root = Path(self._context.rt.git.repo)
+        root = Path(rt.git.repo)
         path = catalog_file(AdwConfig.load(root), root)  # the file the next start reads, not the running one's
         added = add_unscored_models(path, discovered)
         hint = ": set performance_score, prices and context there, then restart the runtime" if added else ""
