@@ -280,6 +280,43 @@ async def test_model_sync_writes_the_catalog_file_the_configuration_names(repo):
         assert not (repo / ".adw" / "models.yaml").exists()
 
 
+async def test_model_sync_writes_nothing_when_the_runtime_changed_while_the_providers_were_asked(repo, tmp_path):
+    """A provider has ``_LIST_MODELS_TIMEOUT`` seconds to answer. A runtime stopped in the app panel by then was
+    answered with a 500, and a runtime started for another project had the model ids the first project's
+    providers listed written to its catalog file."""
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def listed():
+        asked.set()
+        await answer.wait()
+        return ["new-a"]
+
+    other = tmp_path / "other"
+    other.mkdir()
+    async with _Server(repo) as s:
+        s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed)}
+
+        async def sync_while(change) -> httpx.Response:
+            asked.clear()
+            answer.clear()
+            pending = asyncio.create_task(s.client.post("/api/models/sync", json={}))
+            await asyncio.wait_for(asked.wait(), 5)
+            change()
+            answer.set()
+            return await pending
+
+        res = await sync_while(s.server.detach)  # stopped in the app panel
+        assert res.status_code == 409 and "nothing was written" in res.json()["error"]
+        s.server.attach(s.rt, live=False)
+        replaced = SimpleNamespace(git=SimpleNamespace(repo=str(other)))  # the runtime of another project
+        res = await sync_while(lambda: s.server.attach(replaced, live=False))
+        assert res.status_code == 409 and "nothing was written" in res.json()["error"]
+        assert not (repo / ".adw" / "models.yaml").exists() and not (other / ".adw" / "models.yaml").exists()
+        s.server.attach(s.rt, live=False)
+        res = await sync_while(lambda: None)  # the runtime that was asked is still attached: written as before
+        assert res.status_code == 200 and (repo / ".adw" / "models.yaml").exists()
+
+
 async def test_an_error_inside_a_request_that_is_answered_with_400_leaves_a_line_in_the_log(repo, monkeypatch, caplog):
     """The test host's hourly check asked for the overview and was turned down within a second, once; forty
     requests two minutes later were answered. Nothing said what had failed: an error of the server's own reads
