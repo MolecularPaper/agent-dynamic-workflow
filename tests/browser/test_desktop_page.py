@@ -136,6 +136,11 @@ async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field
     entries = await page.locator(".side a").evaluate_all("(els) => els.map((el) => el.getAttribute('href').split('/').pop())")
     assert entries[0] == "general" and entries[-1] == "secrets"
     assert {"messenger", "models", "workflow", "git", "tools", "rules", "logging"} <= set(entries)
+    # The form is loaded once: another entry is drawn from it without a request. A response that redraws the
+    # form a moment later would discard what the operator has started to type (the name of a new provider).
+    await page.uncheck("#auto")  # no periodic refresh while the requests are counted
+    reloads: list[str] = []
+    page.on("request", lambda request: reloads.append(request.url) if request.url.endswith("/api/settings") else None)
 
     # without an entry in the address the first one is open; only the open entry's fields are in the page
     assert await page.locator("#f-project").count() == 1 and await page.locator("#f-workflow-budget_usd").count() == 0
@@ -173,6 +178,7 @@ async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field
     await page.set_viewport_size({"width": 900, "height": 600})
     await open_settings(page, "models", "table.prov")
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert reloads == []
 
 
 async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, desktop):
