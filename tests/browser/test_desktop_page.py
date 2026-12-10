@@ -83,6 +83,29 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert await page.locator("#start-form").count() == 0
 
 
+async def test_runtime_screens_are_in_the_menu_only_while_a_runtime_is_running(page, desktop):
+    """Without a runtime the run, org and model screens have nothing to show: their menu entries are hidden and
+    their addresses lead to the overview."""
+    await page.goto(desktop.url + "#/models")
+    await page.wait_for_selector("#app-project-path")  # the overview's panel instead of an empty model screen
+    await page.wait_for_function("location.hash === '#/overview'")
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+    await open_project(page, desktop.alpha)
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+
+    await page.select_option("#rt-mode", "observe")
+    await page.click("#rt-start")
+    await page.wait_for_selector("#start-form", timeout=15000)
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "실행", "조직", "모델", "설정"]
+    await page.click("a[href='#/org']")
+    await page.wait_for_selector(".tree")
+
+    await desktop.ctl.stop_runtime()  # stopped while the org screen is open: the next poll shows the overview
+    await page.wait_for_selector("#rt-start", timeout=15000)
+    assert await page.evaluate("location.hash") == "#/overview"
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+
+
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
     """Edits made for project A must neither show in project B's form nor be written to B's file
     (regression: the provider table used to be replaced wholesale, deleting B's own providers)."""
