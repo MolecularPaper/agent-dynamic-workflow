@@ -15,18 +15,21 @@
 `dashboard` 섹션(`enabled`, `host`, `port`, `allowed_hosts`, `token_env`)은 CLI와 함께 삭제했다(2026-12-09).
 기존 파일에 이 섹션이 남아 있으면 모르는 키로 경고한 뒤 무시하며, 설정 화면에서 저장하면 파일에서 삭제된다.
 대시보드의 주소는 `127.0.0.1`로 고정이고 포트는 `adw-desktop --port`로 지정한다(09 문서 7절·8절).
+`checks` 섹션(`commands`, `gate`, `max_fix_rounds`)은 삭제했다(사용자 결정, 2026-12-10, `open-questions.md` 2절 11번).
+최종 검증 명령은 설정 항목이 아니며, Director가 작업 분배 계획에서 `tools.allowed_commands` 범위 안의 명령으로 정한다(03 문서 7절).
+기존 파일의 `checks` 섹션도 모르는 키로 경고한 뒤 무시하므로, 그 섹션에 적은 명령은 실행되지 않는다.
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
 | `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`)와 대시보드 표시에 쓴다 |
-| `messenger.type` | `discord` | 전송 계층. `discord`, `file`(run별 JSONL 원장, 무인 운영·컨테이너용, 02 문서 7절), `memory`(테스트 전용, `messaging/factory.py`) |
+| `messenger.type` | `discord` | 전송 계층. `discord`, `file`(run별 JSONL 이력 파일, 무인 운영·컨테이너용, 02 문서 7절), `memory`(테스트 전용, `messaging/factory.py`) |
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
 | `messenger.discord.control_channel` / `org_channel` / `runs_forum` / `dept_channel_prefix` | `adw-control` / `adw-org` / `adw-runs` / `adw-dept-` | 슬래시 명령 채널, HR↔Director 채널, run 포럼, Department 채널 접두어(02 문서 5절). 없으면 봇이 만든다 |
 | `messenger.discord.avatar_base_url` | 없음 | 에이전트 아바타 이미지의 기준 URL(webhook `avatar_url`) |
-| `messenger.file.dir` | 없음(`$ADW_HOME/ledger/<project>`) | 원장 디렉터리. 상대 경로는 프로젝트 기준이며 저장소 안이면 경고한다 |
+| `messenger.file.dir` | 없음(`$ADW_HOME/ledger/<project>`) | 이력 디렉터리. 상대 경로는 프로젝트 기준이며 저장소 안이면 경고한다 |
 | `messenger.file.fsync` | true | 레코드마다 fsync. 끄면 빠르지만 정전 시 마지막 레코드를 잃을 수 있다 |
-| `messenger.file.mirror.enabled` | false | 원장 디렉터리를 `git.remote`의 브랜치에 커밋·push하고 `adw/*` 브랜치도 함께 push한다(06 문서 5절) |
+| `messenger.file.mirror.enabled` | false | 이력 디렉터리를 `git.remote`의 브랜치에 커밋·push하고 `adw/*` 브랜치도 함께 push한다(06 문서 5절) |
 | `messenger.file.mirror.branch` | `adw/ledger` | 미러 브랜치. `adw/<이름>` 형식이어야 하고 run id 모양은 불가 |
 | `messenger.file.mirror.interval_seconds` | 300 | 동기화 주기(초, 10 이상). 종료 시 최종 동기화를 한 번 더 한다 |
 | `messenger.file.mirror.push_branches` | true | false이면 미러 브랜치만 push한다 |
@@ -36,7 +39,7 @@
 | `models.catalog_path` | 없음(`.adw/models.yaml`) | 패키지 카탈로그 위에 병합할 추가 카탈로그 경로 |
 | `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path`, `enabled`(기본 true. false이면 항목을 삭제하지 않고 그 프로바이더를 배정에서 제외한다. 기본 프로바이더 세 개는 설정을 읽을 때 항상 병합되므로 항목 삭제로는 제외할 수 없다) |
 | `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
-| `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도 |
+| `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도. 0이면 해당 한도를 적용하지 않는다(03 문서 5절) |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
 | `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
@@ -50,21 +53,18 @@
 | `workflow.failover_after_minutes` | 15 | 프로바이더가 이 시간(분) 이상의 대기를 요구하면 해당 모델을 그 시각까지 배정에서 제외하고 Department와 Team의 에이전트를 다음 적격 모델로 옮긴다. 0이면 사용하지 않는다 |
 | `workflow.failover_on_usage_limit` | false | true이면 플랜 사용량 한도로 프로바이더가 정지되었을 때도 에이전트를 다른 모델로 옮긴다. 한도가 해제되어도 되돌리지 않는다 |
 | `workflow.ownership` | `enforce` | `enforce`: 한 계획의 부분(작업지시, Department 지시, Team 배정, Worker 작업)이 변경할 경로를 선언하고, 경로가 겹치는 부분은 의존 관계로 순서를 정하며, Worker는 자기 작업의 경로 밖 변경을 제출할 수 없다. `off`: 경로를 제한하지 않는다 |
-| `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 원장에 기록하고 전달 전에 대조한다(07 문서 1절) |
+| `git.remote` | `origin` | push 대상 remote. run 시작 시 URL을 메시지 이력에 기록하고 전달 전에 대조한다(07 문서 1절) |
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
 | `git.keep_branches` | true | false이면 run 종료 시 작업용 브랜치에 병합된 중간 브랜치를 삭제한다(05 문서 2절) |
 | `git.worktree_root` | 없음(`$ADW_HOME/worktrees/<project>`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다 |
-| `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어 |
+| `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어. Director가 정하는 최종 검증 명령도 이 접두어로 시작해야 한다(03 문서 7절) |
 | `tools.command_timeout` | 600 | Worker 명령과 최종 검증 명령의 제한 시간(초) |
 | `tools.sandbox.kind` | `none` (도구를 담은 이미지를 준비한 뒤 `docker`로 전환) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
 | `tools.sandbox.image` / `network` | `python:3.12-slim` / `none` | 컨테이너 이미지와 `docker --network` 값 |
 | `tools.sandbox.memory` / `cpus` / `pids_limit` | `4g` / 2 / 512 | 컨테이너 자원 제한 |
 | `tools.sandbox.docker_path` | `docker` | docker CLI 경로. `kind: docker`인데 찾을 수 없으면 기동을 거부한다 |
 | `tools.sandbox.extra_args` | 없음 | `docker run` 추가 인자(예: `["--tmpfs", "/tmp"]`) |
-| `checks.commands` | 없음 | 최종 보고 전에 작업용 브랜치에서 실행할 검증 명령 |
-| `checks.gate` | false | true이면 검증 명령이 실패했을 때 최종 보고 대신 Director가 검증을 통과시키는 작업지시를 발행한다 |
-| `checks.max_fix_rounds` | 2 | `checks.gate`의 수정 지시를 발행하는 최대 횟수(0 이상). 그 뒤에도 실패하면 `checks_passed: false`로 최종 보고한다 |
 | `rules.paths` | `AGENTS.md`, `.adw/rules` | 에이전트의 user 프롬프트에 데이터로 인용할 규칙 파일·디렉터리(04 문서 5절) |
 | `logging.trace_dir` | 없음 | 설정하면 run·에이전트별 턴 트레이스 JSONL(`<dir>/<run>/<주소>.jsonl`)을 남긴다(04 문서 1절, 07 문서 1절). 상대 경로는 프로젝트 기준 |
 | `logging.file` / `level` | 없음 / `INFO` | `src.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
@@ -79,13 +79,13 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 파일 원장(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 | `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `test` 작업의 페이지 테스트 단계가 설정한다) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
 - 대시보드는 루프백 주소에서만 제공하므로(09 문서 7절) 설정과 비밀값의 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 프로그램을 실행한 기기에서만 가능하다.
-- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/dashboard/settings.py::form_sections`). 모든 항목(메신저, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 검증, 규칙, 로깅)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 수정할 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
+- 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/dashboard/settings.py::form_sections`). 모든 항목(메신저, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 규칙, 로깅)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 수정할 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
   - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.
   - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다.
