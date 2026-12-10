@@ -225,8 +225,8 @@ def test_sandbox_protects_git_aliases_and_runtime_owned_files(tmp_path: Path):
         with pytest.raises(ToolDenied):
             box.resolve(path, write=True)
     box.resolve(".adw/org/ORG_CHART.md", write=True)  # the HR worker writes the chart
-    # The configuration bounds what Workers may run (allow list, sandbox, checks) and the catalog what models
-    # cost: a Worker must not be able to rewrite them for the next run either.
+    # The configuration bounds what Workers may run (allow list, sandbox) and the catalog what models cost: a
+    # Worker must not be able to rewrite them for the next run either.
     for path in (".adw/config.yaml", ".ADW/Config.yaml", ".adw/models.yaml"):
         with pytest.raises(ToolDenied):
             box.resolve(path, write=True)
