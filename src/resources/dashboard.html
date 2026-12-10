@@ -65,7 +65,7 @@
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
   dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
   .fields { display: grid; gap: 8px 14px; grid-template-columns: minmax(180px, max-content) 1fr; align-items: start; }
-  .fields label { padding-top: 6px; } .fields label small { display: block; color: var(--muted); font-size: 11px; line-height: 1.3; }
+  .fields label { padding-top: 6px; }
   .fields input[type=text], .fields input[type=number], .fields select, .fields textarea { width: 100%; max-width: 560px; }
   .fields textarea { min-height: 56px; }
   .fields .ferr { grid-column: 2; color: var(--bad); font-size: 12px; }
@@ -73,7 +73,13 @@
   .browse { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow: auto; margin-top: 8px; }
   .browse div { padding: 4px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
   .browse div:hover { background: var(--chip); }
-  .steps { margin: 6px 0 0; padding-left: 20px; } .steps li { margin: 3px 0; }
+  .tip { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+  [data-tip] { position: relative; }
+  [data-tip]:hover::after, [data-tip]:focus-visible::after {
+    content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 6px); z-index: 5; width: max-content; max-width: 380px;
+    padding: 6px 10px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 12px; font-weight: 400; line-height: 1.45;
+    white-space: pre-line; word-break: keep-all; text-align: left; text-transform: none; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, .3);
+  }
   .secret-row input[type=password] { width: 100%; max-width: 420px; }
 </style>
 </head>
@@ -92,10 +98,11 @@
   const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
   const RT_LABEL = { stopped: ["런타임 중지", "muted"], starting: ["런타임 시작 중…", "warn"], stopping: ["런타임 중지 중…", "warn"],
                      error: ["런타임 오류", "bad"] };
+  // state -> [label, chip class, tooltip]
   const STATE_LABEL = {
     in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
     paused_usage_limit: ["사용량 한도 정지", "warn"], paused_provider_retry: ["프로바이더 재시도 대기", "warn"],
-    blocked: ["배달 실패로 정지", "bad"], stalled: ["멈춤(대기 메시지 없음)", "bad"],
+    blocked: ["배달 실패로 정지", "bad"], stalled: ["멈춤", "bad", "run이 끝나지 않았는데 처리할 메시지가 없다."],
     finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
     unknown: ["미로드", "muted"],
   };
@@ -109,10 +116,13 @@
               refresh: false };  // the next load() forces a messenger rescan of the run list first
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // Explanations are not written into the page body: an element that needs one carries it as a hover tooltip
+  // (the data-tip attribute, drawn by the stylesheet), and text that has one is marked with the tip class.
+  const tip = (text) => text ? ` data-tip="${esc(text)}"` : "";
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
   const num = (v) => Number(v || 0).toLocaleString();
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
-  const chip = (state, provider) => { const [label, cls] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}">${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
+  const chip = (state, provider) => { const [label, cls, hint] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}${hint ? " tip" : ""}"${tip(hint)}>${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
 
   async function api(path, body) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
@@ -210,7 +220,7 @@
   }
 
   function runsTable(runs) {
-    const bar = `<div class="toolbar"><button data-refresh>목록 새로고침</button><span class="muted">목록은 메신저에서 ${Math.round(S.overview.runs_age_seconds)}초 전에 읽었습니다(최대 30초 캐시). 상태와 비용은 매 갱신마다 계산됩니다.</span></div>`;
+    const bar = `<div class="toolbar"><button data-refresh${tip(`목록은 최대 30초 동안 캐시한다. 마지막으로 읽은 시점은 ${Math.round(S.overview.runs_age_seconds)}초 전이다.`)}>목록 새로고침</button></div>`;
     if (!runs.length) return bar + '<p class="muted">run이 없습니다.</p>';
     return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
       <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
@@ -238,16 +248,16 @@
       ${h.ledger_mirror ? `<dt>원장 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
       <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
       <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
-      : `<p class="muted">이 프로그램은 관찰 전용 방식이므로 메신저 이력과 git만 읽습니다(에이전트는 에이전트 실행 방식의 다른 프로그램이 처리). 메일박스와 처리 중 메시지는 run을 처리하는 프로그램의 화면에 표시됩니다.</p>`;
+      : "";  // observe mode: this process has no mailboxes or pauses of its own to show
     const providers = o.config.models.providers.map((p) => `<span class="chip ${p.available ? "ok" : "muted"}">${esc(p.name)} ${p.available ? "사용 가능" : "키 없음"}</span>`).join(" ");
     return `<div class="grid">${cards}</div>
-      <div class="two">
-        <section class="panel"><h2>런타임</h2>${runtime}</section>
+      <div class="${runtime ? "two" : ""}">
+        ${runtime ? `<section class="panel"><h2>런타임</h2>${runtime}</section>` : ""}
         <section class="panel"><h2>새 run 시작</h2>
           <form class="inline" id="start-form">
             <div class="row2"><label>기준 브랜치 <input id="start-base" value="main" size="16"></label>
               <span class="muted">Management 모델 <code>${esc(o.config.models.management_model)}</code> · 전략 ${esc(o.config.models.strategy)} · 예산 ${usd(o.config.workflow.budget_usd)}</span></div>
-            <textarea id="start-instruction" placeholder="지시사항(DIRECTIVE로 메신저에 게시됩니다)"></textarea>
+            <textarea id="start-instruction" placeholder="지시사항"></textarea>
             <div class="row2"><button class="primary" type="submit">run 시작</button><span class="muted">프로바이더: ${providers}</span></div>
           </form></section>
       </div>
@@ -257,7 +267,7 @@
   function renderRuns() {
     const o = S.overview; if (!o) return "";
     let html = `<section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
-    if (!S.run) return html + '<p class="muted">run을 선택하면 상세가 표시됩니다.</p>';
+    if (!S.run) return html;
     const d = S.detail; if (!d || d.run !== S.run) return html;  // never show another run's detail
     if (!d.loaded) return html + `<section class="panel"><h2>${esc(d.run)}</h2><p class="muted">이 run에는 DIRECTIVE가 없습니다(메시지 ${d.messages}건).</p></section>`;
     const q = d.open_question;
@@ -270,8 +280,7 @@
       <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
         <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
         <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
-    const dead = (d.dead_letter_rows || []).length ? `<section class="panel"><h2>배달 실패 메시지 <span class="chip bad">${d.dead_letter_rows.length}</span></h2>
-      <p class="muted">모든 시도가 실패해 자동으로 다시 처리하지 않는 메시지입니다. 원인을 고친 뒤 재전달하면 시도 횟수가 새로 시작됩니다.</p>
+    const dead = (d.dead_letter_rows || []).length ? `<section class="panel"><h2><span class="tip"${tip("모든 시도가 실패하여 자동으로 다시 처리하지 않는 메시지다. 원인을 수정한 뒤 재전달하면 시도 횟수가 새로 시작된다.")}>배달 실패 메시지</span> <span class="chip bad">${d.dead_letter_rows.length}</span></h2>
       <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>작업 항목</th><th class="num">시도</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
       d.dead_letter_rows.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
         <td><code>${esc(m.work_item || "")}</code></td><td class="num">${m.attempts || ""}</td><td>${esc((m.error || "").slice(0, 300))}</td>
@@ -296,12 +305,12 @@
     const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
       (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
     const timeline = `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted">${msgs.length}/${d.messages.length}건 (최근 ${d.messages.length}건만 표시)</span></div>
+      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 ${d.messages.length}건만 표시한다.`)}>${msgs.length}/${d.messages.length}건</span></div>
       <table><thead><tr><th>시각</th><th>유형</th><th>발신</th><th>수신</th><th>작업 항목</th><th>요약</th><th class="num">비용</th></tr></thead><tbody>` +
       msgs.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${m.verdict === "APPROVE" ? "ok" : m.verdict === "REJECT" ? "bad" : "warn"}">${esc(m.verdict)}</span>` : ""}</td>
         <td><code>${esc(m.sender)}</code></td><td><code>${esc(m.to)}</code></td><td><code>${esc(m.work_item || "")}</code></td><td>${esc(m.summary)}</td>
         <td class="num">${m.usage ? usd(m.usage.usd) : ""}</td></tr>`).join("") + "</tbody></table>";
-    const branches = d.branches.length ? "<ul>" + d.branches.map((b) => `<li><code>${esc(b.branch)}</code>${b.worktree ? ' <span class="chip">worktree</span>' : ""}</li>`).join("") + "</ul>" : '<p class="muted">브랜치가 없습니다(정리됨 또는 미시작).</p>';
+    const branches = d.branches.length ? "<ul>" + d.branches.map((b) => `<li><code>${esc(b.branch)}</code>${b.worktree ? ' <span class="chip">worktree</span>' : ""}</li>`).join("") + "</ul>" : '<p class="muted">브랜치가 없습니다.</p>';
     return html + `<section class="panel"><h2><code>${esc(d.run)}</code> ${chip(d.state, d.paused_provider)}${d.paused_until ? ` <span class="chip warn">재개 ${when(d.paused_until)}</span>` : ""}</h2>
         <dl><dt>지시</dt><dd>${esc(d.directive)}</dd><dt>기준 브랜치</dt><dd><code>${esc(d.base_branch)}</code></dd><dt>요청자</dt><dd>${esc(d.requested_by || "")}</dd>
         <dt>시작 / 갱신</dt><dd>${when(d.started_at)} / ${when(d.updated_at)}</dd>
@@ -312,11 +321,12 @@
         <section class="panel"><h2>Director 메모</h2>${list(d.status_notes, "없음")}<h3>브랜치</h3>${branches}</section></div>
       <section class="panel"><h2>메시지</h2>${timeline}</section>
       <div class="two"><section class="panel"><h2>상태 문서</h2><pre>${esc(d.status_markdown)}</pre></section>
-        <section class="panel"><h2>이 run의 조직</h2><pre>${esc(d.org_summary || "이 프로세스에 run 컨텍스트가 없고 run 브랜치의 레지스트리도 없습니다.")}</pre></section></div>`;
+        <section class="panel"><h2>이 run의 조직</h2><pre>${esc(d.org_summary || "없음")}</pre></section></div>`;
   }
 
+  const UNASSIGNED_TIP = "모델은 run이 시작될 때 배정된다. run별 배정은 실행 화면의 '이 run의 조직'에 표시된다.";
   const agent = (a, kind) => a ? `<span class="kind">${kind}</span><code>${esc(a.id)}</code> ${esc(a.name)}
-    <span class="chip">${esc(a.model || "모델 미배정")}${a.score != null ? ` · ${a.score}` : ""}</span>` : `<span class="kind">${kind}</span>`;
+    ${a.model ? `<span class="chip">${esc(a.model)}${a.score != null ? ` · ${a.score}` : ""}</span>` : `<span class="chip muted tip"${tip(UNASSIGNED_TIP)}>모델 미배정</span>`}` : `<span class="kind">${kind}</span>`;
 
   function renderOrg() {
     const o = S.org; if (!o) return "";
@@ -325,9 +335,7 @@
         <ul><li>${agent(p.manager, "manager")}</li><li>${agent(p.planner, "planner")}</li>
         ${p.teams.map((t) => `<li><span class="kind">team</span><b>${esc(t.name)}</b> <code>${esc(t.id)}</code> <span class="muted">${esc(t.specialty)}</span>
           <ul><li>${agent(t.leader, "leader")}</li>${t.workers.map((w) => `<li>${agent(w, "worker")}</li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("");
-    const unassigned = o.divisions.flatMap((d) => d.departments).some((p) => !p.manager.model);
     return `<section class="panel"><h2>조직도 <span class="muted">(ref <code>${esc(o.ref)}</code>${o.from_registry ? "" : ", 레지스트리 없음: 기본 조직"} · 에이전트 ${o.agents}명)</span></h2>
-      ${unassigned ? '<p class="muted">모델은 run이 시작될 때 run 브랜치의 레지스트리에 배정됩니다. 여기에는 프로젝트 브랜치의 레지스트리가 표시되며, 특정 run의 배정은 실행 화면의 "이 run의 조직"에서 볼 수 있습니다.</p>' : ""}
       <div class="tree"><ul>${tree}</ul></div>
       <h3>변경 이력</h3>${o.history.length ? "<ul>" + o.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}</section>`;
   }
@@ -339,14 +347,13 @@
     const head = c.error ? `배정 불가: ${esc(c.error)}`
       : `${c.ok ? "계층 위반 없음" : `계층 위반 ${c.problems.length}건`} · 대상 ${org} · 사용 가능한 프로바이더 ${esc(c.available.join(", "))} · 배정 ${c.changes.length}건`;
     return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list("계층 위반", c.problems) +
-      list("배정한 모델(점검에만 사용하며 저장하지 않습니다)", c.changes);
+      list("배정한 모델", c.changes);
   }
 
   function modelSyncResult() {
     const y = S.modelSync; if (!y) return "";
     const errors = Object.entries(y.errors);
-    return `<div class="msg ok" id="models-sync-result">카탈로그 파일 <code>${esc(y.path)}</code>에 모델 ${y.added.length}개를 추가했습니다.${y.restart_required
-        ? " 추가한 모델은 런타임을 재시작한 뒤 아래 표에 미평가로 표시됩니다. 배정에 사용하려면 이 파일에 performance_score, price_in, price_out, context를 적으세요." : ""}</div>` +
+    return `<div class="msg ok" id="models-sync-result">카탈로그 파일 <code>${esc(y.path)}</code>에 모델 ${y.added.length}개를 추가했습니다.${y.restart_required ? " 런타임을 재시작하면 표에 표시됩니다." : ""}</div>` +
       (y.added.length ? `<ul>${y.added.map((a) => `<li><code>${esc(a.id)}</code> (${esc(a.provider)})</li>`).join("")}</ul>` : "") +
       (errors.length ? `<div class="msg err" id="models-sync-errors">모델 목록을 받지 못한 프로바이더: ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
   }
@@ -355,19 +362,18 @@
     const m = S.models; if (!m) return "";
     const busy = S.modelBusy ? "disabled" : "";
     return `<section class="panel"><h2>모델 카탈로그 <span class="muted">Management <code>${esc(m.management_model)}</code> · 전략 ${esc(m.strategy)}</span></h2>
-      <div class="toolbar"><button id="models-check" ${busy}>모델 배정 점검</button><button id="models-sync" ${busy}>프로바이더 모델 동기화</button>
-        <span class="muted">점검은 조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인하며 아무것도 저장하지 않습니다. 동기화는 프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가합니다.</span></div>
+      <div class="toolbar"><button id="models-check" ${busy}${tip("조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인한다. 결과는 저장하지 않는다.")}>모델 배정 점검</button><button id="models-sync" ${busy}${tip("프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가한다.")}>프로바이더 모델 동기화</button></div>
       ${modelCheckResult()}${modelSyncResult()}
       <table><thead><tr><th>모델</th><th>프로바이더</th><th>상태</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th><th>기능</th><th>도메인</th></tr></thead><tbody>` +
       m.models.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.provider)}</td><td><span class="chip ${r.available ? "ok" : "muted"}">${r.available ? "사용 가능" : "키 없음"}</span></td>
-        <td class="num">${r.score ?? '<span class="muted">미평가</span>'}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
+        <td class="num">${r.score ?? `<span class="muted tip"${tip("점수가 없는 모델은 배정에 사용하지 않는다. 운영자 카탈로그 파일에 performance_score, price_in, price_out, context를 적으면 배정 대상이 된다.")}>미평가</span>`}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
         <td>${[r.tool_calling ? "tools" : "", r.vision ? "vision" : "", r.supports_effort ? "effort" : ""].filter(Boolean).join(", ")}</td><td>${esc(r.domains.join(", "))}</td></tr>`).join("") + "</tbody></table></section>";
   }
 
   function runtimeChip() {
     const a = S.app; if (!a) return "";
     const r = a.runtime;
-    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용(에이전트는 다른 프로그램이 처리)</span>';
+    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용</span>';
     const [label, cls] = RT_LABEL[r.state] || [r.state, ""];
     return `<span class="chip ${cls}">${esc(label)}</span>`;
   }
@@ -380,25 +386,20 @@
     const r = a.runtime, desktop = a.desktop, busy = r.state === "starting" || r.state === "stopping";
     const mode = S.modeChoice || r.mode;
     const project = a.project ? `<code>${esc(a.project)}</code>` : '<span class="chip warn">선택되지 않음</span>';
-    const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다. <a href="#/settings">설정</a>에서 Discord 서버 id와 프로바이더를 입력하세요.</div>` : "";
+    const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다.</div>` : "";
     const cfgErr = a.config_error ? `<div class="msg err">설정 파일 오류: ${esc(a.config_error)}</div>` : "";
     const rtErr = r.error ? `<div class="msg err">런타임 시작 실패: ${esc(r.error)}</div>` : "";
-    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} — <a href="#/settings">설정</a>의 'API 키·토큰'에서 파일을 치우거나, 밖에서 고치면 자동으로 반영됩니다.</div>` : "";
+    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} (<a href="#/settings">설정</a>)</div>` : "";
     const picker = desktop ? `<div class="row2" style="margin-top:6px"><input id="app-project-path" placeholder="git 저장소 폴더 경로" size="48" value="${esc(a.project || "")}">
         <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
-    const controls = desktop ? `<div class="row2" style="margin-top:6px"><label>실행 방식 <select id="rt-mode" ${busy ? "disabled" : ""}>
-          <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행(이 프로그램이 run을 처리)</option>
-          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용(에이전트 실행 방식의 다른 프로그램이 run을 처리)</option></select></label>
+    const controls = desktop ? `<div class="row2" style="margin-top:6px"><label><span class="tip"${tip("에이전트 실행: 이 프로그램이 run을 처리한다.\n관찰 전용: 메신저 이력과 git만 읽으며, run은 에이전트 실행 방식의 다른 프로그램이 처리한다.")}>실행 방식</span> <select id="rt-mode" ${busy ? "disabled" : ""}>
+          <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행</option>
+          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용</option></select></label>
         ${r.running ? `<button id="rt-stop" class="danger" ${busy ? "disabled" : ""}>런타임 중지</button><button id="rt-restart" ${busy ? "disabled" : ""}>재시작</button>`
                     : `<button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>런타임 시작</button>`}</div>` : "";
-    const steps = !r.running && desktop ? `<ol class="steps muted">
-        <li>git 저장소 폴더를 선택해 프로젝트를 엽니다(<code>.adw/config.yaml</code>이 없으면 만들어집니다).</li>
-        <li><a href="#/settings">설정</a>에서 Discord 서버 id, 채널 이름, 프로바이더를 입력하고 저장합니다.</li>
-        <li>같은 화면의 'API 키·토큰'에서 Discord 봇 토큰과 LLM API 키를 저장합니다(값은 <code>${esc(a.secrets_path || "")}</code>에 소유자 전용 권한으로 보관).</li>
-        <li>런타임을 시작합니다. 첫 시작에는 Discord 로그인으로 수 초가 걸립니다.</li></ol>` : "";
     return `<section class="panel"><h2>${desktop ? "프로그램" : "프로세스"} ${runtimeChip()}</h2>
       <dl><dt>프로젝트</dt><dd>${project}</dd><dt>런타임</dt><dd>${r.running ? (a.live ? "에이전트 실행 중" : "관찰 전용") : esc((RT_LABEL[r.state] || [r.state])[0])}</dd></dl>
-      ${picker}${controls}${created}${cfgErr}${rtErr}${secErr}${steps}</section>`;
+      ${picker}${controls}${created}${cfgErr}${rtErr}${secErr}</section>`;
   }
 
   function renderBrowse() {
@@ -413,14 +414,15 @@
   const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
   function renderField(f) {
     const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
-    const lab = `<label for="${id}">${esc(f.label)}<small>${esc(f.help)}${f.nullable ? " (비우면 없음)" : ""}</small></label>`;
+    const lab = `<label for="${id}"><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
+    const empty = f.nullable ? ' placeholder="(없음)"' : "";  // an empty input of a nullable field means no value
     let input;
     if (f.type === "boolean") input = `<div><input type="checkbox" id="${id}" data-path="${esc(f.path)}" data-type="boolean" data-nodraft ${v ? "checked" : ""}></div>`;
     else if (f.type === "enum") input = `<select id="${id}" data-path="${esc(f.path)}" data-type="enum" data-nodraft>${f.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${f.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
-    else if (f.type === "integer" || f.type === "number") input = `<input type="number" id="${id}" data-path="${esc(f.path)}" data-type="${f.type}" data-nodraft ${f.type === "number" ? 'step="any"' : 'step="1"'} value="${v == null ? "" : esc(v)}">`;
+    else if (f.type === "integer" || f.type === "number") input = `<input type="number" id="${id}" data-path="${esc(f.path)}" data-type="${f.type}" data-nodraft ${f.type === "number" ? 'step="any"' : 'step="1"'} value="${v == null ? "" : esc(v)}"${empty}>`;
     else if (f.type === "string_list") input = `<textarea id="${id}" data-path="${esc(f.path)}" data-type="string_list" data-nodraft placeholder="한 줄에 하나">${esc((v || []).join("\n"))}</textarea>`;
     else if (f.type === "providers") input = renderProviders(f);
-    else input = `<input type="text" id="${id}" data-path="${esc(f.path)}" data-type="string" data-nodraft value="${v == null ? "" : esc(v)}">`;
+    else input = `<input type="text" id="${id}" data-path="${esc(f.path)}" data-type="string" data-nodraft value="${v == null ? "" : esc(v)}"${empty}>`;
     return lab + input + (err ? `<div class="ferr">${esc(err)}</div>` : "");
   }
 
@@ -431,23 +433,22 @@
       if (k.type === "enum") return `<select id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft>${k.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${k.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
       return `<input type="text" id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft value="${v == null ? "" : esc(v)}" placeholder="${k.nullable ? "(없음)" : ""}">`;
     };
-    return `<div><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th title="${esc(k.help)}">${esc(k.label)}</th>`).join("")}<th></th></tr></thead><tbody>` +
+    return `<div><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
       names.map((n) => `<tr><td><code>${esc(n)}</code></td>${f.fields.map((k) => `<td>${cell(n, k, provs[n][k.path])}</td>`).join("")}
         <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">삭제</button>`}</td></tr>`).join("") +
-      `<tr><td><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-        <td colspan="${f.fields.length - 1}" class="muted">이름은 소문자·숫자·-·_ 로 시작은 소문자. 추가 뒤 '설정 저장'을 눌러야 파일에 기록됩니다.</td><td><button id="prov-add">추가</button></td></tr></tbody></table></div>`;
+      `<tr><td${tip("소문자로 시작하고 소문자, 숫자, -, _만 사용할 수 있다.")}><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+        <td colspan="${f.fields.length - 1}"></td><td><button id="prov-add">추가</button></td></tr></tbody></table></div>`;
   }
 
   function renderSettings() {
     const st = S.settings, a = S.app; if (!st) return a ? renderApp() : "";
     const dirty = Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
-    const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음: 저장하면 만들어집니다)"}</span></h2>
+    const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음)"}</span></h2>
       ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
       ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
-      <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button>
-        <span class="muted">${st.restart_required ? "저장한 값은 런타임을 재시작해야 적용됩니다." : "저장한 값은 다음 런타임 시작부터 적용됩니다."} 비밀값은 이 파일에 쓰지 않습니다.</span></div></section>`;
-    const sections = st.form.map((sec) => `<section class="panel"><h2>${esc(sec.label)}${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
-      ${sec.help ? `<p class="muted">${esc(sec.help)}</p>` : ""}<div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
+      <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${st.restart_required ? tip("저장한 값은 런타임을 재시작해야 적용된다.") : ""}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></section>`;
+    const sections = st.form.map((sec) => `<section class="panel"><h2><span${sec.help ? ` class="tip"${tip(sec.help)}` : ""}>${esc(sec.label)}</span>${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
+      <div class="fields">${sec.fields.map(renderField).join("")}</div></section>`).join("");
     return head + renderSecrets() + sections;
   }
 
@@ -457,12 +458,13 @@
     const rows = sc.secrets.map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
-    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)}<br>아래 버튼은 파일을 <code>secrets.yaml.broken-&lt;시각&gt;</code>으로 옮기고 빈 저장소로 계속합니다(값은 다시 입력). <button id="secrets-reset" class="danger">깨진 파일 치우기</button></div>` : "";
+    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("파일을 secrets.yaml.broken-<시각>으로 옮기고 빈 저장소로 계속한다. 값은 다시 입력해야 한다.")}>깨진 파일 치우기</button></div>` : "";
     // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
     // shown here so the operator quotes them or saves the value again from this page.
     const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
-    return `<section class="panel"><h2>API 키·토큰 <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
-      <p class="muted">설정이 참조하는 환경 변수만 나열됩니다(프로바이더의 API 키 변수, Discord 봇 토큰, PR 생성 토큰). 저장한 값은 위 파일에 소유자 전용 권한(0600)으로 평문 보관되고 이 프로세스의 환경 변수로 내보내집니다. 값은 화면에 다시 표시되지 않습니다(마지막 4자만).${sc.restart_required ? " 실행 중인 런타임의 LLM 프로바이더 목록은 재시작 후에 바뀝니다." : ""}</p>
+    const storage = "설정이 참조하는 환경 변수만 나열한다. 저장한 값은 이 파일에 소유자 전용 권한(0600)의 평문으로 보관하고 이 프로세스의 환경 변수로 내보낸다."
+      + (sc.restart_required ? "\n실행 중인 런타임의 LLM 프로바이더 목록은 재시작한 뒤에 변경된다." : "");
+    return `<section class="panel"><h2><span class="tip"${tip(storage)}>API 키·토큰</span> <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
       <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
   }
 
@@ -547,7 +549,7 @@
     const check = $("#models-check"); if (check) check.addEventListener("click", () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")));
     const sync = $("#models-sync");
     if (sync) sync.addEventListener("click", () => {
-      if (!confirm("프로바이더에 모델 목록을 요청하고, 카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록합니다.\n파일을 다시 기록하면 파일의 주석은 유지되지 않습니다. 계속합니까?")) return;
+      if (!confirm("카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록하며, 파일의 주석은 유지되지 않습니다. 계속합니까?")) return;
       modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
     });
   }
@@ -581,7 +583,7 @@
           let r;
           try { r = await api("/api/settings", { config: cfg }); }
           catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
-            if (e.status !== 409 || !confirm(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까? (git으로 이전 내용을 복구할 수 있습니다)`)) throw e;
+            if (e.status !== 409 || !confirm(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까?`)) throw e;
             r = await api("/api/settings", { config: cfg, overwrite: true });
           }
           S.edits = {}; S.provEdits = null; return r; }
