@@ -41,8 +41,8 @@ models:
       max_tokens_param: max_tokens
 
 workflow:
-  max_feedback_rounds: 3
-  max_rejects: 2
+  max_feedback_rounds: 3                # FEEDBACK rounds per attempt before the superior rules (0 = no limit)
+  max_rejects: 2                        # REJECTs per work item (0 = no limit)
   max_agent_turns: 40
   budget_usd: 20
   max_parallel_llm: 8
