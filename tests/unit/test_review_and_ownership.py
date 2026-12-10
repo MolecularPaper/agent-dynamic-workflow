@@ -868,9 +868,9 @@ async def test_work_orders_on_the_same_paths_are_not_in_progress_together(repo):
 async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_reports(repo):
     script = Script(director_final={"title": "t", "summary": "The checks fail.", "details": "d", "risks": []})
     rt, messenger, run, ctx = await team_run(repo, script)
-    rt.cfg.checks.commands, rt.cfg.checks.gate, rt.cfg.checks.max_fix_rounds = ["false"], True, 1
+    rt.cfg.tools.allowed_commands = ["false"]
     head = ctx.org.division_head("engineering")
-    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"work_orders": [
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"check_commands": ["false"], "work_orders": [
         {"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]})
     await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
     await rt.send(run, MsgType.REVIEW, "director", head, work_item="W1", payload={"verdict": "APPROVE", "comments": "ok"})
@@ -883,13 +883,19 @@ async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_repor
     assert "$ false\nexit code 1" in order["objective"] and "do not delete, skip or weaken a test" in order["objective"]
     assert order["acceptance_criteria"] == ["`false` exits with 0 on the run branch"]
     assert view.last(MsgType.WORK_ORDER, work_item="W2") is not None and not view.finished
-    # the fix is approved but the check still fails and the rounds are spent: the run ends and says so
+    # the fix is approved but the check still fails: a second order goes out, the last one
     await rt.send(run, MsgType.REVIEW, "director", head, work_item="W2", payload={"verdict": "APPROVE", "comments": "ok"})
+    await director.schedule(ctx)
+    view = await view_of(messenger, run)
+    assert view.last(MsgType.WORK_ORDER, work_item="W3") is not None and not view.finished
+    assert view.of_type(MsgType.DISPATCH_PLAN)[-1].summary == "final checks failed (1 of them): fix round 2 of 2"
+    # the rounds are spent: the run ends and says so
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W3", payload={"verdict": "APPROVE", "comments": "ok"})
     await director.schedule(ctx)
     view = await view_of(messenger, run)
     report = view.last(MsgType.FINAL_REPORT)
     assert report is not None and report.payload["checks_passed"] is False and report.payload["checks"][0]["exit_code"] == 1
-    assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 1
+    assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 2
 
 
 async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_division_exists(repo):

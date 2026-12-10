@@ -11,13 +11,16 @@ from src.domain.address import DIRECTOR, HR, LOG, USER
 from src.domain.envelope import SUMMARY_CHARS, Envelope, MsgType, Verdict
 from src.domain.org import HR_DIVISION
 from src.domain.seed import DEVELOP_DEPARTMENT
-from src.domain.work import BUDGET_QUESTION, CLARIFICATION_QUESTION, ORG_SCOPE, WORK_SCOPE, scope_of
+from src.domain.work import BUDGET_QUESTION, CLARIFICATION_QUESTION, ORG_SCOPE, WORK_SCOPE, RunView, scope_of
 from src.orchestration.base import AgentHandler
 from src.orchestration.context import RunContext
 from src.orchestration.dag import ready, validate_dag
+from src.orchestration.delivery import CheckResult
 from src.orchestration.orgchanges import apply_changes
 from src.orchestration.ownership import normalize_path, ownership_problem, shared_paths
 from src.orchestration.status import render_status
+from src.tools.base import ToolDenied
+from src.tools.shell import allowed_argv
 
 ME = DIRECTOR
 log = logging.getLogger(__name__)
@@ -30,12 +33,48 @@ PLANNING_RULES = (
     "under them). Two work orders must not share a path unless one lists the other in `depends_on`: orders that "
     "edit the same files at the same time cannot be merged without redoing one of them."
 )
+_CHECK_COMMANDS = "check_commands"  # DISPATCH_PLAN payload key: the commands of the run's final checks
 _CHECK_FIX_OUTPUT = 1500  # characters of a failing check's output quoted in the work order that fixes it
 _CHECK_FIX = "check_fix"  # payload kind of a DISPATCH_PLAN that orders the fix of failing final checks
+_MAX_CHECK_FIX_ROUNDS = 2  # work orders that fix failing final checks before the run reports the failure
 _LISTED_FILES = 300  # repository files listed in the prompt that analyzes the directive
 _OBJECTIVE_CHARS = 300  # characters of a work order's objective quoted in the Director's review prompt
 _REPORT_SUMMARY_CHARS = 1800  # characters of the FINAL_REPORT summary (report, PR link, delivery error)
 _ORG_CHART_PATH = ".adw/org/ORG_CHART.md"  # the organization chart HR keeps for readers
+
+
+def check_rules(allowed: list[str]) -> str:
+    """What the dispatch prompt says about the ``check_commands`` of the plan."""
+    return (
+        "In `check_commands`, name the commands that verify the whole result: the repository's own test and lint "
+        "commands as its CI configuration, build files or README give them (read them with your tools instead of "
+        "guessing), or the ones this work sets up. The runtime runs each of them on the run branch when every "
+        "work order is approved, and orders a fix when one fails. Each must be a single command without shell "
+        f"operators that begins with one of {allowed}. Leave the list empty when no such command verifies the "
+        "result."
+    )
+
+
+def check_commands_problem(commands: list[str], allowed: list[str]) -> str | None:
+    """Why the check commands of a plan cannot be taken: the runtime would not run one of them."""
+    refused = []
+    for command in commands:
+        try:
+            allowed_argv(command, allowed)
+        except (ToolDenied, ValueError):  # ValueError: quoting that cannot be split into arguments
+            refused.append(command)
+    if not refused:
+        return None
+    return (f"check_commands must be single commands without shell operators that begin with one of {allowed}; "
+            f"not accepted: {refused}. Leave the list empty when no such command verifies the result.")
+
+
+def planned_checks(view: RunView) -> list[str]:
+    """The check commands of a run: those of its dispatch plan (follow-up and fix plans carry none)."""
+    for plan in view.of_type(MsgType.DISPATCH_PLAN):
+        if _CHECK_COMMANDS in plan.payload:
+            return list(plan.payload[_CHECK_COMMANDS])
+    return []
 
 
 def next_free_id(taken: set[str]) -> str:
@@ -178,6 +217,7 @@ class DirectorAgent(AgentHandler):
         request = view.last(MsgType.ORG_ASSESS_REQUEST)
         analysis = request.payload.get("analysis") if request else {}
         divisions = [d.id for d in ctx.org.divisions]
+        allowed = self.rt.cfg.tools.allowed_commands
 
         async def check(plan: DispatchPlan) -> str | None:
             ids = [w.id for w in plan.work_orders]
@@ -193,7 +233,7 @@ class DirectorAgent(AgentHandler):
             if not problem and enforce:
                 problem = ownership_problem({w.id: (w.paths, list(w.depends_on)) for w in plan.work_orders},
                                             "work order")
-            return problem
+            return problem or check_commands_problem(plan.check_commands, allowed)
 
         enforce = self.rt.cfg.workflow.enforces_ownership
         prompt = render("Dispatch the directive to divisions as work orders.", [
@@ -202,6 +242,7 @@ class DirectorAgent(AgentHandler):
             ("Instructions", "Use ids W1, W2, ... Each work order goes to one division. Use depends_on "
                              "when a division needs another division's merged result."),
             ("Planning rules", PLANNING_RULES if enforce else None),
+            ("Final checks", check_rules(allowed)),
         ])
         plan, usage = await self.rt.llm(ctx, ME, "director_dispatch", prompt, DispatchPlan, check=check)
         orders = [{**w.model_dump(), "paths": [normalize_path(p) for p in w.paths]} for w in plan.work_orders]
@@ -220,7 +261,8 @@ class DirectorAgent(AgentHandler):
                 "depends_on": [o["id"] for o in orders],
             })
         await self.rt.send(env.run, MsgType.DISPATCH_PLAN, ME, LOG, reply_to=env.id, usage=usage,
-                           summary=plan.status_note or f"{len(orders)} work orders", payload={"work_orders": orders})
+                           summary=plan.status_note or f"{len(orders)} work orders",
+                           payload={"work_orders": orders, _CHECK_COMMANDS: list(dict.fromkeys(plan.check_commands))})
         await self.schedule(ctx)
 
     # ------------------------------------------------------------------ scheduling
@@ -305,9 +347,10 @@ class DirectorAgent(AgentHandler):
     # ------------------------------------------------------------------ completion
     async def finalize(self, ctx: RunContext) -> None:
         view = await self.rt.view(ctx.run)
-        checks = await self.rt.run_checks(ctx.work_branch)
+        checks = await self.rt.run_checks(ctx.work_branch, planned_checks(view))
         failed = [c for c in checks if c["exit_code"] != 0]
-        if failed and await self._order_check_fix(ctx, view, failed):
+        # Only a command that ran can be made to pass by changing the code: one that was not run is reported.
+        if await self._order_check_fix(ctx, view, [c for c in failed if c["exit_code"] is not None]):
             return  # a work order to make the checks pass went out: finalize runs again when it is approved
         unresolved = sorted({e.work_item for e in view.of_type(MsgType.REVIEW)
                              if e.sender == ME and e.work_item and e.payload.get("forced")
@@ -318,8 +361,9 @@ class DirectorAgent(AgentHandler):
             ("Final checks on the run branch", checks),
             ("Work orders closed at the review limit with open issues (report them as unresolved)", unresolved),
             ("Instructions", "Report what was changed, how it was verified, open issues and escalations. A "
-                             "failing check or an unresolved work order means the directive is not fully met: "
-                             "say so in the first sentence of the summary."),
+                             "failing check or an unresolved work order means the directive is not fully met, "
+                             "and a check that was not run means the result is not verified by it: say so in "
+                             "the first sentence of the summary."),
         ])
         report, usage = await self.rt.llm(ctx, ME, "director_final", prompt, FinalReport)
         body = f"{report.summary}\n\n{report.details}\n\n" + "\n".join(f"- risk: {r}" for r in report.risks)
@@ -349,14 +393,13 @@ class DirectorAgent(AgentHandler):
                 return division.id
         return next((d.id for d in org.divisions if d.id != HR_DIVISION), org.divisions[0].id)
 
-    async def _order_check_fix(self, ctx: RunContext, view, failed: list) -> bool:
-        """With ``checks.gate``: order the fix of failing final checks instead of reporting them. The commands,
-        exit codes and output tails are the work order's objective, so "done" is decided by the commands and
-        not by a reviewer's reading. Bounded by ``checks.max_fix_rounds``; returns False when no order went out
-        (the gate is off, or the rounds are spent: the run then ends with ``checks_passed: false``)."""
-        cfg = self.rt.cfg.checks
+    async def _order_check_fix(self, ctx: RunContext, view: RunView, failed: list[CheckResult]) -> bool:
+        """Order the fix of failing final checks instead of reporting them. The commands, exit codes and output
+        tails are the work order's objective, so "done" is decided by the commands and not by a reviewer's
+        reading. Bounded by ``_MAX_CHECK_FIX_ROUNDS``; returns False when no order went out (nothing failed, or
+        the rounds are spent: the run then ends with ``checks_passed: false``)."""
         rounds = sum(1 for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == _CHECK_FIX)
-        if not cfg.gate or rounds >= cfg.max_fix_rounds:
+        if not failed or rounds >= _MAX_CHECK_FIX_ROUNDS:
             return False
         orders = await self.plan_orders(ctx)
         division = self._fix_division(ctx.org)
@@ -372,7 +415,7 @@ class DirectorAgent(AgentHandler):
         }
         await self.rt.send(ctx.run, MsgType.DISPATCH_PLAN, ME, LOG,
                            summary=f"final checks failed ({len(failed)} of them): fix round {rounds + 1} of "
-                                   f"{cfg.max_fix_rounds}",
+                                   f"{_MAX_CHECK_FIX_ROUNDS}",
                            payload={"work_orders": [order], "kind": _CHECK_FIX})
         await self.schedule(ctx)
         return True

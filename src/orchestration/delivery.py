@@ -1,6 +1,6 @@
 """Final checks and delivery of a run, and the worktrees its branches hold.
 
-``Delivery`` runs the configured check commands on a revision, resolves the branch a run's pull request
+``Delivery`` runs the check commands of a run on a revision, resolves the branch a run's pull request
 targets, pushes the run branch and opens the pull request, and removes the worktrees (and the merged
 intermediate branches) a run no longer needs.
 """
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,18 +22,20 @@ from src.gitops import naming
 from src.gitops.pr import PullRequestCreator
 from src.gitops.service import GitError, GitService
 from src.orchestration.context import RunContext
-from src.tools.shell import command_runner
+from src.tools.shell import allowed_argv, command_runner
 
 log = logging.getLogger(__name__)
 _CHECK_OUTPUT_CHARS = 4000  # tail of a check command's output kept in the FINAL_REPORT
 _CHECKS_DIR_PREFIX = "adw-checks-"  # name prefix of the temporary worktree the final checks run in
+_NOT_RUN = "not run"  # start of the output reported for a check command that was not run
 
 
 class CheckResult(TypedDict):
-    """One final-check command as reported in the FINAL_REPORT payload."""
+    """One final-check command as reported in the FINAL_REPORT payload. ``exit_code`` is None when the command
+    was not run (the allow-list refuses it, or it could not be started); ``output`` then says why."""
 
     command: str
-    exit_code: int
+    exit_code: int | None
     output: str
 
 
@@ -46,8 +47,11 @@ class Delivery:
         self.git = git
         self.pr_creator = pr_creator
 
-    async def run_checks(self, ref: str) -> list[CheckResult]:
-        commands = self.cfg.checks.commands
+    async def run_checks(self, ref: str, commands: list[str]) -> list[CheckResult]:
+        """Run ``commands`` (the check commands of the run's dispatch plan) in a detached checkout of ``ref``.
+        They come from a model, so each passes the rule of a Worker's ``run_command`` (``allowed_argv``) here as
+        well as when the plan was taken: the allow-list may have changed since. A command that is refused or
+        cannot be started (its program is missing) is reported as not run instead of failing the caller."""
         if not commands:
             return []
         path = Path(tempfile.mkdtemp(prefix=_CHECKS_DIR_PREFIX))
@@ -56,7 +60,12 @@ class Delivery:
         try:
             await self.git.worktree_run("add", "--detach", str(path), ref)
             for cmd in commands:
-                code, output = await runner(shlex.split(cmd), path, self.cfg.tools.command_timeout)
+                try:
+                    argv = allowed_argv(cmd, self.cfg.tools.allowed_commands)
+                    code, output = await runner(argv, path, self.cfg.tools.command_timeout)
+                except (ValueError, OSError) as exc:  # ToolDenied is a PermissionError, a missing program an OSError
+                    results.append({"command": cmd, "exit_code": None, "output": f"{_NOT_RUN}: {exc}"})
+                    continue
                 results.append({"command": cmd, "exit_code": code, "output": output[-_CHECK_OUTPUT_CHARS:]})
         finally:
             # `worktree remove` untracks it; the directory is removed either way (a failed `add` leaves the

@@ -547,8 +547,8 @@ class Runtime:
         raise BudgetPaused()
 
     # ------------------------------------------------------------------ checks / delivery
-    async def run_checks(self, ref: str) -> list[CheckResult]:
-        return await self.delivery.run_checks(ref)
+    async def run_checks(self, ref: str, commands: list[str]) -> list[CheckResult]:
+        return await self.delivery.run_checks(ref, commands)
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:
         return await self.delivery.deliver(ctx, title, body)

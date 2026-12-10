@@ -204,4 +204,4 @@ async def test_the_pr_base_and_the_checks_are_resolved_without_a_runtime(repo):
         await delivery.pr_base(commit)
     cfg.git.create_pr = False
     assert await delivery.pr_base(commit) == commit  # a run on a commit, without a PR
-    assert await delivery.run_checks("main") == []  # no check commands are configured
+    assert await delivery.run_checks("main", []) == []  # the plan of the run names no check command
