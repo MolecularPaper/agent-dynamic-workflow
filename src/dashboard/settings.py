@@ -180,18 +180,25 @@ def unvalidated_config(root: Path, fallback: AdwConfig) -> dict[str, Any]:
     return _deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
 
 
+_ROOT_LABEL = "일반"  # label of the fields at the top level of the file
+_ROOT_GROUP = "general"  # their menu key; no configuration section has this name
+
+
 def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Flat list of sections (one per model, nested models as their own section) with typed fields. The
     providers mapping is one field of type ``providers`` whose ``fields`` describe a ProviderConfig.
-    ``data`` (default: ``cfg``'s values) supplies the field values, e.g. those of a file that does not validate."""
+    ``group`` and ``group_label`` name the top-level section a section belongs to: the page's settings menu has
+    one entry per group. ``data`` (default: ``cfg``'s values) supplies the field values, e.g. those of a file
+    that does not validate."""
     schema = AdwConfig.model_json_schema()
     data = config_json(cfg) if data is None else data
     sections: list[dict[str, Any]] = []
 
-    def walk(path: str, node: dict[str, Any], value: dict[str, Any]) -> None:
+    def walk(path: str, node: dict[str, Any], value: dict[str, Any], group: tuple[str, str] | None = None) -> None:
         node = _resolve(schema, node)
-        label, help_text = _LABELS.get(path, (path or "일반", ""))
-        section = {"path": path, "label": label if path else "일반", "help": help_text, "fields": []}
+        label, help_text = _LABELS.get(path, (path, "")) if path else (_ROOT_LABEL, "")
+        group = group or (path or _ROOT_GROUP, label)
+        section = {"path": path, "label": label, "help": help_text, "group": group[0], "group_label": group[1], "fields": []}
         sections.append(section)
         nested: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         for key, prop in node["properties"].items():
@@ -213,7 +220,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
             else:
                 section["fields"].append(_field(schema, sub, prop, value.get(key)))
         for sub, resolved, sub_value in nested:
-            walk(sub, resolved, sub_value)
+            walk(sub, resolved, sub_value, group if path else None)  # a top-level section starts its own group
 
     walk("", schema, data)
     return [s for s in sections if s["fields"]]
