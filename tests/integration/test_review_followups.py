@@ -61,6 +61,27 @@ async def test_the_conflict_loop_is_bounded_like_quality_rounds(repo):
     assert await rt.git.rev(team_branch) == await rt.git.rev(dept_branch)
 
 
+async def test_with_a_limit_of_zero_the_conflict_loop_is_not_bounded(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    rt.cfg.workflow.max_feedback_rounds = 0
+    run = await rt.start_run("main", "x")
+    ctx = await rt.context(run)
+    wi = "W1/develop"
+    await rt.git.create_branch(naming.dept_branch(run, wi), ctx.work_branch)
+
+    async def can_merge(target, source):
+        return MergeResult(merged=False, conflicts=["calc.py"])
+
+    rt.git.can_merge = can_merge  # type: ignore[method-assign]
+    rounds = 6  # twice the default limit
+    for _ in range(rounds):
+        await rt.handlers["div"].logic.on_submission(_submission(run, "mgr:develop", "div:engineering", wi), "div:engineering")
+    view = RunView(await messenger.history(run))
+    reviews = view.of_type(MsgType.REVIEW)
+    assert len(reviews) == rounds and all(r.verdict == Verdict.FEEDBACK and "conflict" in r.payload for r in reviews)
+    assert view.of_type(MsgType.ESCALATION) == []
+
+
 async def test_the_division_conflict_loop_rejects_and_escalates_to_the_director(repo):
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
     run = await rt.start_run("main", "x")
