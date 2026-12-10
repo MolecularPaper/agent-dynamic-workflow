@@ -10,7 +10,7 @@
 | Director 4 | Division별 작업 지시 | `on_org_assessment`: `DispatchPlan`(DAG 검증, id 형식 검증) → `schedule()`가 `ready()` 순서로 `WORK_ORDER` 발행 | 같은 테스트(W2가 W1 이후에 시작) |
 | Director 5 | Division 결과 검토, 승인/피드백 | `on_submission`: `DirectorReview`(APPROVE/FEEDBACK만), 후속 작업지시 `normalize_follow_ups` | `test_full_workflow`(W1 FEEDBACK → APPROVE), `tests/unit/test_org_and_router.py`의 follow-up 테스트 |
 | Director 6 | 모든 Division 승인 시 병합 | Division 승인 시점에 Department 브랜치가 작업용 브랜치에 병합되고(`division.py`), Director는 `view_diff(base='<commit>^1', head='<commit>')` 도구로 병합 커밋의 first-parent diff를 검토하도록 지시받는다(`director.py`의 'How to inspect') | `test_full_workflow`의 MERGE_NOTICE 순서 검증 |
-| Director 7 | 사용자에게 상세 보고 | `finalize`: 최종 checks 실행 → `FinalReport` → push·PR 생성 → `FINAL_REPORT` | `test_full_workflow`(pr_url), `tests/unit/test_gitlab.py` |
+| Director 7 | 사용자에게 상세 보고 | `finalize`: 최종 검증 실행(03 문서 7절) → `FinalReport` → push·PR 생성 → `FINAL_REPORT` | `test_full_workflow`(pr_url), `tests/unit/test_gitlab.py` |
 | Director 8 | 워크플로우 현황 문서 작성·갱신 | `STATUS` 메시지(`log` 수신)와 `orchestration/status.py::render_status`; `/adw status`, 대시보드 "상태 문서"(`GET /api/runs/{run}`의 `status_markdown`) | `tests/unit/test_dashboard.py::test_actions_post_to_the_messenger_and_resume_needs_the_live_process`, `tests/unit/test_perf_regressions.py` |
 | Division 1~5 | Department 지시, 검토(승인/거부/피드백), 병합, Director 제출, 피드백 하향 전파 | `orchestration/division.py` `DivisionLogic`: `DIVISION_PLAN`(내부 의존성), `on_submission`(REJECT 시 `reset_branch`), `MERGE_NOTICE`, `on_director_review`(`division_route_feedback`) | `test_full_workflow`, `test_department_merge_race_sends_the_leader_down_the_sync_path` |
 | Division 겸임 | Department가 1개인 Division은 Manager가 담당 | `domain/org.py::division_head`; 겸임 Manager는 Management 계층으로 Claude 실행(`runtime.spec_for`) | `tests/unit/test_org_and_router.py` |
@@ -55,7 +55,7 @@
 | 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
 |---|---|---|---|
 | P3 | 판정 핸들러의 `reply_to` 멱등성 | 재처리 시 같은 SUBMISSION에 두 번 판정하지 않는 가드는 Director(`director.py::on_submission`)에만 있다. 다른 판정 핸들러는 메시지가 ack 전에 두 번 처리되면 LLM 판정을 다시 실행할 수 있다(비용 낭비, 판정 자체는 일관됨). | 핸들러 공통 기반(`orchestration/base.py`)에 "내 REVIEW가 이미 `reply_to`로 존재하면 건너뜀"을 두고, 같은 SUBMISSION 2회 처리 테스트를 역할별로 추가한다. REJECT 경로는 브랜치 리셋을 동반하므로 복구 의미를 먼저 정한다. |
-| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(09 문서 2절 6항). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 원장 형식 변경이므로 Discord 실연동 검증이 필요하다. |
+| P3 | 한 Discord 길드에 두 프로젝트 | 봉투에 프로젝트 식별자가 없어 두 런타임이 같은 길드를 쓰면 서로의 run을 처리한다(`discord_transport.py::_ingest`는 채널을 구분하지 않음). 운영 지침은 프로젝트당 길드 하나(09 문서 2절 6항). | `Envelope.project` 필드(하위 호환: 없으면 현재 프로젝트로 간주)와 전송 계층 필터. 메시지 이력 형식 변경이므로 Discord 실연동 검증이 필요하다. |
 | P3 | 프로바이더 kind 레지스트리 | 새 LLM 프로바이더 kind는 `config.py`, `agents/factory.py`, `secrets.py`, `dashboard/settings.py`, `dashboard.html`의 분기를 함께 수정해야 한다. kind의 값은 `llm/base.py`의 `KIND_*` 상수로 선언했고 Python 모듈의 분기는 이 상수를 참조한다(4.4절). | kind → (프로바이더 클래스, 필요한 비밀값 이름, 표시 이름) 표 하나를 `llm/`에 두고 나머지가 그 표를 읽게 한다. |
 | P3 | 메신저 경계의 오류 유형·재시도 | `ack` 실패 한 번이 메시지를 unacked로 남겨 재개 시 LLM 턴 전체를 다시 실행한다(`runtime.py::_mailbox`). | 전송 계층 예외를 `MessengerError`로 통일하고 `ack`·`post`에 한정된 재시도를 둔다. |
 | P3 | 대시보드 단일 페이지 구조 | `dashboard.html`은 라우트 하나가 라우트 표·로드·렌더·바인딩 4곳에 흩어지고, 전체 재렌더가 입력 보존 우회 장치를 요구한다. | 페이지를 라우트별 모듈(`resources/dashboard/*.js`)로 나누고 부분 갱신으로 바꾼다. 브라우저 테스트(`tests/browser`)가 회귀를 잡는다. |
@@ -77,7 +77,7 @@
 | 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
 |---|---|---|---|
 | P3 | 도구 오류 표현의 이원화 | `tools/fs.py`·`tools/gitread.py`는 일부 실패를 `"error: ..."` 문자열(모델에는 `is_error=False`)로, 나머지는 `ToolDenied` 예외(`is_error=True`)로 돌려준다. | `ToolError` 예외로 통일한다. `tests/unit/test_tools_and_git.py`의 문자열 단언 2곳과 모델이 보는 `is_error` 값이 바뀌므로 별도 커밋에서 테스트와 함께 바꾼다. |
-| P3 | 원장 payload의 dict 직접 색인 | `director.py`·`division.py`·`team.py`가 REVIEW·PLAN payload를 `dict`로 직접 읽고, 다른 경로는 pydantic으로 재검증한다. 같은 코드가 쓰고 읽으므로 현재 결함은 없다. | payload 스키마(`agents/schemas.py`)의 `model_validate`를 읽기 경로에도 적용한다(5개 모듈 변경). |
+| P3 | 메시지 이력 payload의 dict 직접 색인 | `director.py`·`division.py`·`team.py`가 REVIEW·PLAN payload를 `dict`로 직접 읽고, 다른 경로는 pydantic으로 재검증한다. 같은 코드가 쓰고 읽으므로 현재 결함은 없다. | payload 스키마(`agents/schemas.py`)의 `model_validate`를 읽기 경로에도 적용한다(5개 모듈 변경). |
 | P3 | 동기 파일 입출력 | `tools/fs.py`의 read/write/edit와 `GitService.files_with_markers`가 이벤트 루프를 막는다. 측정값은 50 MB 파일 기준 0.1초로 3단계에서 고친 `list_files`보다 훨씬 작다. | `asyncio.to_thread`로 감싼다. |
 | P3 | 프로바이더별 일시 오류 판정 불일치 | Anthropic, Claude Code, Gemini 어댑터는 `llm/base.py`의 `is_retryable_status`로 재시도할 상태 코드를 판정한다(4.4절). OpenAI 호환 어댑터는 SDK의 예외 클래스로 분류하므로 408과 409 응답을 재시도하지 않는다(`llm/openai_compat_provider.py`의 `complete`). | OpenAI 호환 어댑터도 `APIStatusError`의 상태 코드를 `is_retryable_status`로 판정한다. 재시도 대상이 늘어나는 동작 변경이므로 테스트와 함께 별도 커밋으로 변경한다. |
 | P3 | 대시보드 페이지의 전체 재렌더 | 5초마다 `innerHTML` 전체 교체와 리스너 재바인딩. 이번에 `load()` 중복 실행 방지와 `S.refresh` 선언만 반영했다. | 4절 "대시보드 단일 페이지 구조" 항목과 함께 처리한다. verdict 칩·option 목록·dirty 표시 템플릿 헬퍼 추출 포함. |
@@ -96,20 +96,20 @@
 이번 단계에서 수정한 항목(메신저 팩토리, `CommandSink` 이동, `RunContext`·프롬프트 조립 분리, 조직 변경의 커밋 선행, Management 모델의 프로바이더 kind 검사, 실행기 턴 루프의 사용량 한도 변환, `RunView.issued_items`/`open_questions` 통합, `naming.run_prefix`, 대시보드 개요 캐시 초기화, `errors.py`)은 커밋 메시지와 `tests/integration/test_architecture_regressions.py`에 근거를 두었다.
 
 ### 4.3 2차 테스트 준비(2026-10-16)에서 처리한 항목과 남긴 과제
-1차 테스트(09 문서 8절)에서 드러난 무인 운영 차단 결함 4건을 처리했다: (1) 프로세스 밖에 이력을 남기지 않는 `memory` 메신저 → 파일 원장 `messenger.type: file`과 git 미러(02 문서 7절, 06 문서 5절), (2) 재시작 후 수동 재개와 일시 오류 재시도 소진 후 수동 재개 → 시작 시 자동 재개와 프로바이더 쿨다운(06 문서 3절), (3) 런타임 전체에 걸리던 사용량 한도 정지 → 프로바이더별 정지(04 문서 2절), (4) 파일로 남지 않던 턴·도구 호출 → 트레이스·로그 파일(04 문서 1절, 07 문서 1절). 검증: `tests/unit/test_file_messenger.py`, `test_ledger_mirror.py`, `test_runtime_pauses.py`, `test_trace.py`, `tests/integration/test_unattended.py`.
+1차 테스트(09 문서 8절)에서 드러난 무인 운영 차단 결함 4건을 처리했다: (1) 프로세스 밖에 이력을 남기지 않는 `memory` 메신저 → 메시지 이력 파일 `messenger.type: file`과 git 미러(02 문서 7절, 06 문서 5절), (2) 재시작 후 수동 재개와 일시 오류 재시도 소진 후 수동 재개 → 시작 시 자동 재개와 프로바이더 쿨다운(06 문서 3절), (3) 런타임 전체에 걸리던 사용량 한도 정지 → 프로바이더별 정지(04 문서 2절), (4) 파일로 남지 않던 턴·도구 호출 → 트레이스·로그 파일(04 문서 1절, 07 문서 1절). 검증: `tests/unit/test_file_messenger.py`, `test_ledger_mirror.py`, `test_runtime_pauses.py`, `test_trace.py`, `tests/integration/test_unattended.py`.
 
 | 우선순위 | 항목 | 현재 상태와 근거 | 제안 |
 |---|---|---|---|
-| P2 | 재처리로 인한 중복 게시 | 4절 첫 항목과 같다. 자동 재개가 늘어 ack 전 중단 → 재처리 경로가 더 자주 실행된다(미러 간격 안의 메시지 유실 포함). | 게시 전 결정적 메시지 id(run·수신자·reply_to·종류 해시)와 원장의 중복 검사. |
+| P2 | 재처리로 인한 중복 게시 | 4절 첫 항목과 같다. 자동 재개가 늘어 ack 전 중단 → 재처리 경로가 더 자주 실행된다(미러 간격 안의 메시지 유실 포함). | 게시 전 결정적 메시지 id(run·수신자·reply_to·종류 해시)와 메시지 이력의 중복 검사. |
 | P3 | Worker worktree 미러 없음 | 기기 교체 시 커밋되지 않은 Worker 작업이 사라지고 TASK가 마지막 커밋에서 다시 실행된다(06 문서 5절). | Worker 턴 종료마다 worktree를 커밋·push하는 선택지(`git.push_worker_turns`). |
-| P3 | 원장 파일의 성장 | run당 파일 하나에 모든 봉투와 ack가 누적된다. 압축·정리 없음. | 완료된 run의 파일을 `archive/`로 옮기고 `list_runs`가 최근 N개만 읽게 한다. |
-| P3 | Windows 원장 락 | `fcntl`이 없어 두 번째 서빙 프로세스를 거부하지 못한다. | `msvcrt.locking` 또는 lock 파일의 pid 검사. |
+| P3 | 이력 파일의 성장 | run당 파일 하나에 모든 봉투와 ack가 누적된다. 압축·정리 없음. | 완료된 run의 파일을 `archive/`로 옮기고 `list_runs`가 최근 N개만 읽게 한다. |
+| P3 | Windows 이력 디렉터리 락 | `fcntl`이 없어 두 번째 서빙 프로세스를 거부하지 못한다. | `msvcrt.locking` 또는 lock 파일의 pid 검사. |
 | P3 | 정지 중인 run의 상태 표시 | run 하나가 두 프로바이더를 기다리면 개요 행은 첫 정지만 보여 준다(`_paused_providers`). | 행에 정지 목록 전체를 둔다. |
 | P3 | 쿨다운 실패의 오류 목록 누적 | 재시도 소진마다 `Runtime.errors`에 항목이 남아(ERROR 메시지와 별도) 장기 운영에서 목록이 자동 회복된 오류로 채워진다. | 자동 회복된 항목은 다음 성공 시 제거하거나 별도 집계로 뺀다. |
 
 ### 4.4 코드 규칙 적용 리팩토링(2026-12-04~05)에서 처리한 항목
 CLAUDE.md의 코드 규칙(re-export 금지, 코드 일관성, 하드코딩 금지, 모듈 분리, 공개 범위)을 적용하면서 4절과 4.1절의 항목 가운데 다음을 처리했다.
-원장과 Discord에 기록되는 문자열 값은 변경하지 않았다.
+메시지 이력 파일과 Discord에 기록되는 문자열 값은 변경하지 않았다.
 
 | 항목 | 처리 내용 | 근거 |
 |---|---|---|
