@@ -18,6 +18,7 @@ from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
 from src.gitops import naming
 from src.orchestration.dag import join_contracts
+from src.orchestration.director import planned_checks
 from src.orchestration.ownership import (
     normalize_path,
     ownership_problem,
@@ -149,6 +150,21 @@ async def test_at_the_limit_the_superior_rules_and_an_accept_is_marked_as_forced
     # every turn that ran is on the ledger exactly once: the review on the escalation, the ruling on its record
     assert view.total_usage().usd == escalation.usage.usd + ruling.usage.usd
     assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is not None
+
+
+@pytest.mark.parametrize("verdict", ["FEEDBACK", "REJECT"])
+async def test_with_a_limit_of_zero_the_verdict_of_the_reviewer_stands_after_any_number_of_rounds(repo, verdict):
+    script = Script(leader_review={**FEEDBACK, "verdict": verdict})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.workflow.max_feedback_rounds = rt.cfg.workflow.max_rejects = 0
+    await spend_rounds(rt, run, LDR, WKR, KWI, verdict, n=10)
+    await rt.handlers["ldr"].on_worker_submission(submission(run, naming.worker_branch(run, KWI, "alice")))
+    view = await view_of(messenger, run)
+    assert script.log == [("leader_review", LDR)]  # no limit: the Manager is not asked to rule
+    assert view.of_type(MsgType.ESCALATION) == [] and view.of_type(MsgType.ARBITRATION) == []
+    review = view.last(MsgType.REVIEW, work_item=KWI)
+    assert review.verdict == Verdict(verdict) and "forced" not in review.payload
+    assert view.last(MsgType.MERGE_NOTICE, work_item=KWI) is None
 
 
 async def test_a_revise_ruling_binds_both_sides_and_is_given_once_per_attempt(repo):
@@ -748,6 +764,24 @@ async def test_a_conflict_that_keeps_coming_back_restarts_the_task_on_the_curren
     assert view.of_type(MsgType.ESCALATION)[-1].payload["conflict_rounds"] == 3
 
 
+async def test_with_a_limit_of_zero_a_conflict_that_keeps_coming_back_is_handed_back_for_resolution(repo):
+    script = Script(leader_review={"verdict": "APPROVE", "comments": "fine"})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.workflow.max_feedback_rounds = 0
+    team_branch, branch = naming.team_branch(run, TWI), naming.worker_branch(run, KWI, "alice")
+    await rt.git.commit_file(branch, "calc.py", "mine = 1\n", "K1")
+    team_head = await rt.git.commit_file(team_branch, "calc.py", "theirs = 2\n", "K2 landed first")
+    for _ in range(5):  # more conflict rounds than the default limit of 3
+        await rt.send(run, MsgType.TASK, LDR, WKR, work_item=KWI, branch=branch,
+                      payload={"kind": "conflict", "conflicts": ["calc.py"], "instructions": "resolve"})
+    await rt.handlers["ldr"].on_worker_submission(submission(run, branch))
+    view = await view_of(messenger, run)
+    last = view.last(MsgType.TASK, work_item=KWI)
+    assert last.payload["kind"] == "conflict" and last.payload["conflicts"] == ["calc.py"]
+    assert view.of_type(MsgType.ESCALATION) == [] and view.of_type(MsgType.REVIEW) == []
+    assert await rt.git.rev(team_branch) == team_head and await rt.git.rev(branch) != team_head  # no restart
+
+
 async def test_the_contracts_of_the_levels_above_reach_the_teams_and_the_workers(repo):
     """PR #14 review: the division's contracts stopped at the department. Two departments that must agree on one
     interface only meet at merge time unless every team and worker below gets that contract as well."""
@@ -835,9 +869,9 @@ async def test_work_orders_on_the_same_paths_are_not_in_progress_together(repo):
 async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_reports(repo):
     script = Script(director_final={"title": "t", "summary": "The checks fail.", "details": "d", "risks": []})
     rt, messenger, run, ctx = await team_run(repo, script)
-    rt.cfg.checks.commands, rt.cfg.checks.gate, rt.cfg.checks.max_fix_rounds = ["false"], True, 1
+    rt.cfg.tools.allowed_commands = ["false"]
     head = ctx.org.division_head("engineering")
-    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"work_orders": [
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={"check_commands": ["false"], "work_orders": [
         {"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]})
     await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
     await rt.send(run, MsgType.REVIEW, "director", head, work_item="W1", payload={"verdict": "APPROVE", "comments": "ok"})
@@ -850,13 +884,77 @@ async def test_failing_final_checks_are_ordered_to_be_fixed_before_the_run_repor
     assert "$ false\nexit code 1" in order["objective"] and "do not delete, skip or weaken a test" in order["objective"]
     assert order["acceptance_criteria"] == ["`false` exits with 0 on the run branch"]
     assert view.last(MsgType.WORK_ORDER, work_item="W2") is not None and not view.finished
-    # the fix is approved but the check still fails and the rounds are spent: the run ends and says so
+    # the fix is approved but the check still fails: a second order goes out, the last one
     await rt.send(run, MsgType.REVIEW, "director", head, work_item="W2", payload={"verdict": "APPROVE", "comments": "ok"})
+    await director.schedule(ctx)
+    view = await view_of(messenger, run)
+    assert view.last(MsgType.WORK_ORDER, work_item="W3") is not None and not view.finished
+    assert view.of_type(MsgType.DISPATCH_PLAN)[-1].summary == "final checks failed (1 of them): fix round 2 of 2"
+    # the rounds are spent: the run ends and says so
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W3", payload={"verdict": "APPROVE", "comments": "ok"})
     await director.schedule(ctx)
     view = await view_of(messenger, run)
     report = view.last(MsgType.FINAL_REPORT)
     assert report is not None and report.payload["checks_passed"] is False and report.payload["checks"][0]["exit_code"] == 1
-    assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 1
+    assert len([p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"]) == 2
+
+
+async def test_the_director_names_the_final_checks_and_a_command_a_worker_cannot_run_is_sent_back(repo):
+    def dispatch(request, step):
+        orders = [{"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]
+        if step == 0:
+            return [("submit", {"work_orders": orders, "check_commands": [
+                "python3 -c pass", "make test", "python3 -c pass && rm -rf build", "python3 -c 'unbalanced"]})]
+        problem = request.messages[-1].content
+        assert "check_commands must be single commands without shell operators" in problem and "['python3 -c']" in problem
+        assert "not accepted: ['make test', 'python3 -c pass && rm -rf build', \"python3 -c 'unbalanced\"]" in problem
+        return [("submit", {"work_orders": orders, "check_commands": ["python3 -c pass", "python3 -c pass"]})]
+
+    script = Script(director_dispatch=dispatch)
+    rt, messenger, run, ctx = await team_run(repo, script)
+    rt.cfg.tools.allowed_commands = ["python3 -c"]
+    assessment = Envelope(run=run, type=MsgType.ORG_ASSESSMENT, sender="hr", to="director", payload={"sufficient": True})
+    await rt.handlers["director"].on_org_assessment(assessment)
+    assert "## Final checks" in script.prompts["director_dispatch"]
+    assert "begins with one of ['python3 -c']" in script.prompts["director_dispatch"]
+    plan = (await view_of(messenger, run)).last(MsgType.DISPATCH_PLAN)
+    assert plan.payload["check_commands"] == ["python3 -c pass"]  # recorded once, with the plan
+    assert [w["id"] for w in plan.payload["work_orders"]] == ["W1"]
+
+
+def test_the_final_checks_of_a_run_are_those_of_its_dispatch_plan():
+    def view(*payloads) -> RunView:
+        return RunView(StoredMessage(envelope=_env(MsgType.DISPATCH_PLAN, "director", "log", None, **p), message_id=str(i))
+                       for i, p in enumerate(payloads))
+
+    follow_up, fix = {"work_orders": []}, {"work_orders": [], "kind": "check_fix"}
+    assert planned_checks(view({"work_orders": [], "check_commands": ["pytest -q"]}, follow_up, fix)) == ["pytest -q"]
+    assert planned_checks(view({"work_orders": [], "check_commands": []}, follow_up)) == []
+    assert planned_checks(view(follow_up)) == []  # a plan recorded before the plans carried the commands
+    assert planned_checks(view()) == []
+
+
+async def test_a_final_check_that_cannot_be_run_is_reported_and_no_fix_is_ordered_for_it(repo):
+    script = Script(director_final={"title": "t", "summary": "Not verified.", "details": "d", "risks": []})
+    rt, messenger, run, ctx = await team_run(repo, script)
+    # the allow-list was narrowed after the plan was taken, and one allowed program is not installed
+    rt.cfg.tools.allowed_commands = ["true", "adw-no-such-program"]
+    head = ctx.org.division_head("engineering")
+    await rt.send(run, MsgType.DISPATCH_PLAN, "director", "log", payload={
+        "check_commands": ["true", "make test", "adw-no-such-program --version"],
+        "work_orders": [{"id": "W1", "division": "engineering", "objective": "build", "depends_on": []}]})
+    await rt.send(run, MsgType.WORK_ORDER, "director", head, work_item="W1", payload={"objective": "build"})
+    await rt.send(run, MsgType.REVIEW, "director", head, work_item="W1", payload={"verdict": "APPROVE", "comments": "ok"})
+    await rt.handlers["director"].schedule(ctx)
+    view = await view_of(messenger, run)
+    report = view.last(MsgType.FINAL_REPORT)
+    assert report is not None and report.payload["checks_passed"] is False
+    passed, refused, missing = report.payload["checks"]
+    assert (passed["command"], passed["exit_code"]) == ("true", 0)
+    assert refused["exit_code"] is None and refused["output"].startswith("not run: command not in the allow-list")
+    assert missing["exit_code"] is None and missing["output"].startswith("not run: ")
+    assert "not run: command not in the allow-list" in script.prompts["director_final"]
+    assert [p for p in view.of_type(MsgType.DISPATCH_PLAN) if p.payload.get("kind") == "check_fix"] == []
 
 
 async def test_the_fix_order_for_failing_checks_never_goes_to_hr_while_another_division_exists(repo):

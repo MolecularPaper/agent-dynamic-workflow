@@ -204,4 +204,16 @@ async def test_the_pr_base_and_the_checks_are_resolved_without_a_runtime(repo):
         await delivery.pr_base(commit)
     cfg.git.create_pr = False
     assert await delivery.pr_base(commit) == commit  # a run on a commit, without a PR
-    assert await delivery.run_checks("main") == []  # no check commands are configured
+    assert await delivery.run_checks("main", []) == []  # the plan of the run names no check command
+
+
+async def test_a_final_check_passes_the_rule_of_worker_commands_again_when_it_is_run(repo):
+    cfg = AdwConfig(project="demo")
+    cfg.tools.allowed_commands = ["git --version", "adw-no-such-program"]
+    delivery = Delivery(config=cfg, git=GitService(repo, repo.parent / "worktrees"), pr_creator=None)
+    ran, refused, chained, missing = await delivery.run_checks(
+        "main", ["git --version", "git status", "git --version; true", "adw-no-such-program"])
+    assert ran["exit_code"] == 0 and "git version" in ran["output"]
+    assert refused["exit_code"] is None and refused["output"].startswith("not run: command not in the allow-list")
+    assert chained["exit_code"] is None and chained["output"].startswith("not run: shell operators are not allowed")
+    assert missing["exit_code"] is None and missing["output"].startswith("not run: ")  # the program is not installed

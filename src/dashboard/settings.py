@@ -19,48 +19,50 @@ from src.config import CONFIG_PATH, AdwConfig, default_providers
 from src.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
 from src.secrets import SecretStore
 
-# Korean labels and help texts by dotted path (the schema carries the English field names only).
+# Korean labels and help texts by dotted path (the schema carries the English field names only). The page shows
+# a help text as the hover tooltip of its label: it says what the label and the input do not already say (a
+# select shows its choices, a list input its one-per-line placeholder).
 _LABELS: dict[str, tuple[str, str]] = {
     "project": ("프로젝트 이름", "브랜치·worktree 이름과 화면에 표시되는 이름"),
     "messenger": ("메신저", ""),
-    "messenger.type": ("메신저 종류", "운영에서는 discord. memory는 테스트 전용"),
+    "messenger.type": ("메신저 종류", "discord: 운영용. file: 메시지를 run마다 JSONL 파일에 기록. memory: 테스트 전용"),
     "messenger.discord": ("Discord", ""),
     "messenger.discord.guild_id": ("서버(길드) id", "Discord 서버 설정 > 위젯, 또는 개발자 모드에서 서버 우클릭 > ID 복사"),
-    "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "값은 아래 'API 키·토큰'에서 저장한다"),
+    "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "값은 'API 키·토큰'에서 저장한다"),
     "messenger.discord.control_channel": ("명령 채널", "slash command를 받는 텍스트 채널 이름"),
     "messenger.discord.org_channel": ("조직 채널", "HR과 Director의 조직 변경 스레드"),
     "messenger.discord.runs_forum": ("run 포럼", "run마다 게시글 1개"),
     "messenger.discord.dept_channel_prefix": ("부서 채널 접두어", "부서마다 채널 하나, 작업지시마다 스레드 하나"),
     "messenger.discord.avatar_base_url": ("아바타 기본 URL", "<url>/<role>.png 형태의 에이전트 아바타(선택)"),
-    "messenger.file": ("파일 원장", "messenger.type이 file일 때: run마다 JSONL 원장 파일 하나, 재시작 후 이력 복원"),
-    "messenger.file.dir": ("원장 디렉터리", "비우면 $ADW_HOME/ledger/<프로젝트>. 상대 경로는 프로젝트 기준"),
+    "messenger.file": ("메시지 이력 파일", "messenger.type이 file일 때: run마다 JSONL 이력 파일 하나, 재시작 후 이력 복원"),
+    "messenger.file.dir": ("이력 디렉터리", "비우면 $ADW_HOME/ledger/<프로젝트>. 상대 경로는 프로젝트 기준"),
     "messenger.file.fsync": ("레코드마다 fsync", "끄면 빠르지만 정전 시 마지막 레코드를 잃을 수 있다"),
-    "messenger.file.mirror": ("원장 미러", "원장 디렉터리를 원격의 브랜치에 커밋·push하고 adw/* 브랜치도 함께 push"),
+    "messenger.file.mirror": ("이력 미러", "이력 디렉터리를 원격 저장소의 브랜치에 커밋·push하고 adw/* 브랜치도 함께 push"),
     "messenger.file.mirror.enabled": ("미러 사용", "컨테이너처럼 디스크가 사라질 수 있는 환경에서 켠다"),
     "messenger.file.mirror.branch": ("미러 브랜치", "adw/<이름>; run id 모양의 이름은 불가"),
     "messenger.file.mirror.interval_seconds": ("동기화 간격(초)", "최소 10"),
-    "messenger.file.mirror.push_branches": ("adw/* 브랜치도 push", "끄면 원장 브랜치만 push한다"),
+    "messenger.file.mirror.push_branches": ("adw/* 브랜치도 push", "끄면 이력 브랜치만 push한다"),
     "models": ("모델", ""),
     "models.management_model": ("Management 모델", "Director·Division·HR가 쓰는 Claude 모델 id"),
     "models.management_effort": ("Management effort", ""),
-    "models.strategy": ("하위 계층 선택 전략", "cost_efficient | balanced | quality_first"),
+    "models.strategy": ("하위 계층 선택 전략", ""),
     "models.catalog_path": ("추가 카탈로그 경로", "모델 화면의 동기화 결과와 운영자 점수(프로젝트 상대 경로)"),
     "models.providers": ("프로바이더", "kind가 claude_code이면 API 키 대신 claude CLI 로그인을 쓴다. 기본 프로바이더(anthropic, openai, gemini)는 항상 존재하며 키가 없으면 쓰이지 않는다"),
-    "models.providers.*.kind": ("종류", "anthropic | claude_code | openai_compat | gemini"),
+    "models.providers.*.kind": ("종류", ""),
     "models.providers.*.api_key_env": ("API 키 환경 변수", "값은 'API 키·토큰'에서 저장한다. 인증 없는 로컬 서버는 비운다"),
     "models.providers.*.base_url": ("기본 URL", "openai_compat 서버 주소(예: https://api.deepseek.com)"),
     "models.providers.*.cli_path": ("claude CLI 경로", "claude_code에서 PATH에 없을 때만"),
     "models.providers.*.max_tokens_param": ("max tokens 파라미터", "OpenAI 추론 모델은 max_completion_tokens, 대부분의 호환 서버는 max_tokens"),
     "workflow": ("워크플로우", ""),
-    "workflow.max_feedback_rounds": ("최대 FEEDBACK 라운드", ""),
-    "workflow.max_rejects": ("최대 REJECT 횟수", ""),
+    "workflow.max_feedback_rounds": ("최대 FEEDBACK 라운드", "0이면 제한하지 않는다"),
+    "workflow.max_rejects": ("최대 REJECT 횟수", "0이면 제한하지 않는다"),
     "workflow.max_agent_turns": ("에이전트 턴당 도구 루프 상한", ""),
     "workflow.budget_usd": ("run 예산(USD)", "초과 시 Director가 사용자 승인을 요청한다"),
     "workflow.max_parallel_llm": ("동시 LLM 호출 수", ""),
     "workflow.auto_resume": ("시작 시 자동 재개", "런타임이 시작되면 끝나지 않은 run의 미처리 메시지를 다시 투입한다"),
     "workflow.retry_backoff_minutes": ("프로바이더 재시도 대기(분)", "재시도 소진 후 n번째 대기 시간. 마지막 값이 반복된다. 비우면 /adw resume까지 대기"),
     "workflow.max_handler_attempts": ("메시지 처리 시도 횟수", "프로바이더 외 사유(턴 한도, 도구 오류 등)로 실패한 메시지를 다시 시도하는 총 횟수. 소진하면 배달 실패 목록에 남는다"),
-    "workflow.handler_retry_seconds": ("메시지 재시도 간격(초)", "실패한 메시지의 다음 시도까지 대기 시간"),
+    "workflow.handler_retry_seconds": ("메시지 재시도 간격(초)", ""),
     "workflow.review_limit_action": ("검토 한도 도달 시 처리", "arbitrate: 상위자가 수락·수정 지시·재작업 중 하나로 결정. accept: 미해결 사항을 남기고 수락(이전 방식)"),
     "workflow.tool_repeat_limit": ("동일 도구 호출 반복 한도", "파일 변경 없이 같은 호출을 이 횟수보다 많이 반복하면 오류로 응답한다. 0이면 사용 안 함"),
     "workflow.tool_idle_limit": ("변경 없는 호출 경고 한도", "Worker가 파일 변경 없이 이 횟수만큼 호출하면 결과에 경고를 덧붙인다. 0이면 사용 안 함"),
@@ -70,33 +72,29 @@ _LABELS: dict[str, tuple[str, str]] = {
     "logging": ("로깅", ""),
     "logging.trace_dir": ("트레이스 디렉터리", "에이전트 턴·도구 호출을 run별 JSONL로 기록(비우면 끔). 상대 경로는 프로젝트 기준"),
     "logging.file": ("로그 파일", "src.* 로그를 이 파일에도 기록(비우면 끔). 비밀값은 가려진다"),
-    "logging.level": ("로그 파일 수준", "DEBUG | INFO | WARNING"),
+    "logging.level": ("로그 파일 수준", ""),
     "git": ("Git", ""),
-    "git.remote": ("원격 이름", ""),
+    "git.remote": ("원격 저장소 이름", ""),
     "git.push": ("완료 시 push", ""),
     "git.create_pr": ("완료 시 PR/MR 생성", "GITHUB_TOKEN 또는 GITLAB_TOKEN이 필요하다"),
-    "git.hosting": ("호스팅", "auto | github | gitlab"),
+    "git.hosting": ("호스팅", ""),
     "git.gitlab_url": ("GitLab 주소", "자체 호스팅 GitLab(선택)"),
     "git.keep_branches": ("run 브랜치 유지", ""),
     "git.worktree_root": ("worktree 루트", "비우면 ~/.adw/worktrees/<project>"),
     "tools": ("도구", ""),
-    "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어. 한 줄에 하나"),
+    "tools.allowed_commands": ("Worker 허용 명령", "허용되는 명령 접두어. Director는 이 범위 안에서 최종 검증 명령을 정한다"),
     "tools.command_timeout": ("명령 제한 시간(초)", ""),
     "tools.sandbox": ("샌드박스", ""),
     "tools.sandbox.kind": ("실행 위치", "none: 이 사용자 권한으로 호스트에서 실행(파일 샌드박스 밖과 프로세스 환경에 접근 가능), docker: 명령마다 새 컨테이너"),
-    "tools.sandbox.image": ("컨테이너 이미지", "allowed_commands와 checks.commands의 도구를 포함해야 한다"),
+    "tools.sandbox.image": ("컨테이너 이미지", "allowed_commands의 도구를 포함해야 한다"),
     "tools.sandbox.network": ("컨테이너 네트워크", "docker --network 값"),
     "tools.sandbox.memory": ("메모리 제한", ""),
     "tools.sandbox.cpus": ("CPU 제한", ""),
     "tools.sandbox.pids_limit": ("프로세스 수 제한", ""),
     "tools.sandbox.docker_path": ("docker 실행 파일", ""),
-    "tools.sandbox.extra_args": ("docker run 추가 인자", "한 줄에 하나"),
-    "checks": ("최종 검증", ""),
-    "checks.commands": ("검증 명령", "최종 보고 전에 run 브랜치에서 실행. 한 줄에 하나"),
-    "checks.gate": ("검증 실패 시 수정 지시", "검증 명령이 실패하면 최종 보고 대신 수정 작업 지시서를 발행한다"),
-    "checks.max_fix_rounds": ("검증 수정 최대 횟수", "이 횟수 뒤에도 실패하면 checks_passed=false로 최종 보고한다"),
+    "tools.sandbox.extra_args": ("docker run 추가 인자", ""),
     "rules": ("규칙", ""),
-    "rules.paths": ("규칙 파일 경로", "모든 에이전트 프롬프트에 주입. 한 줄에 하나"),
+    "rules.paths": ("규칙 파일 경로", "모든 에이전트 프롬프트에 주입"),
 }
 
 
@@ -178,18 +176,25 @@ def unvalidated_config(root: Path, fallback: AdwConfig) -> dict[str, Any]:
     return _deep_merge(defaults, json_safe(raw)) if isinstance(raw, dict) else defaults
 
 
+_ROOT_LABEL = "일반"  # label of the fields at the top level of the file
+_ROOT_GROUP = "general"  # their menu key; no configuration section has this name
+
+
 def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Flat list of sections (one per model, nested models as their own section) with typed fields. The
     providers mapping is one field of type ``providers`` whose ``fields`` describe a ProviderConfig.
-    ``data`` (default: ``cfg``'s values) supplies the field values, e.g. those of a file that does not validate."""
+    ``group`` and ``group_label`` name the top-level section a section belongs to: the page's settings menu has
+    one entry per group. ``data`` (default: ``cfg``'s values) supplies the field values, e.g. those of a file
+    that does not validate."""
     schema = AdwConfig.model_json_schema()
     data = config_json(cfg) if data is None else data
     sections: list[dict[str, Any]] = []
 
-    def walk(path: str, node: dict[str, Any], value: dict[str, Any]) -> None:
+    def walk(path: str, node: dict[str, Any], value: dict[str, Any], group: tuple[str, str] | None = None) -> None:
         node = _resolve(schema, node)
-        label, help_text = _LABELS.get(path, (path or "일반", ""))
-        section = {"path": path, "label": label if path else "일반", "help": help_text, "fields": []}
+        label, help_text = _LABELS.get(path, (path, "")) if path else (_ROOT_LABEL, "")
+        group = group or (path or _ROOT_GROUP, label)
+        section = {"path": path, "label": label, "help": help_text, "group": group[0], "group_label": group[1], "fields": []}
         sections.append(section)
         nested: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         for key, prop in node["properties"].items():
@@ -211,7 +216,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
             else:
                 section["fields"].append(_field(schema, sub, prop, value.get(key)))
         for sub, resolved, sub_value in nested:
-            walk(sub, resolved, sub_value)
+            walk(sub, resolved, sub_value, group if path else None)  # a top-level section starts its own group
 
     walk("", schema, data)
     return [s for s in sections if s["fields"]]

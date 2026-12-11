@@ -19,6 +19,7 @@ from src.config import (
     MessengerConfig,
     ProviderConfig,
     SandboxConfig,
+    WorkflowConfig,
     default_providers,
     unknown_keys,
 )
@@ -105,6 +106,14 @@ def test_workflow_and_tool_bounds_are_validated():
     AdwConfig.model_validate({"workflow": {"max_feedback_rounds": 0, "max_rejects": 0}})
 
 
+def test_a_review_limit_of_zero_is_never_reached():
+    limited = WorkflowConfig(max_feedback_rounds=3, max_rejects=2)
+    assert [limited.feedback_rounds_spent(n) for n in (0, 2, 3, 4)] == [False, False, True, True]
+    assert [limited.rejects_spent(n) for n in (0, 1, 2, 3)] == [False, False, True, True]
+    unlimited = WorkflowConfig(max_feedback_rounds=0, max_rejects=0)
+    assert not any(unlimited.feedback_rounds_spent(n) or unlimited.rejects_spent(n) for n in (0, 1, 1000))
+
+
 def test_unknown_configuration_keys_are_reported_not_refused(tmp_path, caplog):
     data = {"worflow": {"budget_usd": 5}, "workflow": {"budget": 5}, "models": {"providers": {"x": {"kind": "openai_compat"}}}}
     assert unknown_keys(AdwConfig, data) == ["worflow", "workflow.budget"]
@@ -141,7 +150,9 @@ def test_the_generated_config_does_not_enable_a_sandbox_without_the_project_tool
     cfg = AdwConfig.load(tmp_path)
     # python:3.12-slim has neither pytest nor ruff: a docker sandbox needs an image the operator prepares
     assert cfg.tools.sandbox.kind == SANDBOX_NONE
-    assert "kind: docker" in (tmp_path / ".adw/config.yaml").read_text(encoding="utf-8")  # documented, commented out
+    generated = (tmp_path / ".adw/config.yaml").read_text(encoding="utf-8")
+    assert "kind: docker" in generated  # documented, commented out
+    assert unknown_keys(AdwConfig, yaml.safe_load(generated)) == []  # no section the configuration no longer has
 
 
 def test_a_configuration_file_with_the_removed_dashboard_section_still_loads(tmp_path, caplog):
@@ -155,6 +166,19 @@ def test_a_configuration_file_with_the_removed_dashboard_section_still_loads(tmp
         cfg = AdwConfig.load(tmp_path)
     assert cfg.workflow.budget_usd == 7 and not hasattr(cfg, "dashboard")
     assert "unknown setting dashboard is ignored" in caplog.text
+
+
+def test_a_configuration_file_with_the_removed_checks_section_still_loads(tmp_path, caplog):
+    """Every file made from the earlier example has a ``checks`` section (the commands of the final checks).
+    The Director names those commands in its plan now: the section is reported and ignored."""
+    (tmp_path / ".adw").mkdir()
+    (tmp_path / ".adw/config.yaml").write_text(
+        "project: demo\nchecks:\n  commands: [\"python -m pytest -q\"]\n  gate: true\n  max_fix_rounds: 3\n"
+        "workflow:\n  budget_usd: 7\n", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="src.config"):
+        cfg = AdwConfig.load(tmp_path)
+    assert cfg.workflow.budget_usd == 7 and not hasattr(cfg, "checks")
+    assert "unknown setting checks is ignored" in caplog.text
 
 
 def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypatch, caplog):

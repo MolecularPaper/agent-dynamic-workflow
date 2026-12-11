@@ -82,10 +82,10 @@ async def test_a_failed_re_dispatch_after_the_usage_limit_keeps_the_run_paused(r
 
 async def test_run_checks_leaves_no_temp_directory_when_the_worktree_cannot_be_added(repo):
     rt, _, _, _ = build_runtime(repo, lambda *_: None)
-    rt.cfg.checks.commands = ["true"]
+    rt.cfg.tools.allowed_commands = ["true"]
     before = {p for p in Path(tempfile.gettempdir()).glob("adw-checks-*")}
     with pytest.raises(GitError):
-        await rt.run_checks("refs/heads/does-not-exist")
+        await rt.run_checks("refs/heads/does-not-exist", ["true"])
     assert {p for p in Path(tempfile.gettempdir()).glob("adw-checks-*")} == before
 
 

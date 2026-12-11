@@ -1,9 +1,9 @@
 # 02. 메신저 통신 프로토콜
 
 ## 1. 원칙
-- 메신저는 **통신 계층이자 유일한 대화 원장**이다. 별도 DB를 두지 않는다. Discord에서는 서버의 메시지 이력이, `messenger.type: file`에서는 run별 JSONL 원장 파일(7절)이 그 원장이다.
+- 메신저는 **통신 계층이자 유일한 대화 이력**이다. 별도 DB를 두지 않는다. Discord에서는 서버의 메시지 이력이, `messenger.type: file`에서는 run별 JSONL 이력 파일(7절)이 그 이력이다.
 - 에이전트 A의 턴 결과는 메시지로 게시된다. Runtime은 메신저에서 **수신한** 메시지로만 수신자 B의 핸들러를 실행한다. 자신이 게시한 webhook 메시지도 gateway 이벤트로 다시 수신된다.
-- 구현: `src/messaging/base.py`의 `Messenger` 포트(전송 계층이 런타임에 요구하는 사용자 명령 인터페이스 `CommandSink` 포함), 운영용 `discord_transport.py`, 파일 원장 `file_transport.py`(무인 운영·컨테이너용, 7절), 테스트 더블 `memory_transport.py`. 생성은 `messaging/factory.py::build_messenger(cfg, project_root=...)`가 설정 `messenger.type`(`discord` | `memory` | `file`)에 따라 수행하며, 데스크톱 컨트롤러는 이 함수만 호출한다
+- 구현: `src/messaging/base.py`의 `Messenger` 포트(전송 계층이 런타임에 요구하는 사용자 명령 인터페이스 `CommandSink` 포함), 운영용 `discord_transport.py`, 메시지 이력 파일 `file_transport.py`(무인 운영·컨테이너용, 7절), 테스트 더블 `memory_transport.py`. 생성은 `messaging/factory.py::build_messenger(cfg, project_root=...)`가 설정 `messenger.type`(`discord` | `memory` | `file`)에 따라 수행하며, 데스크톱 컨트롤러는 이 함수만 호출한다
 
 ## 2. 봉투(Envelope)
 각 게시물은 사람이 읽는 머리글과 기계가 읽는 JSON 블록으로 구성된다(`envelope_codec.py`).
@@ -46,7 +46,7 @@ calc.py 구현
 | ORG_ASSESS_REQUEST | director → hr | 조직 충분성 확인 요청 |
 | ORG_PROPOSAL | hr → director | Department·Division 변경 제안 |
 | ORG_ASSESSMENT | hr → director | 조직 확인 완료 통지 |
-| DISPATCH_PLAN | director → log | Division 작업지시 DAG(후속 작업지시 포함) |
+| DISPATCH_PLAN | director → log | Division 작업지시 DAG(후속 작업지시 포함). 첫 계획은 최종 검증 명령(`check_commands`)을 함께 기록하고, 검증 실패의 수정 지시는 `kind: check_fix`로 표시한다(03 문서 7절) |
 | WORK_ORDER | 상위 → 하위 | 작업지시(Division, Department, Team 단위) |
 | DIVISION_PLAN | division → log | Department별 작업지시 계획 |
 | PLAN_REQUEST / PLAN | manager ↔ planner | 계획 요청과 제출 |
@@ -87,7 +87,7 @@ calc.py 구현
 - 메시지를 합치지 않는다. 각 메시지가 프로토콜 단위이기 때문이다.
 - 이 한도가 처리량의 상한이 된다. Department별 채널마다 webhook이 따로 있으므로 병렬도가 늘어난다.
 
-## 7. 파일 원장(`messenger.type: file`, `src/messaging/file_transport.py`)
+## 7. 메시지 이력 파일(`messenger.type: file`, `src/messaging/file_transport.py`)
 - Discord 없이 운영하는 무인 환경(서버·컨테이너)용 전송 계층이다. 의미는 `memory` 전송과 같되(게시는 비동기로 되돌아오고 ack는 메시지에 기록), 모든 게시와 ack를 `<ledger_dir>/<run>.jsonl`에 **먼저 추가한 뒤** 메모리에 반영한다. 재시작한 프로세스는 이 파일로 run 이력을 재구성한다(`load_run`·`history`·`list_runs`). `ledger_dir`의 기본값은 `$ADW_HOME/ledger/<프로젝트>`이다(`messenger.file.dir`).
 - 레코드(한 줄에 JSON 객체 하나, UTF-8):
 
@@ -98,6 +98,6 @@ calc.py 구현
 
 - 파일은 다시 쓰지 않는다(append-only). ack는 별도 레코드이며, `message_id`는 파일 안 `msg` 레코드의 순번(`seq`)이라 재시작 후에도 같다. 다음 순번은 파일에서 본 가장 큰 `seq` + 1이다(손상되어 건너뛴 줄의 순번을 다시 쓰지 않는다). 레코드마다 flush와 fsync를 수행한다(`messenger.file.fsync`, 기본 true).
 - 손상 처리: 마지막 줄이 불완전하면(기록 도중 중단) 경고 후 그 줄을 잘라내고 파일을 마지막 완전한 레코드까지 되돌린다. 중간의 손상된 줄과 모르는 `k`는 경고 후 건너뛴다. run id는 대시보드와 같은 형식(`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`)만 파일 이름으로 받아 경로 탈출을 막는다.
-- 프로세스 하나: 서빙 프로세스(에이전트 실행 방식의 데스크톱 프로그램)는 `<ledger_dir>/.lock`에 배타적 advisory lock(`fcntl`)을 건다. 두 번째 서빙 프로세스는 `SetupError`로 기동을 거부한다. 관찰 전용 프로세스(관찰 전용 방식의 데스크톱 프로그램)는 원장을 읽을 수 있지만, Discord와 달리 게이트웨이 에코가 없어 그 프로세스의 게시가 서빙 런타임에 닿지 않으므로 서빙 프로세스가 살아 있는 동안 `post`는 거부된다(서빙 프로세스가 없으면 원장에 직접 기록된다). 손상 파일의 복구(절단)는 락을 쥔 프로세스가 수행하고, 서빙 프로세스가 없을 때 게시하는 관찰 전용 프로세스도 자기가 유일한 기록자이므로 추가 직전에 수행한다(끊긴 꼬리 뒤에 이어 쓰면 두 줄이 한 줄로 합쳐져 읽을 수 없게 된다). 그 옆의 독자가 보는 부분 꼬리는 진행 중인 기록일 수 있으므로 메모리에서만 버리고, 파일이 커지면 run을 다시 읽어 서빙 프로세스의 게시·ack를 반영한다(게이트웨이 에코가 없기 때문). 레코드는 `O_APPEND` 디스크립터에 한 번의 `write`로 쓴다. 락은 메모리를 신뢰할 수 있는 경계다: 서빙 프로세스가 락을 놓았다가(데스크톱의 정지) 다시 쥐면(시작) run 캐시를 모두 버리고 파일을 다시 읽으므로, 그 사이 다른 프로세스가 추가한 레코드나 미러에서 복원된 파일이 반영된다. `fcntl`이 없는 Windows에서는 락이 없다.
-- 디스크가 사라질 수 있는 기기에서는 `messenger.file.mirror`로 원장 디렉터리와 `adw/*` 브랜치를 원격 저장소에 미러링한다(06 문서 5절).
+- 프로세스 하나: 서빙 프로세스(에이전트 실행 방식의 데스크톱 프로그램)는 `<ledger_dir>/.lock`에 배타적 advisory lock(`fcntl`)을 건다. 두 번째 서빙 프로세스는 `SetupError`로 기동을 거부한다. 관찰 전용 프로세스(관찰 전용 방식의 데스크톱 프로그램)는 이력 파일을 읽을 수 있지만, Discord와 달리 게이트웨이 에코가 없어 그 프로세스의 게시가 서빙 런타임에 닿지 않으므로 서빙 프로세스가 살아 있는 동안 `post`는 거부된다(서빙 프로세스가 없으면 이력 파일에 직접 기록된다). 손상 파일의 복구(절단)는 락을 쥔 프로세스가 수행하고, 서빙 프로세스가 없을 때 게시하는 관찰 전용 프로세스도 자기가 유일한 기록자이므로 추가 직전에 수행한다(끊긴 꼬리 뒤에 이어 쓰면 두 줄이 한 줄로 합쳐져 읽을 수 없게 된다). 그 옆의 독자가 보는 부분 꼬리는 진행 중인 기록일 수 있으므로 메모리에서만 버리고, 파일이 커지면 run을 다시 읽어 서빙 프로세스의 게시·ack를 반영한다(게이트웨이 에코가 없기 때문). 레코드는 `O_APPEND` 디스크립터에 한 번의 `write`로 쓴다. 락은 메모리를 신뢰할 수 있는 경계다: 서빙 프로세스가 락을 놓았다가(데스크톱의 정지) 다시 쥐면(시작) run 캐시를 모두 버리고 파일을 다시 읽으므로, 그 사이 다른 프로세스가 추가한 레코드나 미러에서 복원된 파일이 반영된다. `fcntl`이 없는 Windows에서는 락이 없다.
+- 디스크가 사라질 수 있는 기기에서는 `messenger.file.mirror`로 이력 디렉터리와 `adw/*` 브랜치를 원격 저장소에 미러링한다(06 문서 5절).
 - 검증: `tests/unit/test_file_messenger.py`, `tests/integration/test_unattended.py`.

@@ -57,16 +57,18 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 재개 | resume(`/adw resume`, `/api/runs/{run}/resume`) | 미처리(ack되지 않은) 메시지의 재전달 |
 | 데스크톱 프로그램 | `adw-desktop`, `src/desktop/` | 관리자 대시보드를 창이나 브라우저로 제공하고 런타임을 시작·중지하는 유일한 실행 진입점(09 문서 8절) |
 | 실행 방식 | `serve`(에이전트 실행), `observe`(관찰 전용) | 데스크톱 프로그램이 런타임을 시작하는 방식. `serve`는 이 프로세스가 run을 처리하고, `observe`는 메신저 이력과 git만 읽는다(09 문서 7절) |
+| 메시지 이력 파일, 이력 미러 | `messenger.type: file`, `ledger`, `LedgerMirror` | run마다 봉투와 ack를 기록하는 JSONL 파일과, 그 디렉터리를 원격 저장소의 브랜치에 복사하는 장치(02 문서 7절, 06 문서 5절). 식별자와 경로의 `ledger`는 그대로 사용한다 |
+| 최종 검증 | final checks, `check_commands` | 모든 작업지시가 승인된 뒤 작업용 브랜치에서 실행하는 테스트·린트 명령. Director가 작업 분배 계획에서 정한다(03 문서 7절) |
 
 ## 5. 구현 위치
 | 영역 | 경로 |
 |---|---|
 | 공통 예외 | `src/errors.py` (`SetupError`; 사용하는 모듈이 `src.errors`에서 직접 import한다) |
-| 시각 표기 | `src/clock.py` (`utc_now`, `utc_iso`: 원장, trace, 대시보드에 기록하는 UTC ISO 8601 문자열) |
+| 시각 표기 | `src/clock.py` (`utc_now`, `utc_iso`: 메시지 이력, trace, 대시보드에 기록하는 UTC ISO 8601 문자열) |
 | 설정 모델 | `src/config.py` (pydantic 설정 모델, 설정 파일의 경로 상수, `tools.sandbox.kind`와 `messenger.type`의 값 상수) |
 | 경로·비밀값 변수 이름 | `src/paths.py`(`adw_home`: `$ADW_HOME`, `bundled_claude_cli`: SDK에 포함된 Claude Code CLI의 경로, 명령 이름 상수 `CLAUDE_COMMAND`), `src/secret_names.py`(비밀값 저장소가 허용하는 변수 이름의 단어 `SECRET_HINTS`, 명령 실행 환경에서 제거하는 변수의 판정 `is_scrubbed`) |
 | 도메인 모델 | `src/domain/` (`address.py`: 주소와 팀 unit의 상수·조립·파싱 함수, `envelope.py`, `org.py`, `work.py`: `RunView`, payload 값의 상수, work item id의 조립·파싱 함수, `seed.py`) |
-| 메신저 | `src/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `file_transport.py`: 파일 원장, `memory_transport.py`, `envelope_codec.py`: 봉투 인코딩, `ratelimit.py`) |
+| 메신저 | `src/messaging/` (`base.py`: `Messenger` 포트와 `CommandSink`, `factory.py`: `messenger.type`에 따른 생성, `discord_transport.py`, `file_transport.py`: 메시지 이력 파일, `memory_transport.py`, `envelope_codec.py`: 봉투 인코딩, `ratelimit.py`) |
 | 오케스트레이션 | `src/orchestration/` (`context.py`: `RunContext`·run id·재개 판단, `runtime.py`: 라우팅·수명주기·LLM 호출, `pauses.py`: 프로바이더 정지(사용량 한도, 쿨다운), `failures.py`: 핸들러 실패 정책, `orgops.py`: run의 context 생성과 조직 변경, `delivery.py`: 최종 검증 명령·push·PR·worktree 정리, `commands.py`: 사용자 명령, 역할 핸들러 `director.py`·`hr.py`·`division.py`·`department.py`·`team.py`) |
 | 에이전트 실행 | `src/agents/` (`executor.py`, `prompting.py`: 프롬프트 조립, `factory.py`: 프로바이더와 런타임 조립(`build_runtime`, `build_app`), 프롬프트: `agents/prompts/*.md`) |
 | 오케스트레이션 보조 | `orchestration/base.py`(핸들러 공통: 검토 루프 한도, 충돌 FEEDBACK payload, 라우팅 검사), `dag.py`(의존성 검증·준비 순서), `ownership.py`(경로 소유: 계획이 선언한 경로의 검증, Worker가 변경할 수 있는 경로), `orgchanges.py`(HR 제안 적용), `status.py`(상태 문서) |
@@ -91,6 +93,8 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | Management 기본 모델 `claude-opus-5` | `claude-opus-5-5` | 사용자 결정(2026-09-25, `open-questions.md` 1번) |
 | `src/adw/` 아래에 패키지를 둔다. | 패키지 내용을 `src/` 바로 아래에 두며 import 이름은 `src`다(`from src.errors import SetupError`). | 사용자 결정(2026-12-08, `open-questions.md` 7번) |
 | `adw` CLI(`cli.py`, typer)로 실행한다. | CLI를 삭제하고 데스크톱 프로그램 `adw-desktop`만 제공한다. 모델 배정 점검과 프로바이더 모델 동기화는 대시보드 모델 화면으로 옮겼고, 대시보드는 루프백 주소에서만 제공한다. | 사용자 결정(2026-12-09, `open-questions.md` 8번) |
+| 전체 checks를 설정한 명령으로 실행한다. | 최종 검증 명령을 Director가 작업 분배 계획에서 정하고, 설정의 `checks` 섹션은 삭제했다(03 문서 7절). | 사용자 결정(2026-12-10, `open-questions.md` 11번) |
+| 루프 한도는 `max_feedback_rounds`=3, `max_rejects`=2다. | 기본값은 같고, 0으로 지정하면 그 한도를 적용하지 않는다(03 문서 5절). | 사용자 결정(2026-12-10, `open-questions.md` 12번) |
 | 계획에 없던 기능 | GitLab MR, Docker 샌드박스, Claude Code 로그인 프로바이더, 관리자 대시보드, 데스크톱 프로그램, 비밀값 저장소 | 사용자 추가 요청(2026-09-25~27). 각각 05·07·08·09 문서 |
 
 ## 7. 확장 지점

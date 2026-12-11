@@ -81,6 +81,8 @@ class ModelsConfig(BaseModel):
 
 
 class WorkflowConfig(BaseModel):
+    # Review loop limits: FEEDBACK rounds per attempt (conflict rounds are counted the same way, separately)
+    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop).
     max_feedback_rounds: int = Field(default=3, ge=0)
     max_rejects: int = Field(default=2, ge=0)
     max_agent_turns: int = Field(default=40, ge=1)
@@ -135,6 +137,14 @@ class WorkflowConfig(BaseModel):
         """True when a reviewer out of feedback rounds accepts the work instead of asking its superior."""
         return self.review_limit_action == "accept"
 
+    def feedback_rounds_spent(self, rounds: int) -> bool:
+        """True when ``rounds`` FEEDBACK (or conflict) rounds reach ``max_feedback_rounds``; never when it is 0."""
+        return 0 < self.max_feedback_rounds <= rounds
+
+    def rejects_spent(self, rejects: int) -> bool:
+        """True when ``rejects`` REJECTs reach ``max_rejects``; never when it is 0."""
+        return 0 < self.max_rejects <= rejects
+
 
 GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
 GITLAB_TOKEN_ENV = "GITLAB_TOKEN"  # environment variable that holds the token for the GitLab API
@@ -177,20 +187,13 @@ class SandboxConfig(BaseModel):
 
 
 class ToolsConfig(BaseModel):
+    # Command prefixes the runtime runs for an agent: a Worker's ``run_command``, and the final checks the
+    # Director names in its dispatch plan (there is no setting for those commands).
     allowed_commands: list[str] = Field(
         default_factory=lambda: ["pytest", "python -m pytest", "ruff", "npm test", "npm run lint", "go test"]
     )
     command_timeout: int = Field(default=600, ge=1)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
-
-
-class ChecksConfig(BaseModel):
-    commands: list[str] = Field(default_factory=list)
-    # gate: a failing check command is not just quoted in the final report. The Director gets a work order to
-    # make the checks pass (the commands, exit codes and output tails are its objective), up to max_fix_rounds
-    # times; a run that still fails then ends with `checks_passed: false` in its FINAL_REPORT.
-    gate: bool = False
-    max_fix_rounds: int = Field(default=2, ge=0)
 
 
 class RulesConfig(BaseModel):
@@ -290,7 +293,6 @@ class AdwConfig(BaseModel):
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
-    checks: ChecksConfig = Field(default_factory=ChecksConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

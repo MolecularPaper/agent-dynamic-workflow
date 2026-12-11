@@ -12,6 +12,12 @@ from src.config import CONFIG_PATH, MODELS_PATH
 from tests.browser.conftest import open_project
 
 
+async def open_settings(page, group: str, selector: str) -> None:
+    """Open one entry of the settings menu and wait for an element of its form."""
+    await page.click(f".side a[href='#/settings/{group}']")
+    await page.wait_for_selector(selector)
+
+
 async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.goto(desktop.url)
     await page.wait_for_selector("text=선택되지 않음")
@@ -28,12 +34,17 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert (desktop.alpha / CONFIG_PATH).exists()
 
     # settings: edit fields of several types, add a provider, save, reload shows the saved values
+    # (the form shows one menu entry at a time; edits made under one entry are kept while another is open)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     await page.fill("#f-messenger-discord-guild_id", "123456789012345678")  # > 2^53: must survive as a string
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     await page.fill("#f-workflow-budget_usd", "42.5")
+    await open_settings(page, "tools", "#f-tools-allowed_commands")
+    await page.fill("#f-tools-allowed_commands", "pytest -q\nruff check")
+    await open_settings(page, "models", "#f-models-strategy")
     await page.select_option("#f-models-strategy", "quality_first")
-    await page.fill("#f-checks-commands", "pytest -q\nruff check")
     await page.fill("#prov-new-name", "deepseek")
     await page.select_option("#prov-new-kind", "openai_compat")
     await page.click("#prov-add")
@@ -42,25 +53,35 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert "5건 변경" in await page.inner_text("#settings-save")
     await page.click("#settings-save")
     await page.wait_for_selector(".msg.ok:has-text('saved')")
-    await page.wait_for_function("document.querySelector('#f-messenger-discord-guild_id').value === '123456789012345678'")
-    assert await page.input_value("#f-models-strategy") == "quality_first"
+    await page.wait_for_function("document.querySelector('#f-models-strategy').value === 'quality_first'")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
+    assert await page.input_value("#f-messenger-discord-guild_id") == "123456789012345678"
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.input_value("#f-workflow-budget_usd") == "42.5"
-    assert await page.input_value("#f-checks-commands") == "pytest -q\nruff check"
+    await open_settings(page, "tools", "#f-tools-allowed_commands")
+    assert await page.input_value("#f-tools-allowed_commands") == "pytest -q\nruff check"
     saved = yaml.safe_load((desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8"))
     assert saved["messenger"]["discord"]["guild_id"] == 123456789012345678
     assert saved["models"]["providers"]["deepseek"]["base_url"] == "https://api.deepseek.com"
-    assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
 
-    # an invalid value: the error is shown at the field, nothing is written
+    # an invalid value: nothing is written; saved from another entry, the page opens the entry of the rejected
+    # field, shows the error at the field and counts it in the menu
     before = (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8")
+    await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     await page.fill("#f-messenger-discord-guild_id", "1.5")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
     await page.click("#settings-save")
     await page.wait_for_selector(".ferr")
+    assert await page.evaluate("location.hash") == "#/settings/messenger"
     assert "integer" in (await page.locator(".ferr").first.inner_text())
+    assert "오류 1" in await page.inner_text(".side a[href='#/settings/messenger']")
     assert (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8") == before
     await page.click("#settings-reset")
+    assert "오류" not in await page.inner_text(".side")
 
     # a secret: saved to the store, shown as set with a hint, never echoed into the page
+    await open_settings(page, "secrets", ".secret-row")
+    assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
     await page.fill("#sec-DEEPSEEK_API_KEY", "sk-deepseek-0123456789abcdef")
     await page.click("[data-secret-save='DEEPSEEK_API_KEY']")
     await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY saved')")
@@ -83,6 +104,111 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert await page.locator("#start-form").count() == 0
 
 
+async def test_runtime_screens_are_in_the_menu_only_while_a_runtime_is_running(page, desktop):
+    """Without a runtime the run, org and model screens have nothing to show: their menu entries are hidden and
+    their addresses lead to the overview."""
+    await page.goto(desktop.url + "#/models")
+    await page.wait_for_selector("#app-project-path")  # the overview's panel instead of an empty model screen
+    await page.wait_for_function("location.hash === '#/overview'")
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+    await open_project(page, desktop.alpha)
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+
+    await page.select_option("#rt-mode", "observe")
+    await page.click("#rt-start")
+    await page.wait_for_selector("#start-form", timeout=15000)
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "실행", "조직", "모델", "설정"]
+    await page.click("a[href='#/org']")
+    await page.wait_for_selector(".tree")
+
+    await desktop.ctl.stop_runtime()  # stopped while the org screen is open: the next poll shows the overview
+    await page.wait_for_selector("#rt-start", timeout=15000)
+    assert await page.evaluate("location.hash") == "#/overview"
+    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+
+
+async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field(page, desktop):
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    await page.click("a[href='#/settings']")
+    await page.wait_for_selector("#settings-save")
+    entries = await page.locator(".side a").evaluate_all("(els) => els.map((el) => el.getAttribute('href').split('/').pop())")
+    assert entries[0] == "general" and entries[-1] == "secrets"
+    assert {"messenger", "models", "workflow", "git", "tools", "rules", "logging"} <= set(entries)
+    # The form is loaded once: another entry is drawn from it without a request. A response that redraws the
+    # form a moment later would discard what the operator has started to type (the name of a new provider).
+    await page.uncheck("#auto")  # no periodic refresh while the requests are counted
+    reloads: list[str] = []
+    page.on("request", lambda request: reloads.append(request.url) if request.url.endswith("/api/settings") else None)
+
+    # without an entry in the address the first one is open; only the open entry's fields are in the page
+    assert await page.locator("#f-project").count() == 1 and await page.locator("#f-workflow-budget_usd").count() == 0
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.locator("#f-project").count() == 0
+    assert "active" in (await page.get_attribute(".side a[href='#/settings/workflow']", "class") or "")
+
+    # a search text: the matching fields of every entry, their number beside the entry, the caret stays in the box
+    await page.type("#settings-search", "PUSH")
+    await page.wait_for_selector("#f-git-push")
+    assert await page.locator("#f-messenger-file-mirror-push_branches").count() == 1
+    assert await page.locator("#f-workflow-budget_usd").count() == 0
+    assert (await page.inner_text(".side a[href='#/settings/git']")).split() == ["Git", "1"]
+    assert "dim" in (await page.get_attribute(".side a[href='#/settings/workflow']", "class") or "")
+    assert await page.evaluate("document.activeElement.id") == "settings-search"
+    await page.fill("#settings-search", "discord_bot")  # the name of a secret's variable
+    await page.wait_for_selector(".secret-row")
+    assert await page.locator(".secret-row td:first-child").all_inner_texts() == ["DISCORD_BOT_TOKEN"]
+    assert await page.locator(".fields").count() == 0
+    await page.fill("#settings-search", "no such setting")
+    await page.wait_for_selector("text=일치하는 설정이 없습니다.")
+
+    # an edit made among the search results is kept; a menu entry leaves the search
+    await page.fill("#settings-search", "budget_usd")
+    await page.wait_for_selector("#f-workflow-budget_usd")
+    await page.fill("#f-workflow-budget_usd", "33")
+    await page.click(".side a[href='#/settings/git']")
+    await page.wait_for_selector("#f-git-remote")
+    assert await page.input_value("#settings-search") == ""
+    assert "1건 변경" in await page.inner_text("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.input_value("#f-workflow-budget_usd") == "33"
+
+    # the smallest window of the desktop program: the provider table scrolls inside its panel, not the page
+    await page.set_viewport_size({"width": 900, "height": 600})
+    await open_settings(page, "models", "table.prov")
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert reloads == []
+
+
+async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, desktop):
+    """A label that needs an explanation shows it while the pointer is on it, also after the automatic refresh
+    has redrawn the page; the page body carries no explanatory text."""
+    tooltip = "(selector) => getComputedStyle(document.querySelector(selector), '::after').content"
+    mode = "label:has(#rt-mode) .tip"
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#app-project-path")
+    await open_project(page, desktop.alpha)
+    assert await page.locator("#rt-mode option").all_inner_texts() == ["에이전트 실행", "관찰 전용"]
+    assert await page.evaluate(tooltip, mode) == "none"
+    await page.hover(mode)
+    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
+    await page.evaluate("""() => { window.redrawn = 0;
+        new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
+    await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
+    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
+
+    await page.click("a[href='#/settings']")
+    await page.wait_for_selector("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-budget_usd")
+    assert await page.locator(".fields label small").count() == 0
+    budget = "label[for='f-workflow-budget_usd'] .tip"
+    assert await page.get_attribute(budget, "data-tip") == "초과 시 Director가 사용자 승인을 요청한다"
+    await page.hover(budget)
+    assert "초과 시 Director가" in await page.evaluate(tooltip, budget)
+    assert await page.locator("label[for='f-workflow-max_agent_turns'] .tip").count() == 0  # nothing to explain
+
+
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
     """Edits made for project A must neither show in project B's form nor be written to B's file
     (regression: the provider table used to be replaced wholesale, deleting B's own providers)."""
@@ -91,8 +217,10 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     await open_project(page, desktop.alpha)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "workflow", "#f-workflow-max_rejects")
     assert await page.input_value("#f-workflow-max_rejects") == "2"
     await page.fill("#f-workflow-max_rejects", "9")
+    await open_settings(page, "models", "#prov-new-name")
     await page.fill("#prov-new-name", "alphallm")
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-alphallm-base_url")
@@ -102,10 +230,12 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
     await page.wait_for_function("document.body.innerText.includes('bravo/.adw/config.yaml')")
-    assert await page.input_value("#f-workflow-max_rejects") == "2"
+    await open_settings(page, "models", "table.prov")
     providers = await page.locator("table.prov tbody tr td:first-child code").all_inner_texts()
     assert "bravo_llm" in providers and "alphallm" not in providers
     assert await page.locator("#settings-save").is_disabled()
+    await open_settings(page, "workflow", "#f-workflow-max_rejects")
+    assert await page.input_value("#f-workflow-max_rejects") == "2"
 
     await page.fill("#f-workflow-budget_usd", "7")
     await page.click("#settings-save")
@@ -125,6 +255,7 @@ async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, 
     await open_project(page, desktop.alpha)
     await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
+    await open_settings(page, "models", "#prov-new-name")
     await page.fill("#prov-new-name", "constructor")
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-constructor-base_url")

@@ -103,11 +103,12 @@ class AgentHandler:
         rounds: once ``max_feedback_rounds`` conflict rounds were issued on this work item (another branch keeps
         landing first, or the synchronization keeps failing) the submission is REJECTed with an ESCALATION, so
         the submitter restarts on the current ``sync_ref`` instead of burning turns until the budget is gone.
+        With ``max_feedback_rounds: 0`` the loop is not bounded here.
 
         ``usage`` is the spend of the review turn that preceded the merge attempt (the merge-race path): the
         ledger is the only cost record, so it rides on the REVIEW sent here or the budget never sees it."""
         rounds = view.review_rounds(work_item, reviewer, conflicts=True)
-        if rounds >= self.rt.cfg.workflow.max_feedback_rounds:
+        if self.rt.cfg.workflow.feedback_rounds_spent(rounds):
             note = (f"Merge conflict with {sync_ref} persisted through {rounds} synchronization rounds "
                     f"(files: {files}); rejected so the work restarts on the current {sync_ref}")
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,
@@ -134,8 +135,9 @@ class AgentHandler:
                              needed: bool = False) -> Ruling:
         """Bound review loops without turning a verdict into its opposite silently.
 
-        Below the limits the reviewer's verdict stands. At the limit (``workflow.max_feedback_rounds`` FEEDBACK
-        rounds in the current attempt, ``workflow.max_rejects`` REJECTs on the item):
+        Below the limits the reviewer's verdict stands; a limit of 0 is never reached. At the limit
+        (``workflow.max_feedback_rounds`` FEEDBACK rounds in the current attempt, ``workflow.max_rejects``
+        REJECTs on the item):
 
         - a review of work with a ``superior``: the superior rules in one turn (``_arbitrate``): accept the
           submission as it is, send binding instructions and one more set of rounds (``revise``, once per
@@ -169,8 +171,8 @@ class AgentHandler:
             rejects = view.review_rounds(work_item, reviewer, scope, Verdict.REJECT,
                                          subject=None if needed else subject)
             revises = 0
-        exceeded = (verdict == Verdict.FEEDBACK and feedbacks >= wf.max_feedback_rounds) or (
-            verdict == Verdict.REJECT and rejects >= wf.max_rejects
+        exceeded = (verdict == Verdict.FEEDBACK and wf.feedback_rounds_spent(feedbacks)) or (
+            verdict == Verdict.REJECT and wf.rejects_spent(rejects)
         )
         if not exceeded:
             return Ruling(verdict, comments, usage)
@@ -182,7 +184,7 @@ class AgentHandler:
                                payload={"open_issues": comments, "scope": scope, "declined": True})
             return Ruling(Verdict.REJECT, note, usage, decided_by=reviewer)
         options = ([REVISE_RULING] if revises < 1 else []) + (
-            [REDO_RULING] if rejects < wf.max_rejects else [])
+            [] if wf.rejects_spent(rejects) else [REDO_RULING])
         if scope != WORK_SCOPE or legacy or superior is None or not options:
             note = f"Review limit reached ({rounds}). Accepted with open issues: {comments}"
             await self.rt.send(env.run, MsgType.ESCALATION, reviewer, escalate_to, work_item=work_item,

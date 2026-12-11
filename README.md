@@ -3,8 +3,8 @@
 AI 에이전트 조직(Director → Division → Department → Team)이 대상 git 저장소에서 작업을 **동적으로 계획·수행·검증**하고, 결과를 Pull Request로 제출하는 시스템이다. 기획서는 [`docs/Agent_Workflow.md`](docs/Agent_Workflow.md)에 있다.
 
 ## 특징
-- **메신저 단일 통신**: 모든 에이전트는 메신저 메시지(Discord 또는 파일 원장)로만 소통한다. 별도 DB 없이 메신저 이력과 git에서 상태를 도출하고, 중단된 run은 이력만으로 재개한다(재시작 시 자동).
-- **무인 운영**: `messenger.type: file`은 run별 JSONL 원장을 남기고 git 원격에 미러링하여 컨테이너가 교체되어도 run이 이어진다. 사용량 한도와 일시 오류는 프로바이더별로 정지·자동 재개되어 한 프로바이더의 한도가 전체를 멈추지 않으며, 모든 턴과 도구 호출은 트레이스 파일로 남는다([복구 문서](docs/design/06-recovery.md), [운영 문서 9절](docs/design/09-operations.md)).
+- **메신저 단일 통신**: 모든 에이전트는 메신저 메시지(Discord 또는 메시지 이력 파일)로만 소통한다. 별도 DB 없이 메신저 이력과 git에서 상태를 도출하고, 중단된 run은 이력만으로 재개한다(재시작 시 자동).
+- **무인 운영**: `messenger.type: file`은 run별 JSONL 이력 파일을 남기고 git 원격에 미러링하여 컨테이너가 교체되어도 run이 이어진다. 사용량 한도와 일시 오류는 프로바이더별로 정지·자동 재개되어 한 프로바이더의 한도가 전체를 멈추지 않으며, 모든 턴과 도구 호출은 트레이스 파일로 남는다([복구 문서](docs/design/06-recovery.md), [운영 문서 9절](docs/design/09-operations.md)).
 - **동적 조직**
   - HR이 Department와 Division을 생성하거나 통폐합하고, Director가 이를 승인한다.
   - Manager와 Leader가 Team과 Worker 생성을 제안하고, HR이 승인한다.
@@ -24,11 +24,14 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   run 시작·질문 답변·취소는 slash command와 같은 메신저 메시지로 게시된다.
   모델 화면에서는 모델 배정 점검과 프로바이더 모델 동기화를 실행한다.
   설정(`.adw/config.yaml`)과 API 키·토큰도 같은 화면에서 관리한다.
+  설정 화면은 왼쪽 메뉴로 항목을 나누어 표시하며, 검색란에서 레이블이나 설정 경로로 항목을 찾을 수 있다.
+  실행, 조직, 모델 메뉴는 런타임이 실행 중일 때만 표시한다([운영 문서 7절](docs/design/09-operations.md)).
   대시보드는 인증이 없으므로 루프백 주소(`127.0.0.1`)에서만 제공한다.
 - **안전장치**
   - 파일 쓰기는 Worker만 할 수 있고, 자기 worktree 샌드박스로 제한된다.
   - 명령은 허용목록 방식으로만 실행된다.
-  - 검토 루프에 한도를 두고, 초과하면 에스컬레이션한다.
+  - 검토 루프에 한도를 두고, 초과하면 에스컬레이션한다(한도를 0으로 지정하면 적용하지 않는다).
+  - 모든 작업지시가 승인되면 Director가 정한 테스트·린트 명령으로 결과를 검증하고, 실패하면 수정을 지시한다([워크플로우 문서 7절](docs/design/03-workflow.md)).
   - 예산에 도달하면 run을 일시정지한다.
 
 ## 빠른 시작
@@ -40,7 +43,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
    uv run adw-desktop --project <target-project>       # --project를 생략하면 화면에서 폴더를 선택한다
    ```
    프로젝트를 열면 프로그램이 `.adw/config.yaml`과 `.adw/org/registry.yaml`을 생성한다(이미 있으면 그대로 둔다).
-   설정 화면에서 `messenger.discord.guild_id`에 서버 id를 입력하고 저장한다.
+   설정 화면의 '메신저' 메뉴에서 `messenger.discord.guild_id`에 서버 id를 입력하고 저장한다.
 4. **API 키·토큰**: 환경 변수(`ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` 또는 `GITLAB_TOKEN`)로 두거나, 설정 화면의 'API 키·토큰'에 저장한다([설정 문서 3절·4절](docs/design/08-configuration.md)). 키는 채팅이나 설정 파일에 쓰지 않는다.
 5. **런타임 시작과 run 시작**: 개요 화면의 '프로그램' 패널에서 런타임을 시작한다.
    모델 화면의 '모델 배정 점검'으로 모델 배정과 성능 서열을 확인한다.

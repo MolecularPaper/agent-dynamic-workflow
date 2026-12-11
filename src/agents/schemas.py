@@ -61,6 +61,10 @@ class WorkOrderSpec(BaseModel):
 
 class DispatchPlan(BaseModel):
     work_orders: list[WorkOrderSpec]
+    check_commands: list[str] = Field(default_factory=list, description=(
+        "Commands that verify the whole result (the repository's test and lint commands). The runtime runs them "
+        "on the run branch when every work order is approved. Each must be a single command a Worker can run; "
+        "empty when the repository has no such command."))
     status_note: str = ""
 
 
