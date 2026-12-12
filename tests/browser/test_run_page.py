@@ -197,3 +197,22 @@ async def test_a_failing_run_scan_leaves_the_settings_screen_usable(page, live):
         assert await page.locator("#rt-state .sq.normal").count() == 0  # no health read: no green
     finally:
         await live.rt.stop()
+
+
+async def test_the_run_list_keeps_its_scroll_position_across_refreshes(page, live):
+    """The run list scrolls in its own region: the redraw of the refresh every 5 seconds keeps the operator's
+    position in it instead of moving it back to the top."""
+    for i in range(3, 41):
+        await live.messenger.post(Envelope(run=f"r20260926-{i:06d}", type=MsgType.DIRECTIVE, sender="user",
+                                           to="director", summary=f"d{i}",
+                                           payload={"instruction": "do it", "base_branch": "main", "requested_by": "x"}))
+    try:
+        await page.goto(f"{live.url}#/runs")
+        await page.wait_for_selector(".item[data-run='r20260926-000040']")
+        top = await page.evaluate("""() => { const list = document.querySelector('.list');
+            list.scrollTop = list.scrollHeight; list._old = true; return list.scrollTop; }""")
+        assert top > 0
+        await page.wait_for_function("() => !document.querySelector('.list')._old")  # the next refresh drew it anew
+        assert await page.evaluate("document.querySelector('.list').scrollTop") == top
+    finally:
+        await live.rt.stop()
