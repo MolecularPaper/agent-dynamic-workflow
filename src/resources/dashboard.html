@@ -5,141 +5,284 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ADW 관리자 대시보드</title>
 <style>
+  /* UI elements take their colors from the palette p1..p5 (strongest to weakest); the page background is white in
+     the light scheme and black in the dark scheme. Every corner is square. Status indications use the colors of
+     IEC 60073 (Table 2): red fault/danger, yellow abnormal, green normal, blue mandatory action, grey or no fill for
+     no specific meaning; a transition flashes at 0.5 Hz (the slow rate f1, on and off 1:1). */
   :root {
-    --bg: #f4f5f7; --panel: #ffffff; --text: #1b1f24; --muted: #626b76; --line: #dfe3e8;
-    --accent: #2457d6; --ok: #1a7f37; --warn: #b7791f; --bad: #c0392b; --chip: #eef1f6; --code: #f0f2f5;
+    color-scheme: light;
+    --p1: #0049ff; --p2: #2957cc; --p3: #3d5799; --p4: #3d4966; --p5: #292c33;
+    --bg: #ffffff; --fg: #292c33; --muted: rgba(41, 44, 51, .68); --line: rgba(61, 73, 102, .2);
+    --edge: rgba(61, 87, 153, .5); --surface: rgba(61, 73, 102, .05); --hover: rgba(41, 87, 204, .08);
+    --select: rgba(0, 73, 255, .1); --code: rgba(61, 73, 102, .09); --pop: #ffffff;
+    --shadow: 0 12px 32px rgba(41, 44, 51, .28); --lift: 0 2px 10px rgba(41, 44, 51, .18);
+    --red: #d92d20; --red-text: #d92d20; --yellow: #f5b800; --green: #15803d; --blue: var(--p1); --neutral: var(--p4);
+    --red-bar: #f04438; --green-bar: #16a34a;  /* marks on the dark top bar */
+    --link: var(--p1); --scrim: rgba(41, 44, 51, .45);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0f1216; --panel: #171b22; --text: #e7e9ec; --muted: #98a2ad; --line: #2b323c;
-      --accent: #6ea0ff; --ok: #4cc26a; --warn: #e2b04a; --bad: #f0665a; --chip: #222a35; --code: #11151b;
+      color-scheme: dark;
+      --bg: #000000; --fg: rgba(255, 255, 255, .92); --muted: rgba(255, 255, 255, .6); --line: #292c33;
+      --edge: #3d4966; --surface: rgba(41, 44, 51, .5); --hover: rgba(41, 87, 204, .22);
+      --select: rgba(0, 73, 255, .3); --code: rgba(61, 73, 102, .4); --pop: #292c33;
+      --shadow: 0 12px 36px rgba(0, 73, 255, .28); --lift: 0 2px 12px rgba(0, 73, 255, .3);
+      --red-text: #f04438; --link: rgba(255, 255, 255, .92); --scrim: rgba(0, 0, 0, .6);
     }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
-  header h1 { font-size: 16px; margin: 0 8px 0 0; }
-  header .meta { color: var(--muted); font-size: 12px; }
-  header label { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
-  nav { display: flex; gap: 4px; padding: 8px 20px 0; flex-wrap: wrap; }
-  nav a { padding: 6px 12px; border-radius: 6px 6px 0 0; text-decoration: none; color: var(--muted); border: 1px solid transparent; }
-  nav a.active { color: var(--text); background: var(--panel); border-color: var(--line); border-bottom-color: var(--panel); }
-  main { padding: 16px 20px 40px; max-width: 1400px; }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
-  .card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
-  .card .n { font-size: 24px; font-weight: 600; }
-  .card .l { color: var(--muted); font-size: 12px; }
-  .panel { margin-top: 14px; }
-  .panel h2 { font-size: 14px; margin: 0 0 8px; }
-  .panel h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
-  tr.row { cursor: pointer; }
-  tr.row:hover td { background: var(--chip); }
-  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
-  .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); } .chip.muted { color: var(--muted); }
+  *, *::before, *::after { box-sizing: border-box; border-radius: 0; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; }
+  a { color: var(--link); }
   code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-  code { background: var(--code); padding: 0 4px; border-radius: 4px; }
-  pre { background: var(--code); padding: 10px; border-radius: 6px; overflow: auto; max-height: 420px; white-space: pre-wrap; }
+  code { background: var(--code); padding: 0 4px; }
+  pre { background: var(--code); padding: 10px 12px; margin: 0; overflow: auto; max-height: 420px; white-space: pre-wrap; }
+  h2, h3 { margin: 0; font-size: 14px; }
   .muted { color: var(--muted); }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  form.inline { display: grid; gap: 8px; grid-template-columns: 1fr; }
-  form.inline .row2 { display: flex; gap: 8px; flex-wrap: wrap; }
-  input, textarea, select, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
-  textarea { width: 100%; min-height: 72px; resize: vertical; }
-  button { cursor: pointer; }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.danger { color: var(--bad); }
-  .msg { padding: 8px 10px; border-radius: 6px; margin: 8px 0; font-size: 13px; }
-  .msg.err { background: rgba(192,57,43,.12); color: var(--bad); }
-  .msg.ok { background: rgba(26,127,55,.12); color: var(--ok); }
-  .tree ul { list-style: none; padding-left: 18px; margin: 4px 0; border-left: 1px dashed var(--line); }
-  .tree > ul { padding-left: 0; border: 0; }
-  .tree li { margin: 4px 0; }
-  .tree .kind { color: var(--muted); font-size: 11px; margin-right: 6px; text-transform: uppercase; }
-  .two { display: grid; gap: 14px; grid-template-columns: 1fr; }
-  @media (min-width: 1100px) { .two { grid-template-columns: 1fr 1fr; } }
-  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
-  .wi-depth-2 td:first-child { padding-left: 24px; } .wi-depth-3 td:first-child { padding-left: 40px; } .wi-depth-4 td:first-child { padding-left: 56px; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+  .grow { flex: 1; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row.end { justify-content: flex-end; }
+
+  /* controls */
+  input, textarea, select, button { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--edge); padding: 6px 10px; }
+  input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--p1); outline-offset: 1px; }
+  textarea { width: 100%; min-height: 96px; resize: vertical; }
+  input[type=checkbox] { appearance: none; width: 16px; height: 16px; padding: 0; margin: 0; vertical-align: middle; cursor: pointer; }
+  input[type=checkbox]:checked { background: var(--p1); border-color: var(--p1); box-shadow: inset 0 0 0 3px var(--bg); }
+  button { cursor: pointer; background: transparent; white-space: nowrap; transition: background-color .12s, border-color .12s, box-shadow .12s; }
+  button:hover:not(:disabled) { background: var(--hover); border-color: var(--p2); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--p1); border-color: var(--p1); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--p2); border-color: var(--p2); box-shadow: var(--lift); }
+  button.primary:active:not(:disabled) { background: var(--p3); }
+  button.danger { color: var(--red-text); border-color: var(--red-text); }
+  button.danger:hover:not(:disabled) { background: rgba(217, 45, 32, .12); border-color: var(--red-text); }
+  button .n, .tabs .n { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 4px; font-size: 11px; text-align: center; background: rgba(255, 255, 255, .25); }
+  button.busy { background-image: linear-gradient(90deg, transparent 0, var(--select) 50%, transparent 100%); background-size: 200% 100%; animation: sweep 1.2s linear infinite; }
+
+  /* state marks: filled with a palette color by urgency (act strongest), outlined when nothing goes on */
+  .chip { display: inline-block; padding: 0 7px; border: 1px solid var(--edge); font-size: 12px; line-height: 20px; white-space: nowrap; vertical-align: middle; }
+  .chip.mandatory { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .chip.normal { background: var(--green); border-color: var(--green); color: #fff; }
+  .chip.abnormal { background: var(--yellow); border-color: var(--yellow); color: var(--p5); }
+  .chip.fault { background: var(--red); border-color: var(--red); color: #fff; }
+  .chip.neutral { background: var(--neutral); border-color: var(--neutral); color: #fff; }
+  .chip.off { color: var(--muted); border-color: var(--line); }
+
+  /* tooltips: the data-tip attribute of the element under the pointer or the keyboard focus, drawn in one box above
+     the page (scrolling panels do not cut it off); text that has one is underlined with dots */
+  .tip { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+  #tipbox { position: fixed; z-index: 60; width: max-content; max-width: 380px; padding: 6px 10px; background: var(--p5); color: #fff;
+            border: 1px solid var(--p4); font-size: 12px; line-height: 1.45; white-space: pre-line; word-break: keep-all;
+            pointer-events: none; box-shadow: var(--lift); animation: fade .12s ease-out; }
+  #tipbox[hidden] { display: none; }
+
+  /* header: brand, project, menu, runtime */
+  #top { position: sticky; top: 0; z-index: 20; display: flex; align-items: stretch; gap: 8px; height: 48px; padding: 0 16px; background: var(--p5); color: #fff; }
+  #top:empty { display: none; }
+  #top .brand { display: flex; align-items: center; padding-right: 8px; font-weight: 700; letter-spacing: .06em; }
+  #top button, #top select { color: #fff; border-color: var(--p3); background: transparent; padding: 4px 10px; }
+  #top select option { color: var(--fg); background: var(--bg); }
+  #top button:hover:not(:disabled) { background: rgba(255, 255, 255, .08); }
+  #top button.primary { background: var(--p1); border-color: var(--p1); }
+  #top button.primary:hover:not(:disabled) { background: var(--p2); }
+  #top button.danger { border-color: var(--red-text); }
+  #top .proj { align-self: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; border-color: transparent; font-weight: 600; }
+  #top .proj:hover { border-color: var(--p3); }
+  #nav { display: flex; align-items: stretch; margin-left: 8px; }
+  #nav a { display: flex; align-items: center; padding: 0 14px; color: rgba(255, 255, 255, .68); text-decoration: none; border-bottom: 3px solid transparent; border-top: 3px solid transparent; transition: color .12s, background-color .12s; }
+  #nav a:hover { color: #fff; background: rgba(255, 255, 255, .06); }
+  #nav a.active { color: #fff; border-bottom-color: var(--p1); font-weight: 600; }
+  .rt { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  #top .rt-state { display: flex; align-items: center; gap: 8px; border-color: transparent; }
+  .sq { display: inline-block; width: 10px; height: 10px; border: 1px solid rgba(255, 255, 255, .5); }
+  .sq.normal { background: var(--green-bar); border-color: var(--green-bar); }
+  .sq.abnormal { background: var(--yellow); border-color: var(--yellow); }
+  .sq.fault { background: var(--red-bar); border-color: var(--red-bar); }
+  .sq.transition { background: #fff; border-color: #fff; animation: flash 2s step-end infinite; }
+  #bar:empty { display: none; }
+  #bar { padding: 8px 20px 0; }
+
+  /* page */
+  main { padding: 16px 20px 40px; max-width: 1440px; }
+  body.bare main { max-width: none; min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+  .open { width: min(640px, 100%); padding: 28px; border-top: 4px solid var(--p1); background: var(--surface); box-shadow: var(--lift); }
+  .open h1 { margin: 0 0 16px; font-size: 22px; letter-spacing: .06em; }
+  #open-form input { flex: 1; min-width: 240px; }
+  .split { display: grid; gap: 16px; grid-template-columns: 280px minmax(0, 1fr); align-items: start; }
+  .side { position: sticky; top: 64px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 80px); }
+  .side input[type=search] { width: 100%; }
+  .menu { overflow: auto; border-left: 1px solid var(--line); }
+  .menu a { display: flex; gap: 6px; justify-content: space-between; align-items: center; padding: 6px 12px; color: var(--fg); text-decoration: none; border-left: 3px solid transparent; margin-left: -1px; transition: background-color .12s; }
+  .menu a:hover { background: var(--hover); }
+  .menu a.active { background: var(--select); border-left-color: var(--p1); font-weight: 600; }
+  .menu a.dim { color: var(--muted); }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  .save { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .save button.primary { flex: 1; }
+  .sum { font-size: 12px; color: var(--muted); align-self: flex-start; }
+  .list { overflow: auto; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+  .item { display: block; padding: 8px 10px 8px 12px; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); border-left: 4px solid var(--line); transition: background-color .12s, box-shadow .12s; }
+  .item:hover { background: var(--hover); }
+  .item.active { background: var(--select); box-shadow: inset -3px 0 0 var(--p1); }
+  .item .ttl { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .sub { display: flex; gap: 6px; align-items: center; margin-top: 2px; font-size: 12px; color: var(--muted); }
+  .t-mandatory { border-left-color: var(--blue); } .t-normal { border-left-color: var(--green); } .t-abnormal { border-left-color: var(--yellow); }
+  .t-neutral { border-left-color: var(--neutral); } .t-off { border-left-color: var(--line); } .t-fault { border-left-color: var(--red); }
+  .pane { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .panel { border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; }
+  .panel > h2 { margin-bottom: 10px; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  tbody tr { transition: background-color .12s; }
+  tbody tr:hover td { background: var(--hover); }
+  .msg { padding: 8px 12px; font-size: 13px; border-left: 4px solid var(--p1); background: var(--surface); }
+  .msg.err { border-left-color: var(--red); color: var(--red-text); background: rgba(217, 45, 32, .08); }
+  .msg.ok { border-left-color: var(--green); }
+  .msg.warn { border-left-color: var(--yellow); }
+  .msg + .msg { margin-top: 6px; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; }
   dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
+
+  /* run detail */
+  .detail { display: flex; flex-direction: column; gap: 14px; }
+  .head { display: flex; gap: 12px; align-items: flex-start; }
+  .head h2 { font-size: 16px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .head .meta { margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .acts a { padding: 6px 10px; border: 1px solid var(--edge); color: var(--fg); text-decoration: none; }
+  .acts a:hover { background: var(--hover); border-color: var(--p2); }
+  .ask { border-left: 4px solid var(--p1); background: var(--select); padding: 12px 14px; box-shadow: var(--lift); display: flex; flex-direction: column; gap: 10px; }
+  .ask pre { background: transparent; padding: 0; }
+  .ask input[type=number] { width: 120px; }
+  .alert { border-left: 4px solid var(--red); padding: 12px 14px; background: rgba(217, 45, 32, .06); }
+  .alert h3 { margin-bottom: 8px; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; color: var(--muted); }
+  .tabs button:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--fg); }
+  .tabs button.active { color: var(--fg); border-bottom-color: var(--p1); font-weight: 600; }
+  .tabs .n { background: var(--code); }
+  .tabbody h3 { margin: 16px 0 6px; color: var(--muted); font-size: 12px; font-weight: 500; }
+  .tabbody h3:first-child { margin-top: 0; }
+  .tabbody ul { margin: 0; padding-left: 18px; }
+  .d2 td:first-child { padding-left: 24px; } .d3 td:first-child { padding-left: 40px; }
+
+  /* organization: division > department > team */
+  .org { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); align-items: start; }
+  .division { display: flex; flex-direction: column; gap: 10px; }
+  .division > header { display: flex; gap: 8px; align-items: center; padding-bottom: 6px; border-bottom: 3px solid var(--p1); }
+  .dept { border: 1px solid var(--line); background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; transition: box-shadow .12s; }
+  .dept:hover { box-shadow: var(--lift); }
+  .dept h3 { font-size: 13px; }
+  .team { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-top: 6px; border-top: 1px solid var(--line); }
+  .team > span:first-child { font-size: 12px; color: var(--muted); margin-right: 2px; }
+  .agents { display: flex; gap: 6px; flex-wrap: wrap; }
+  .agent { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border: 1px solid var(--edge); font-size: 12px; white-space: nowrap; }
+  .agent i { font-style: normal; color: var(--muted); font-size: 11px; }
+  .agent.none { border-style: dashed; color: var(--muted); }
+
+  /* models: one group per provider */
+  .grp h2 { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .grp h2 .sq { border-color: var(--edge); }
+  .grp h2 .sq.normal { background: var(--green); border-color: var(--green); }
+  .grp.off td { color: var(--muted); }
+
+  /* settings form */
   .fields { display: grid; gap: 8px 14px; grid-template-columns: minmax(180px, max-content) 1fr; align-items: start; }
   .fields label { padding-top: 6px; }
   .fields input[type=text], .fields input[type=number], .fields select, .fields textarea { width: 100%; max-width: 560px; }
+  .fields input[type=checkbox] { margin-top: 9px; }
   .fields textarea { min-height: 56px; }
-  .fields .ferr { grid-column: 2; color: var(--bad); font-size: 12px; }
+  .fields .ferr { grid-column: 2; color: var(--red-text); font-size: 12px; }
   .fields .wide { grid-column: 1 / -1; } .fields div.wide { overflow-x: auto; }
   .prov td input, .prov td select { width: 100%; min-width: 84px; }
-  .prov button { white-space: nowrap; }
-  .prov th:nth-last-child(-n+4) [data-tip]:hover::after { left: auto; right: 0; }
-  .prov tbody [data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }
-  .settings { display: grid; gap: 14px; grid-template-columns: 220px minmax(0, 1fr); align-items: start; margin-top: 14px; }
-  .settings .panel:first-child { margin-top: 0; }
-  .side { position: sticky; top: 62px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
-  .side input { width: 100%; margin-bottom: 8px; }
-  .side a { display: flex; gap: 6px; justify-content: space-between; align-items: center; padding: 6px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
-  .side a:hover, .side a.active { background: var(--chip); }
-  .side a.active { font-weight: 600; }
-  .side a.dim { color: var(--muted); }
-  .side a .chip { background: var(--panel); font-weight: 400; }
-  .side hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
-  @media (max-width: 800px) { .settings { grid-template-columns: 1fr; } .side { position: static; } }
-  .browse { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow: auto; margin-top: 8px; }
-  .browse div { padding: 4px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
-  .browse div:hover { background: var(--chip); }
-  .tip { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
-  [data-tip] { position: relative; }
-  [data-tip]:hover::after, [data-tip]:focus-visible::after {
-    content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 6px); z-index: 5; width: max-content; max-width: 380px;
-    padding: 6px 10px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 12px; font-weight: 400; line-height: 1.45;
-    white-space: pre-line; word-break: keep-all; text-align: left; text-transform: none; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, .3);
-  }
-  .secret-row input[type=password] { width: 100%; max-width: 420px; }
+  .secret-row input[type=password] { width: 100%; max-width: 360px; }
+  td.acts { display: table-cell; white-space: nowrap; }
+  td.acts button + button { margin-left: 6px; }
+
+  /* folder browser */
+  .browse { margin-top: 10px; border: 1px solid var(--line); }
+  .browse .where { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .browse .dirs { max-height: 260px; overflow: auto; }
+  .browse [data-browse] { padding: 5px 10px; cursor: pointer; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  .browse [data-browse]:hover { background: var(--hover); }
+
+  /* popups: a modal dialog over a scrim, the runtime panel under its header button, and notices */
+  .backdrop { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: grid; place-items: center; padding: 20px; }
+  .dialog { width: min(600px, 100%); max-height: calc(100vh - 40px); overflow: auto; background: var(--pop); border-top: 4px solid var(--p1); box-shadow: var(--shadow); padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .dialog.danger { border-top-color: var(--red); }
+  .dialog h2 { font-size: 15px; }
+  .dialog ul { margin: 0; padding-left: 18px; }
+  .pop { position: fixed; top: 52px; right: 12px; z-index: 30; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 64px); overflow: auto; background: var(--pop); border-top: 3px solid var(--p1); box-shadow: var(--shadow); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .pop .chip { white-space: normal; }
+  .pop label { display: flex; gap: 8px; align-items: center; padding-top: 8px; border-top: 1px solid var(--line); }
+  .enter.backdrop { animation: fade .15s ease-out; }
+  .enter .dialog, .pop.enter { animation: rise .16s ease-out; }
+  #toast { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: min(520px, calc(100vw - 32px)); }
+  #toast .msg { background: var(--pop); box-shadow: var(--shadow); cursor: pointer; animation: rise .16s ease-out; }
+  #toast .msg.err { background: var(--pop); }
+
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @keyframes flash { 50% { opacity: 0; } }
+  @keyframes sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  @media (max-width: 800px) { .split { grid-template-columns: 1fr; } .side { position: static; max-height: none; } }
 </style>
 </head>
 <body>
-<header>
-  <h1>ADW 관리자 대시보드</h1>
-  <span class="meta" id="hdr-project"></span>
-  <span id="hdr-live"></span>
-  <span class="meta" id="hdr-time"></span>
-  <label><input type="checkbox" id="auto" checked> 5초마다 갱신</label>
-</header>
-<nav id="nav"></nav>
-<main id="main"><p class="muted">불러오는 중…</p></main>
+<header id="top"></header>
+<div id="bar"></div>
+<main id="main"></main>
+<div id="layer"></div>
+<div id="toast"></div>
+<div id="tipbox" role="tooltip" hidden></div>
 <script>
 (() => {
-  const ROUTES = [["overview", "개요"], ["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
+  const ROUTES = [["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
   const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
-  const RT_LABEL = { stopped: ["런타임 중지", "muted"], starting: ["런타임 시작 중…", "warn"], stopping: ["런타임 중지 중…", "warn"],
-                     error: ["런타임 오류", "bad"] };
-  // state -> [label, chip class, tooltip]
+  const RT_LABEL = { stopped: "중지됨", starting: "시작 중", stopping: "중지 중", error: "오류" };
+  const MODE_TIP = "에이전트 실행: 이 프로그램이 run을 처리한다.\n관찰 전용: 메신저 이력과 git만 읽으며, run은 에이전트 실행 방식의 다른 프로그램이 처리한다.";
+  // state -> [label, mark, tooltip]; the mark is an IEC 60073 meaning: mandatory (blue), normal (green),
+  // abnormal (yellow), fault (red), neutral (grey) or off (no fill)
   const STATE_LABEL = {
-    in_progress: ["진행 중", "ok"], waiting_answer: ["답변 대기", "warn"], paused_budget: ["예산 승인 대기", "warn"],
-    paused_usage_limit: ["사용량 한도 정지", "warn"], paused_provider_retry: ["프로바이더 재시도 대기", "warn"],
-    blocked: ["배달 실패로 정지", "bad"], stalled: ["멈춤", "bad", "run이 끝나지 않았는데 처리할 메시지가 없다."],
-    finished: ["완료", "ok"], cancelled: ["취소됨", "muted"],
-    unknown: ["미로드", "muted"],
+    in_progress: ["진행 중", "normal"], waiting_answer: ["답변 대기", "mandatory"], paused_budget: ["예산 승인 대기", "mandatory"],
+    paused_usage_limit: ["사용량 한도 정지", "abnormal"], paused_provider_retry: ["프로바이더 재시도 대기", "abnormal"],
+    blocked: ["배달 실패로 정지", "fault"], stalled: ["멈춤", "abnormal", "run이 끝나지 않았는데 처리할 메시지가 없다."],
+    finished: ["완료", "neutral"], cancelled: ["취소됨", "off"],
+    unknown: ["미로드", "off"],
   };
-  const S = { route: "overview", run: null, overview: null, detail: null, org: null, models: null, error: null,
-              notice: null, typeFilter: "", search: "", drafts: {},
-              // desktop/app panel, settings form and secrets (edits survive re-renders until saved or cancelled)
+  const NOTICE_MS = 5000;  // how long a notice stays on screen
+  const S = { route: null, run: null, overview: null, detail: null, org: null, models: null, error: null,
+              notice: null, typeFilter: "", search: "", drafts: {}, tab: null,
+              // desktop app, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
               browse: null, modeChoice: null,
               group: null, query: "",  // settings screen: the menu entry of the address and the search text
               // model screen: the last answer of each button, kept until the screen is left, and a request in flight
               modelCheck: null, modelSync: null, modelBusy: false,
-              refresh: false };  // the next load() forces a messenger rescan of the run list first
+              refresh: false,  // the next load() forces a messenger rescan of the run list first
+              afterStart: false,  // a start requested on this page: the run screen opens once it is running
+              auto: true,  // reload every 5 seconds
+              layer: null, fresh: false };  // the open popup ({kind, ...}) and whether it was opened since the last render
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // Explanations are not written into the page body: an element that needs one carries it as a hover tooltip
-  // (the data-tip attribute, drawn by the stylesheet), and text that has one is marked with the tip class.
+  // (the data-tip attribute, drawn in the one #tipbox element), and text that has one is marked with the tip class.
   const tip = (text) => text ? ` data-tip="${esc(text)}"` : "";
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
   const num = (v) => Number(v || 0).toLocaleString();
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
-  const chip = (state, provider) => { const [label, cls, hint] = STATE_LABEL[state] || [state, ""]; return `<span class="chip ${cls}${hint ? " tip" : ""}"${tip(hint)}>${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`; };
+  const short = (ts) => ts ? esc(ts.slice(5, 16).replace("T", " ")) : "";  // MM-DD HH:MM
+  const clock = (ts) => ts ? esc(ts.slice(11, 19)) : "";  // HH:MM:SS
+  const mark = (state) => (STATE_LABEL[state] || [state, "off"])[1];
+  const chip = (state, provider) => {
+    const [label, cls, hint] = STATE_LABEL[state] || [state, "off"];
+    return `<span class="chip ${cls}${hint ? " tip" : ""}"${tip(hint)}>${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`;
+  };
+  const verdictMark = (v) => v === "APPROVE" ? "normal" : v === "REJECT" || v === "FEEDBACK" ? "abnormal" : "";
 
   async function api(path, body) {
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
@@ -159,7 +302,7 @@
   function parseRoute() {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     if (parts[0] === "config") parts[0] = "settings";
-    S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : "overview";
+    S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : null;  // null: the screen the state calls for
     let run = null;
     if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
     S.run = run;
@@ -167,6 +310,14 @@
     if (S.route !== "settings") S.query = "";
     if (S.route !== "models") dropModelResults();
   }
+
+  // The desktop app shows nothing but the project picker until a project is open; a server without the app's
+  // controller (the tests) always has its project.
+  const hasProject = () => !!(S.app && (S.app.project || !S.app.desktop));
+  const running = () => !!(S.app && S.app.runtime.running);
+  // Without a running runtime the run, org and model screens have nothing to show: they are not in the menu.
+  const menu = () => running() ? ROUTES : ROUTES.filter(([r]) => !RUNTIME_ROUTES.includes(r));
+  const screen = () => menu().some(([r]) => r === S.route) ? S.route : (running() ? "runs" : "settings");
 
   // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
   // arrive out of order, and a stale overview/org/settings would overwrite a newer one.
@@ -180,192 +331,257 @@
   async function loadOnce() {
     S.error = null;
     try {
-      // The app status first: without a running runtime (desktop app before start-up) the run, org and
-      // model endpoints answer 409, so only the app panel and the settings pages are fetched.
+      // The app status first: without a running runtime the run, org and model endpoints answer 409, and without a
+      // project the settings endpoints do.
       S.app = await api("/api/app/status");
-      const running = S.app.runtime.running;
-      if (!running) { S.overview = null; S.detail = null; dropModelResults(); }
-      // The address of a runtime screen leads to the overview once no runtime is running, so that a later start
-      // does not move the operator away from the screen the start button is on.
-      if (!running && RUNTIME_ROUTES.includes(S.route)) { history.replaceState(null, "", "#/overview"); parseRoute(); }
-      if (running && (S.route === "overview" || S.route === "runs")) {
-        if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
-        S.overview = await api("/api/overview");
+      const live = S.app.runtime.running;
+      if (S.afterStart && S.app.runtime.state !== "starting") {  // the requested start has ended
+        S.afterStart = false;
+        if (live) { history.replaceState(null, "", "#/runs"); parseRoute(); }
       }
-      // Keep the run the request was for: a slow detail response (first load fetches the history)
-      // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
-      if (running && S.route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
-      if (running && S.route === "org") S.org = await api("/api/org");
-      if (running && S.route === "models") S.models = await api("/api/models");
-      if (S.route === "settings") {
-        const st = await api("/api/settings");
-        // Unsaved edits belong to the file they were made for: after a project switch (or any other change
-        // of the file path) the new project's form shows the new file's values, not the previous project's edits.
-        if (S.settings && S.settings.path !== st.path) dropEdits();
-        S.settings = st; S.secrets = await api("/api/secrets");
+      if (!live) { S.overview = null; S.detail = null; dropModelResults(); if (S.layer && S.layer.kind === "start") S.layer = null; }
+      if (hasProject()) {
+        // The address always names the screen on display, so that a later start or stop of the runtime does not
+        // move the operator to another screen.
+        if (S.route !== screen()) { history.replaceState(null, "", "#/" + screen()); parseRoute(); }
+        const route = screen();
+        if (live && (route === "runs" || (S.layer && S.layer.kind === "runtime"))) {
+          if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
+          S.overview = await api("/api/overview");
+        }
+        // Keep the run the request was for: a slow detail response (first load fetches the history)
+        // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
+        if (live && route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
+        if (live && route === "org") S.org = await api("/api/org");
+        if (live && route === "models") S.models = await api("/api/models");
+        if (route === "settings") {
+          const st = await api("/api/settings");
+          // Unsaved edits belong to the file they were made for: after a project switch (or any other change
+          // of the file path) the new project's form shows the new file's values, not the previous project's edits.
+          if (S.settings && S.settings.path !== st.path) dropEdits();
+          S.settings = st; S.secrets = await api("/api/secrets");
+        }
       }
     } catch (e) { S.error = e.message; }
     render();
   }
   const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
   // The check and the sync describe the runtime that answered them: they go with the screen and with that runtime.
-  const dropModelResults = () => { S.modelCheck = null; S.modelSync = null; };
+  const dropModelResults = () => { S.modelCheck = null; S.modelSync = null; if (S.layer && S.layer.kind === "models") S.layer = null; };
 
   function editing() {
     const el = document.activeElement;
     return el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && el.id !== "auto";
   }
 
+  // A region that has not changed keeps its elements: an open popup does not replay its entrance, and the
+  // marks of the header keep their animation running.
+  const paint = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
+
   function render() {
     const active = document.activeElement;
     const focus = active && active.id && active !== document.body
       ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
-    const o = S.overview, a = S.app;
-    $("#hdr-project").textContent = o ? `프로젝트 ${o.project}` : (a && a.project ? `프로젝트 ${a.project}` : "");
-    $("#hdr-live").innerHTML = runtimeChip();
-    $("#hdr-time").textContent = o ? `갱신 ${o.generated_at.replace("T", " ")}` : "";
-    const running = !!(a && a.runtime.running);
-    // Without a running runtime the run, org and model screens have nothing to show: their menu entries are
-    // hidden and their addresses show the overview.
-    const routes = running ? ROUTES : ROUTES.filter(([r]) => !RUNTIME_ROUTES.includes(r));
-    const route = routes.some(([r]) => r === S.route) ? S.route : "overview";
-    $("#nav").innerHTML = routes.map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${l}</a>`).join("");
-    let html = "";
-    if (S.error) html += `<div class="msg err">오류: ${esc(S.error)}</div>`;
-    if (S.notice) html += `<div class="msg ok">${esc(S.notice)}</div>`;
-    if (route === "settings") html += renderSettings();
-    else if (!running) html += renderApp();
-    else html += (route === "overview" ? renderApp() : "") + { overview: renderOverview, runs: renderRuns, org: renderOrg, models: renderModels }[route]();
-    $("#main").innerHTML = html;
-    document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined) el.value = v; });
-    bind();
-    if (focus) {  // re-rendering replaced the element: give the caret back to its successor
+    const a = S.app, open = hasProject();
+    document.body.classList.toggle("bare", !!a && !open);
+    paint($("#top"), a && open ? renderTop() : "");
+    paint($("#bar"), a && open ? renderBars() : "");
+    $("#main").innerHTML = !a ? "" : !open ? renderOpen()
+      : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings }[screen()]();
+    paint($("#layer"), renderLayer());
+    paint($("#toast"), renderToast());
+    document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined && el.value !== v) el.value = v; });
+    keepTip();
+    const opened = S.fresh && $("#layer [data-focus]");
+    S.fresh = false;
+    if (opened) opened.focus();
+    else if (focus) {  // re-rendering replaced the element: give the caret back to its successor
       const el = document.getElementById(focus.id);
-      if (el) { el.focus(); if (focus.start != null && el.setSelectionRange) try { el.setSelectionRange(focus.start, focus.end); } catch (e) {} }
+      if (el && el !== document.activeElement) { el.focus(); if (focus.start != null && el.setSelectionRange) try { el.setSelectionRange(focus.start, focus.end); } catch (e) {} }
     }
   }
 
-  function runsTable(runs) {
-    const bar = `<div class="toolbar"><button data-refresh${tip(`목록은 최대 30초 동안 캐시한다. 마지막으로 읽은 시점은 ${Math.round(S.overview.runs_age_seconds)}초 전이다.`)}>목록 새로고침</button></div>`;
-    if (!runs.length) return bar + '<p class="muted">run이 없습니다.</p>';
-    return bar + `<table><thead><tr><th>run</th><th>상태</th><th>지시</th><th>기준 브랜치</th><th>요청자</th><th>시작</th>
-      <th class="num">메시지</th><th class="num">작업 항목</th><th class="num">비용</th><th>PR</th></tr></thead><tbody>` +
-      runs.map((r) => `<tr class="row" data-run="${esc(r.run)}"><td><code>${esc(r.run)}</code></td><td>${chip(r.state, r.paused_provider)}
-        ${r.paused_until ? `<span class="chip warn">재개 ${when(r.paused_until)}</span>` : ""}${r.dead_letters ? `<span class="chip bad">배달 실패 ${r.dead_letters}</span>` : ""}
-        ${r.checks_passed === false ? '<span class="chip bad">검증 실패</span>' : ""}${(r.unresolved_work_orders || []).length ? `<span class="chip warn">미해결 ${r.unresolved_work_orders.length}</span>` : ""}
-        ${r.errors ? `<span class="chip bad">오류 ${r.errors}</span>` : ""}${r.escalations ? `<span class="chip warn">에스컬레이션 ${r.escalations}</span>` : ""}</td>
-        <td>${esc((r.directive || "").slice(0, 120))}</td><td><code>${esc(r.base_branch || "")}</code></td><td>${esc(r.requested_by || "")}</td>
-        <td>${when(r.started_at)}</td><td class="num">${num(r.messages)}</td>
-        <td class="num">${r.work_items ? `${r.work_items.approved}/${r.work_items.total}` : ""}</td>
-        <td class="num">${r.loaded ? usd(r.cost_usd) : ""}</td>
-        <td>${safeUrl(r.pr_url) ? `<a href="${safeUrl(r.pr_url)}" target="_blank" rel="noopener">열기</a>` : ""}</td></tr>`).join("") +
-      "</tbody></table>";
+  // ------------------------------------------------------------------ header: project, menu, runtime
+  function renderTop() {
+    const a = S.app, route = screen();
+    const name = a.project ? a.project.split(/[\\/]/).filter(Boolean).pop() : (S.overview ? S.overview.project : "");
+    const project = a.desktop ? `<button id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</button>`
+                              : `<span id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</span>`;
+    const nav = menu().map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${l}</a>`).join("");
+    return `<span class="brand">ADW</span>${project}<nav id="nav">${nav}</nav><div class="rt">${runtimeControls()}</div>`;
   }
 
-  function renderOverview() {
-    const o = S.overview; if (!o) return "";
-    const h = o.health, t = o.totals;
-    const cards = [["run", t.runs], ["진행 중", t.in_progress], ["대기·정지", t.waiting], ["완료", t.finished], ["총 비용", usd(t.cost_usd)]]
-      .map(([l, n]) => `<div class="card"><div class="n">${esc(n)}</div><div class="l">${l}</div></div>`).join("");
-    const runtime = h.live ? `
-      <dl><dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
+  const runtimeLabel = (a) => a.runtime.running ? (a.live ? "에이전트 실행" : "관찰 전용") : RT_LABEL[a.runtime.state] || a.runtime.state;
+  function runtimeMark() {
+    const r = S.app.runtime, h = S.overview && S.overview.health;
+    if (r.state === "starting" || r.state === "stopping") return "transition";
+    if (r.state === "error") return "fault";
+    if (!r.running) return "";
+    if (h && h.live && h.errors.length) return "fault";
+    if (h && (h.pauses || []).length) return "abnormal";
+    return "normal";
+  }
+  function runtimeControls() {
+    const a = S.app, r = a.runtime, busy = r.state === "starting" || r.state === "stopping" ? "disabled" : "";
+    const state = `<button id="rt-state" class="rt-state" aria-haspopup="dialog"><i class="sq ${runtimeMark()}"></i>${esc(runtimeLabel(a))}</button>`;
+    if (!a.desktop) return state;  // a server without the app's controller: its runtime is fixed
+    if (r.running) return state + `<button id="rt-restart" ${busy}>재시작</button><button id="rt-stop" class="danger" ${busy}>중지</button>`;
+    const mode = S.modeChoice || r.mode;
+    return state + `<label class="mode"${tip(MODE_TIP)}><select id="rt-mode" ${busy}>
+        <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행</option>
+        <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용</option></select></label>
+      <button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>시작</button>`;
+  }
+
+  // Conditions that need the operator, on every screen while they last.
+  function renderBars() {
+    const a = S.app, bars = [];
+    if (a.config_error) bars.push(`설정 파일 오류: ${esc(a.config_error)}`);
+    if (a.runtime.error) bars.push(`런타임 시작 실패: ${esc(a.runtime.error)}`);
+    if (a.secrets_error) bars.push(`저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} <a href="#/settings/secrets">API 키·토큰</a>`);
+    return bars.map((b) => `<div class="msg err">${b}</div>`).join("");
+  }
+
+  function runtimePanel() {
+    const a = S.app, o = S.overview, h = o && o.health;
+    let rows = `<dt>상태</dt><dd>${esc(runtimeLabel(a))}</dd>`;
+    if (h && h.live) rows += `<dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
       <dt>메일박스</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> 대기 ${m.queued}`).join(", ") : "없음"}</dd>
-      <dt>프로바이더 정지</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip warn">${esc(p.provider)} ${p.kind === "usage_limit" ? "사용량 한도" : `재시도 ${p.attempt}회차`} · ${when(p.until)}까지${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : "없음(모든 프로바이더 정상)"}</dd>
-      ${h.ledger_mirror ? `<dt>이력 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip warn">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
-      <dt>이 프로세스가 적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
-      <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd></dl>`
-      : "";  // observe mode: this process has no mailboxes or pauses of its own to show
-    const providers = o.config.models.providers.map((p) => `<span class="chip ${p.available ? "ok" : "muted"}">${esc(p.name)} ${p.available ? "사용 가능" : "키 없음"}</span>`).join(" ");
-    return `<div class="grid">${cards}</div>
-      <div class="${runtime ? "two" : ""}">
-        ${runtime ? `<section class="panel"><h2>런타임</h2>${runtime}</section>` : ""}
-        <section class="panel"><h2>새 run 시작</h2>
-          <form class="inline" id="start-form">
-            <div class="row2"><label>기준 브랜치 <input id="start-base" value="main" size="16"></label>
-              <span class="muted">Management 모델 <code>${esc(o.config.models.management_model)}</code> · 전략 ${esc(o.config.models.strategy)} · 예산 ${usd(o.config.workflow.budget_usd)}</span></div>
-            <textarea id="start-instruction" placeholder="지시사항"></textarea>
-            <div class="row2"><button class="primary" type="submit">run 시작</button><span class="muted">프로바이더: ${providers}</span></div>
-          </form></section>
-      </div>
-      <section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
+      <dt>프로바이더 정지</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip abnormal">${esc(p.provider)} ${p.kind === "usage_limit" ? "사용량 한도" : `재시도 ${p.attempt}회차`} · ${when(p.until)}까지${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : "없음"}</dd>
+      ${h.ledger_mirror ? `<dt>이력 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip fault">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
+      <dt>적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
+      <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd>`;
+    if (o) rows += `<dt>갱신</dt><dd>${when(o.generated_at)}</dd>`;
+    return `<h2>런타임</h2><dl>${rows}</dl><label><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> 5초마다 갱신</label>`;
   }
 
+  // ------------------------------------------------------------------ project picker
+  function renderOpen() {
+    return S.app.desktop ? `<section class="open"><h1>ADW</h1>${picker()}</section>` : "";
+  }
+  function picker() {
+    const a = S.app, busy = a.runtime.state === "starting" || a.runtime.state === "stopping";
+    return `<form id="open-form" class="row"><input id="app-project-path" placeholder="git 저장소 폴더 경로" value="${esc(a.project || "")}" data-focus>
+        <button type="button" id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button>
+        <button id="app-open" class="primary" ${busy ? "disabled" : ""}>열기</button></form>${renderBrowse()}`;
+  }
+  function renderBrowse() {
+    const b = S.browse; if (!b) return "";
+    return `<div class="browse"><div class="where"><code>${esc(b.path)}</code>${b.git ? ' <span class="chip">git 저장소</span>' : ""}<span class="grow"></span>
+        ${b.parent !== null && b.parent !== undefined ? `<button type="button" id="browse-up">상위 폴더</button>` : ""}<button type="button" id="browse-choose" class="primary" ${b.git ? "" : "disabled"}>이 폴더 열기</button></div>
+      <div class="dirs">${b.entries.map((e) => `<div data-browse="${esc(e.path)}">${esc(e.name)}${e.git ? ' <span class="chip">git</span>' : ""}</div>`).join("") || '<div class="muted">하위 폴더가 없습니다.</div>'}</div></div>`;
+  }
+
+  // ------------------------------------------------------------------ runs: the list beside the selected run
+  function itemTip(r) {
+    if (!r.loaded) return `${r.run}\n메시지 ${r.messages}`;
+    const flags = [r.paused_until ? `재개 ${when(r.paused_until)}` : "", r.dead_letters ? `배달 실패 ${r.dead_letters}` : "",
+                   r.checks_passed === false ? "검증 실패" : "", (r.unresolved_work_orders || []).length ? `미해결 ${r.unresolved_work_orders.length}` : "",
+                   r.errors ? `오류 ${r.errors}` : "", r.escalations ? `에스컬레이션 ${r.escalations}` : ""].filter(Boolean);
+    return [r.run, `기준 브랜치 ${r.base_branch || ""} · 요청자 ${r.requested_by || ""}`, `시작 ${when(r.started_at)}`,
+            `메시지 ${num(r.messages)} · 작업 항목 ${r.work_items.approved}/${r.work_items.total} · 비용 ${usd(r.cost_usd)}`, flags.join(" · ")].filter(Boolean).join("\n");
+  }
+  function runItem(r) {
+    const problems = (r.dead_letters || 0) + (r.errors || 0) + (r.checks_passed === false ? 1 : 0);
+    return `<a class="item t-${mark(r.state)}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
+      <span class="ttl">${esc(r.directive || r.run)}</span>
+      <span class="sub">${chip(r.state, r.paused_provider)}<span>${short(r.started_at)}</span>${problems ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
+  }
   function renderRuns() {
     const o = S.overview; if (!o) return "";
-    let html = `<section class="panel"><h2>run 목록</h2>${runsTable(o.runs)}</section>`;
-    if (!S.run) return html;
-    const d = S.detail; if (!d || d.run !== S.run) return html;  // never show another run's detail
-    if (!d.loaded) return html + `<section class="panel"><h2>${esc(d.run)}</h2><p class="muted">이 run에는 DIRECTIVE가 없습니다(메시지 ${d.messages}건).</p></section>`;
+    const t = o.totals;
+    const side = `<aside class="side"><div class="row"><button id="runs-new" class="primary grow">새 run</button>
+        <button data-refresh${tip(`목록은 최대 30초 동안 캐시한다. 마지막으로 읽은 시점은 ${Math.round(o.runs_age_seconds)}초 전이다.`)}>새로고침</button></div>
+      <span class="sum tip"${tip(`진행 중 ${t.in_progress} · 대기·정지 ${t.waiting} · 완료 ${t.finished}`)}>run ${t.runs}개 · ${usd(t.cost_usd)}</span>
+      <div class="list">${o.runs.map(runItem).join("")}</div></aside>`;
+    return `<div class="split">${side}<div class="pane">${renderDetail()}</div></div>`;
+  }
+
+  function renderDetail() {
+    if (!S.run) return "";
+    const d = S.detail; if (!d || d.run !== S.run) return "";  // never show another run's detail
+    if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">DIRECTIVE 없음 · 메시지 ${d.messages}건</p></div>`;
+    const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
+                  `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""].filter(Boolean).join("\n");
+    const head = `<div class="head"><div class="grow"><h2>${esc(d.directive)}</h2>
+        <div class="meta">${chip(d.state, d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
+          <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
+      <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
+        <button data-action="resume" data-run="${esc(d.run)}"${tip("미처리 메시지를 다시 전달한다.")}>재전달</button>
+        <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button></div></div>`;
     const q = d.open_question;
-    const actions = `<div class="toolbar">
-      <button data-action="resume" data-run="${esc(d.run)}">미처리 메시지 재전달</button>
-      <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button>
-      ${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR 열기</a>` : ""}</div>`;
-    const question = q ? `<section class="panel"><h2>열린 질문 <span class="chip warn">${q.kind === "budget" ? "예산" : "확인"}</span></h2>
-      <pre>${esc(q.summary)}</pre>
-      <form class="inline" id="answer-form" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
-        <div class="row2"><label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0" size="8"></label>
-        <button class="primary" type="submit">답변 게시</button></div></form></section>` : "";
-    const dead = (d.dead_letter_rows || []).length ? `<section class="panel"><h2><span class="tip"${tip("모든 시도가 실패하여 자동으로 다시 처리하지 않는 메시지다. 원인을 수정한 뒤 재전달하면 시도 횟수가 새로 시작된다.")}>배달 실패 메시지</span> <span class="chip bad">${d.dead_letter_rows.length}</span></h2>
-      <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>작업 항목</th><th class="num">시도</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
-      d.dead_letter_rows.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
-        <td><code>${esc(m.work_item || "")}</code></td><td class="num">${m.attempts || ""}</td><td>${esc((m.error || "").slice(0, 300))}</td>
-        <td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
-    const rulings = (d.arbitration_rows || []).length ? `<h3>검토 한도 중재</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${when(a.ts)}</span> <code>${esc(a.sender)}</code>
-        <code>${esc(a.work_item || "")}</code> <span class="chip ${a.decision === "accept" ? "ok" : a.decision === "redo" ? "bad" : "warn"}">${esc(a.decision || "")}</span> ${esc(a.summary)}</li>`).join("") + "</ul>" : "";
-    const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th><th>브랜치</th><th>갱신</th></tr></thead><tbody>` +
-      d.work_item_rows.map((w) => `<tr class="wi-depth-${Math.min(w.depth, 4)}"><td><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
-        <td><span class="chip ${w.approved ? "ok" : w.verdict === "REJECT" ? "bad" : w.verdict === "FEEDBACK" ? "warn" : ""}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td>
-        <td><code>${esc(w.branch || "")}</code></td><td>${when(w.updated_at)}</td></tr>`).join("") + "</tbody></table>" : '<p class="muted">아직 작업 항목이 없습니다.</p>';
-    const usage = d.usage_by_agent.length ? `<table><thead><tr><th>에이전트</th><th>모델</th><th class="num">턴</th><th class="num">입력 토큰</th><th class="num">출력 토큰</th><th class="num">비용</th></tr></thead><tbody>` +
-      d.usage_by_agent.map((u) => `<tr><td><code>${esc(u.agent)}</code></td><td>${u.models.map((m) => `<code>${esc(m)}</code>`).join(" ")}</td><td class="num">${u.turns}</td>
-        <td class="num">${num(u.input_tokens)}</td><td class="num">${num(u.output_tokens)}</td><td class="num">${usd(u.usd)}</td></tr>`).join("") + "</tbody></table>" : '<p class="muted">사용량이 기록된 턴이 없습니다.</p>';
-    const list = (rows, empty) => rows.length ? "<ul>" + rows.map((e) => `<li><span class="muted">${when(e.ts)}</span> <code>${esc(e.sender)}</code>${e.work_item ? ` <code>${esc(e.work_item)}</code>` : ""}: ${esc(e.summary)}</li>`).join("") + "</ul>" : `<p class="muted">${empty}</p>`;
-    const report = d.final_report ? `<section class="panel"><h2>최종 보고 · ${esc(d.final_report.title || "")}</h2><pre>${esc(d.final_report.summary || "")}\n\n${esc(d.final_report.details || "")}</pre>
-      ${(d.final_report.risks || []).length ? "<h3>위험</h3><ul>" + d.final_report.risks.map((r) => `<li>${esc(r)}</li>`).join("") + "</ul>" : ""}
-      ${d.final_report.checks_passed === false ? '<div class="msg err">최종 검증 명령이 실패한 상태로 종료되었습니다.</div>' : ""}
-      ${(d.final_report.unresolved_work_orders || []).length ? `<div class="msg err">검토 한도에서 미해결 사항을 남기고 닫힌 작업 지시서: ${d.final_report.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
-      ${(d.final_report.checks || []).length ? "<h3>최종 검증</h3><pre>" + esc(JSON.stringify(d.final_report.checks, null, 1)) + "</pre>" : ""}
-      ${d.final_report.delivery_error ? `<div class="msg err">전달 실패: ${esc(d.final_report.delivery_error)}</div>` : ""}</section>` : "";
+    const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre>${esc(q.summary)}</pre>
+      <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
+        <label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
+        <button class="primary" type="submit">답변</button></form></section>` : "";
+    const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("모든 시도가 실패하여 자동으로 다시 처리하지 않는 메시지다. 원인을 수정한 뒤 재전달하면 시도 횟수가 새로 시작된다.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
+      <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
+      d.dead_letter_rows.map((m) => `<tr><td${tip(`작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
+        <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
+    const records = (d.escalations || []).length + (d.arbitration_rows || []).length + (d.error_rows || []).length + (d.status_notes || []).length;
+    const tabs = [["report", "보고", d.final_report ? "" : null], ["items", "작업 항목", d.work_item_rows.length], ["messages", "메시지", d.messages.length],
+                  ["usage", "사용량", d.usage_by_agent.length || null], ["records", "기록", records || null], ["docs", "문서", ""]].filter(([, , n]) => n !== null);
+    const tab = tabs.some(([k]) => k === S.tab) ? S.tab : tabs[0][0];
+    const bar = `<div class="tabs">${tabs.map(([k, l, n]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>`;
+    const body = { report: tabReport, items: tabItems, messages: tabMessages, usage: tabUsage, records: tabRecords, docs: tabDocs }[tab](d);
+    return `<div class="detail" data-run="${esc(d.run)}">${head}${question}${dead}<div>${bar}<div class="tabbody" style="padding-top:12px">${body}</div></div></div>`;
+  }
+
+  function tabReport(d) {
+    const r = d.final_report;
+    return `<h3>${esc(r.title || "")}</h3><pre>${esc(r.summary || "")}\n\n${esc(r.details || "")}</pre>
+      ${(r.risks || []).length ? "<h3>위험</h3><ul>" + r.risks.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}
+      ${r.checks_passed === false ? '<h3>최종 검증</h3><div class="msg err">최종 검증 명령이 실패한 상태로 종료되었습니다.</div>' : ""}
+      ${(r.unresolved_work_orders || []).length ? `<div class="msg err">검토 한도에서 미해결 사항을 남기고 닫힌 작업 지시서: ${r.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
+      ${(r.checks || []).length ? "<h3>최종 검증 명령</h3><pre>" + esc(JSON.stringify(r.checks, null, 1)) + "</pre>" : ""}
+      ${r.delivery_error ? `<div class="msg err">전달 실패: ${esc(r.delivery_error)}</div>` : ""}`;
+  }
+  function tabItems(d) {
+    const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th></tr></thead><tbody>` +
+      d.work_item_rows.map((w) => `<tr class="d${Math.min(w.depth, 3)}"><td${tip(`브랜치 ${w.branch || "-"}\n갱신 ${when(w.updated_at)}`)}><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
+        <td><span class="chip ${w.approved ? "normal" : verdictMark(w.verdict)}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td></tr>`).join("") + "</tbody></table>" : '<p class="muted">없음</p>';
+    const branches = d.branches.length ? "<h3>브랜치</h3><div class=\"agents\">" + d.branches.map((b) => `<span class="agent"><code>${esc(b.branch)}</code>${b.worktree ? "<i>worktree</i>" : ""}</span>`).join("") + "</div>" : "";
+    return items + branches;
+  }
+  function tabMessages(d) {
     const types = [...new Set(d.messages.map((m) => m.type))].sort();
     const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
       (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
-    const timeline = `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 ${d.messages.length}건만 표시한다.`)}>${msgs.length}/${d.messages.length}건</span></div>
-      <table><thead><tr><th>시각</th><th>유형</th><th>발신</th><th>수신</th><th>작업 항목</th><th>요약</th><th class="num">비용</th></tr></thead><tbody>` +
-      msgs.map((m) => `<tr><td>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${m.verdict === "APPROVE" ? "ok" : m.verdict === "REJECT" ? "bad" : "warn"}">${esc(m.verdict)}</span>` : ""}</td>
-        <td><code>${esc(m.sender)}</code></td><td><code>${esc(m.to)}</code></td><td><code>${esc(m.work_item || "")}</code></td><td>${esc(m.summary)}</td>
-        <td class="num">${m.usage ? usd(m.usage.usd) : ""}</td></tr>`).join("") + "</tbody></table>";
-    const branches = d.branches.length ? "<ul>" + d.branches.map((b) => `<li><code>${esc(b.branch)}</code>${b.worktree ? ' <span class="chip">worktree</span>' : ""}</li>`).join("") + "</ul>" : '<p class="muted">브랜치가 없습니다.</p>';
-    return html + `<section class="panel"><h2><code>${esc(d.run)}</code> ${chip(d.state, d.paused_provider)}${d.paused_until ? ` <span class="chip warn">재개 ${when(d.paused_until)}</span>` : ""}</h2>
-        <dl><dt>지시</dt><dd>${esc(d.directive)}</dd><dt>기준 브랜치</dt><dd><code>${esc(d.base_branch)}</code></dd><dt>요청자</dt><dd>${esc(d.requested_by || "")}</dd>
-        <dt>시작 / 갱신</dt><dd>${when(d.started_at)} / ${when(d.updated_at)}</dd>
-        <dt>비용</dt><dd>${usd(d.cost_usd)} (입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰${d.budget_increase_usd ? ` · 승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""})</dd></dl>${actions}</section>
-      ${question}${dead}${report}
-      <div class="two"><section class="panel"><h2>작업 항목</h2>${items}</section><section class="panel"><h2>에이전트별 사용량</h2>${usage}</section></div>
-      <div class="two"><section class="panel"><h2>에스컬레이션</h2>${list(d.escalations, "없음")}${rulings}<h3>오류</h3>${list(d.error_rows, "없음")}</section>
-        <section class="panel"><h2>Director 메모</h2>${list(d.status_notes, "없음")}<h3>브랜치</h3>${branches}</section></div>
-      <section class="panel"><h2>메시지</h2>${timeline}</section>
-      <div class="two"><section class="panel"><h2>상태 문서</h2><pre>${esc(d.status_markdown)}</pre></section>
-        <section class="panel"><h2>이 run의 조직</h2><pre>${esc(d.org_summary || "없음")}</pre></section></div>`;
+    return `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 ${d.messages.length}건만 표시한다.`)}>${msgs.length}/${d.messages.length}</span></div>
+      <table><thead><tr><th>시각</th><th>유형</th><th>발신 → 수신</th><th>요약</th></tr></thead><tbody>` +
+      msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " bad" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
+        <td><code>${esc(m.sender)}</code> → <code>${esc(m.to)}</code></td>
+        <td${tip([m.work_item ? `작업 항목 ${m.work_item}` : "", m.usage ? `비용 ${usd(m.usage.usd)}` : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>";
+  }
+  function tabUsage(d) {
+    return `<table><thead><tr><th>에이전트</th><th>모델</th><th class="num">비용</th></tr></thead><tbody>` +
+      d.usage_by_agent.map((u) => `<tr><td><code>${esc(u.agent)}</code></td><td>${u.models.map((m) => `<code>${esc(m)}</code>`).join(" ")}</td>
+        <td class="num"><span class="tip"${tip(`턴 ${u.turns} · 입력 ${num(u.input_tokens)} · 출력 ${num(u.output_tokens)} 토큰`)}>${usd(u.usd)}</span></td></tr>`).join("") + "</tbody></table>";
+  }
+  function tabRecords(d) {
+    const list = (title, rows) => rows.length ? `<h3>${title}</h3><ul>` + rows.map((e) => `<li><span class="muted">${short(e.ts)}</span> <code>${esc(e.sender)}</code>${e.work_item ? ` <code>${esc(e.work_item)}</code>` : ""}: ${esc(e.summary)}</li>`).join("") + "</ul>" : "";
+    const rulings = (d.arbitration_rows || []).length ? `<h3>검토 한도 중재</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${short(a.ts)}</span> <code>${esc(a.sender)}</code>
+        <code>${esc(a.work_item || "")}</code> <span class="chip ${a.decision === "accept" ? "normal" : "abnormal"}">${esc(a.decision || "")}</span> ${esc(a.summary)}</li>`).join("") + "</ul>" : "";
+    return list("오류", d.error_rows || []) + list("에스컬레이션", d.escalations || []) + rulings + list("Director 메모", d.status_notes || []);
+  }
+  function tabDocs(d) {
+    return `<h3>상태 문서</h3><pre>${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>이 run의 조직</h3><pre>${esc(d.org_summary)}</pre>` : ""}`;
   }
 
-  const UNASSIGNED_TIP = "모델은 run이 시작될 때 배정된다. run별 배정은 실행 화면의 '이 run의 조직'에 표시된다.";
-  const agent = (a, kind) => a ? `<span class="kind">${kind}</span><code>${esc(a.id)}</code> ${esc(a.name)}
-    ${a.model ? `<span class="chip">${esc(a.model)}${a.score != null ? ` · ${a.score}` : ""}</span>` : `<span class="chip muted tip"${tip(UNASSIGNED_TIP)}>모델 미배정</span>`}` : `<span class="kind">${kind}</span>`;
-
+  // ------------------------------------------------------------------ organization: division > department > team
+  const UNASSIGNED_TIP = "모델은 run이 시작될 때 배정된다. run별 배정은 실행 화면의 '문서' 탭에 표시된다.";
+  const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(`${role} · ${a.id}\n` + (a.model ? `모델 ${a.model}${a.score != null ? ` · 점수 ${a.score}` : ""}` : UNASSIGNED_TIP))}><i>${role}</i>${esc(a.name)}</span>` : "";
   function renderOrg() {
     const o = S.org; if (!o) return "";
-    const tree = o.divisions.map((d) => `<li>${agent(d.agent, "division")} <b>${esc(d.name)}</b> <span class="muted">${esc(d.specialty)}</span> <span class="chip">head: ${esc(d.head)}</span>
-      <ul>${d.departments.map((p) => `<li><span class="kind">department</span><b>${esc(p.name)}</b> <code>${esc(p.id)}</code> <span class="muted">${esc(p.specialty)}</span>
-        <ul><li>${agent(p.manager, "manager")}</li><li>${agent(p.planner, "planner")}</li>
-        ${p.teams.map((t) => `<li><span class="kind">team</span><b>${esc(t.name)}</b> <code>${esc(t.id)}</code> <span class="muted">${esc(t.specialty)}</span>
-          <ul><li>${agent(t.leader, "leader")}</li>${t.workers.map((w) => `<li>${agent(w, "worker")}</li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("")}</ul></li>`).join("");
-    return `<section class="panel"><h2>조직도 <span class="muted">(ref <code>${esc(o.ref)}</code>${o.from_registry ? "" : ", 레지스트리 없음: 기본 조직"} · 에이전트 ${o.agents}명)</span></h2>
-      <div class="tree"><ul>${tree}</ul></div>
-      <h3>변경 이력</h3>${o.history.length ? "<ul>" + o.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}</section>`;
+    const meta = `ref ${o.ref}${o.from_registry ? "" : " · 레지스트리 없음: 기본 조직"}`;
+    const divisions = o.divisions.map((d) => `<section class="division"><header><h2 class="tip"${tip(`${d.specialty}\nhead: ${d.head}`)}>${esc(d.name)}</h2>${agent(d.agent, "Division")}</header>
+      ${d.departments.map((p) => `<div class="dept"><h3 class="tip"${tip(`${p.id} · ${p.specialty}`)}>${esc(p.name)}</h3><div class="agents">${agent(p.manager, "Manager")}${agent(p.planner, "Planner")}</div>
+        ${p.teams.map((t) => `<div class="team"><span class="tip"${tip(`${t.id} · ${t.specialty}`)}>${esc(t.name)}</span>${agent(t.leader, "Leader")}${t.workers.map((w) => agent(w, "Worker")).join("")}</div>`).join("")}</div>`).join("")}</section>`).join("");
+    return `<div class="toolbar"><span class="muted tip"${tip(meta)}>에이전트 ${o.agents}명</span><span class="grow"></span><button id="org-history">변경 이력</button></div><div class="org">${divisions}</div>`;
   }
 
+  // ------------------------------------------------------------------ models: the catalog by provider
   function modelCheckResult() {
     const c = S.modelCheck; if (!c) return "";
     const org = c.from_registry ? `<code>${esc(c.ref)}</code>의 레지스트리` : "기본 조직(레지스트리 없음)";
@@ -375,7 +591,6 @@
     return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list("계층 위반", c.problems) +
       list("배정한 모델", c.changes);
   }
-
   function modelSyncResult() {
     const y = S.modelSync; if (!y) return "";
     const errors = Object.entries(y.errors);
@@ -383,62 +598,29 @@
       (y.added.length ? `<ul>${y.added.map((a) => `<li><code>${esc(a.id)}</code> (${esc(a.provider)})</li>`).join("")}</ul>` : "") +
       (errors.length ? `<div class="msg err" id="models-sync-errors">모델 목록을 받지 못한 프로바이더: ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
   }
-
   function renderModels() {
     const m = S.models; if (!m) return "";
     const busy = S.modelBusy ? "disabled" : "";
-    return `<section class="panel"><h2>모델 카탈로그 <span class="muted">Management <code>${esc(m.management_model)}</code> · 전략 ${esc(m.strategy)}</span></h2>
-      <div class="toolbar"><button id="models-check" ${busy}${tip("조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인한다. 결과는 저장하지 않는다.")}>모델 배정 점검</button><button id="models-sync" ${busy}${tip("프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가한다.")}>프로바이더 모델 동기화</button></div>
-      ${modelCheckResult()}${modelSyncResult()}
-      <table><thead><tr><th>모델</th><th>프로바이더</th><th>상태</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th><th>기능</th><th>도메인</th></tr></thead><tbody>` +
-      m.models.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.provider)}</td><td><span class="chip ${r.available ? "ok" : "muted"}">${r.available ? "사용 가능" : "키 없음"}</span></td>
-        <td class="num">${r.score ?? `<span class="muted tip"${tip("점수가 없는 모델은 배정에 사용하지 않는다. 운영자 카탈로그 파일에 performance_score, price_in, price_out, context를 적으면 배정 대상이 된다.")}>미평가</span>`}</td><td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td>
-        <td>${[r.tool_calling ? "tools" : "", r.vision ? "vision" : "", r.supports_effort ? "effort" : ""].filter(Boolean).join(", ")}</td><td>${esc(r.domains.join(", "))}</td></tr>`).join("") + "</tbody></table></section>";
+    const providers = [...new Set(m.models.map((r) => r.provider))];
+    const groups = providers.map((p) => {
+      const rows = m.models.filter((r) => r.provider === p), on = rows.some((r) => r.available);
+      return `<section class="panel grp${on ? "" : " off"}"><h2><i class="sq${on ? " normal" : ""}"></i><span class="tip"${tip(on ? "사용 가능" : "키 없음")}>${esc(p)}</span><span class="muted">${rows.length}</span></h2>
+        <table><thead><tr><th>모델</th><th class="num">점수</th><th class="num">입력 $/MTok</th><th class="num">출력 $/MTok</th><th class="num">컨텍스트</th></tr></thead><tbody>` +
+        rows.map((r) => `<tr><td><code${tip([[r.tool_calling ? "tools" : "", r.vision ? "vision" : "", r.supports_effort ? "effort" : ""].filter(Boolean).join(", "), r.domains.join(", ")].filter(Boolean).join("\n"))}>${esc(r.id)}</code></td>
+          <td class="num">${r.score ?? `<span class="muted tip"${tip("점수가 없는 모델은 배정에 사용하지 않는다. 운영자 카탈로그 파일에 performance_score, price_in, price_out, context를 적으면 배정 대상이 된다.")}>미평가</span>`}</td>
+          <td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td></tr>`).join("") + "</tbody></table></section>";
+    }).join("");
+    return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip("조직의 에이전트에 모델을 배정할 수 있는지와 계층 위반을 확인한다. 결과는 저장하지 않는다.")}>모델 배정 점검</button>
+        <button id="models-sync" class="${S.modelBusy === "modelSync" ? "busy" : ""}" ${busy}${tip("프로바이더가 제공하는 모델 가운데 카탈로그에 없는 id를 운영자 카탈로그 파일에 점수 없이 추가한다.")}>프로바이더 모델 동기화</button>
+        <span class="grow"></span><span class="muted tip"${tip(`Management 모델 ${m.management_model}\n하위 계층 선택 전략 ${m.strategy}`)}>Management <code>${esc(m.management_model)}</code></span></div>
+      <div class="pane">${groups}</div>`;
   }
 
-  function runtimeChip() {
-    const a = S.app; if (!a) return "";
-    const r = a.runtime;
-    if (r.running) return a.live ? '<span class="chip ok">에이전트 실행 중</span>' : '<span class="chip muted">관찰 전용</span>';
-    const [label, cls] = RT_LABEL[r.state] || [r.state, ""];
-    return `<span class="chip ${cls}">${esc(label)}</span>`;
-  }
-
-  // Desktop application panel: project folder, runtime start/stop. A server without the application's controller
-  // (the tests) reports `desktop: false`: the panel only shows its fixed project and state (the API answers 409
-  // to the panel's actions).
-  function renderApp() {
-    const a = S.app; if (!a) return "";
-    const r = a.runtime, desktop = a.desktop, busy = r.state === "starting" || r.state === "stopping";
-    const mode = S.modeChoice || r.mode;
-    const project = a.project ? `<code>${esc(a.project)}</code>` : '<span class="chip warn">선택되지 않음</span>';
-    const created = a.created && a.created.length ? `<div class="msg ok">이 프로젝트에 ${a.created.map((c) => `<code>${esc(c)}</code>`).join(", ")}을(를) 새로 만들었습니다.</div>` : "";
-    const cfgErr = a.config_error ? `<div class="msg err">설정 파일 오류: ${esc(a.config_error)}</div>` : "";
-    const rtErr = r.error ? `<div class="msg err">런타임 시작 실패: ${esc(r.error)}</div>` : "";
-    const secErr = a.secrets_error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} (<a href="#/settings/secrets">설정</a>)</div>` : "";
-    const picker = desktop ? `<div class="row2" style="margin-top:6px"><input id="app-project-path" placeholder="git 저장소 폴더 경로" size="48" value="${esc(a.project || "")}">
-        <button id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button><button id="app-open" class="primary" ${busy ? "disabled" : ""}>이 프로젝트 열기</button></div>${renderBrowse()}` : "";
-    const controls = desktop ? `<div class="row2" style="margin-top:6px"><label><span class="tip"${tip("에이전트 실행: 이 프로그램이 run을 처리한다.\n관찰 전용: 메신저 이력과 git만 읽으며, run은 에이전트 실행 방식의 다른 프로그램이 처리한다.")}>실행 방식</span> <select id="rt-mode" ${busy ? "disabled" : ""}>
-          <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행</option>
-          <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용</option></select></label>
-        ${r.running ? `<button id="rt-stop" class="danger" ${busy ? "disabled" : ""}>런타임 중지</button><button id="rt-restart" ${busy ? "disabled" : ""}>재시작</button>`
-                    : `<button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>런타임 시작</button>`}</div>` : "";
-    return `<section class="panel"><h2>${desktop ? "프로그램" : "프로세스"} ${runtimeChip()}</h2>
-      <dl><dt>프로젝트</dt><dd>${project}</dd><dt>런타임</dt><dd>${r.running ? (a.live ? "에이전트 실행 중" : "관찰 전용") : esc((RT_LABEL[r.state] || [r.state])[0])}</dd></dl>
-      ${picker}${controls}${created}${cfgErr}${rtErr}${secErr}</section>`;
-  }
-
-  function renderBrowse() {
-    const b = S.browse; if (!b) return "";
-    return `<div class="browse"><div class="muted"><code>${esc(b.path)}</code>${b.git ? ' <span class="chip ok">git 저장소</span>' : ""}
-        ${b.parent !== null && b.parent !== undefined ? ` <button id="browse-up">상위 폴더</button>` : ""} <button id="browse-choose" class="primary" ${b.git ? "" : "disabled"}>이 폴더 열기</button></div>
-      ${b.entries.map((e) => `<div data-browse="${esc(e.path)}">${esc(e.name)}${e.git ? ' <span class="chip ok">git</span>' : ""}</div>`).join("") || '<div class="muted">하위 폴더가 없습니다.</div>'}</div>`;
-  }
-
-  // Settings: a form generated from the configuration model (GET /api/settings), saved as a whole to
-  // .adw/config.yaml; secrets are shown as set/unset only and saved one at a time (POST /api/secrets).
-  // The menu on the left has one entry per top-level section of the file (a section's `group`) and one for the
-  // secrets. A search text shows the matching fields of every entry instead of the selected entry.
+  // ------------------------------------------------------------------ settings
+  // A form generated from the configuration model (GET /api/settings), saved as a whole to .adw/config.yaml;
+  // secrets are shown as set/unset only and saved one at a time (POST /api/secrets). The menu on the left has one
+  // entry per top-level section of the file (a section's `group`) and one for the secrets. A search text shows the
+  // matching fields of every entry instead of the selected entry.
   const SECRETS_GROUP = "secrets", SECRETS_LABEL = "API 키·토큰";
   function settingsGroups(st) {
     const groups = [];
@@ -457,6 +639,8 @@
   const matchingFields = (sec, q) => has([sec.label, sec.help], q) ? sec.fields : sec.fields.filter((f) => fieldMatches(f, q));
   const secretRows = (q) => (S.secrets ? S.secrets.secrets : []).filter((r) => !q || has([SECRETS_LABEL, r.name, ...r.used_by], q));
   const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
+  const dirtyCount = () => Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
+  const saveLabel = (n) => `저장${n ? `<span class="n">${n}</span>` : ""}`;
   function renderField(f) {
     const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
     const lab = `<label for="${id}"${f.type === "providers" ? ' class="wide"' : ""}><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
@@ -486,28 +670,28 @@
   }
 
   function renderSettings() {
-    const st = S.settings, a = S.app; if (!st) return a ? renderApp() : "";
-    const dirty = Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
+    const st = S.settings; if (!st) return "";
+    const dirty = dirtyCount();
     const q = S.query.trim().toLowerCase(), groups = settingsGroups(st);
     const found = (g) => g.sections.map((sec) => [sec, matchingFields(sec, q)]).filter(([, fields]) => fields.length);
     const current = q ? null : currentGroup(groups);
     const rejected = {};  // menu entry -> number of values the last save rejected
     for (const loc of Object.keys(S.fieldErrors)) { const g = groupOf(groups, loc); if (g) rejected[g.key] = (rejected[g.key] || 0) + 1; }
     const entry = (key, label, count) => `<a href="#/settings/${esc(key)}" class="${current === key ? "active" : ""}${q && !count ? " dim" : ""}">${esc(label)}<span>${
-      rejected[key] ? `<span class="chip bad">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
+      rejected[key] ? `<span class="chip fault">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
+    const saveTip = `저장 위치 ${st.path}${st.exists ? "" : " (아직 없음)"}` + (st.restart_required ? "\n저장한 값은 런타임을 재시작해야 적용된다." : "");
     const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="설정 검색" value="${esc(S.query)}">
-      ${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</aside>`;
-    const head = `<section class="panel"><h2>설정 파일 <span class="muted"><code>${esc(st.path)}</code>${st.exists ? "" : " (아직 없음)"}</span></h2>
-      ${st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : ""}
-      ${(st.warnings || []).map((w) => `<div class="msg err">${esc(w)}</div>`).join("")}
-      <div class="toolbar"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${st.restart_required ? tip("저장한 값은 런타임을 재시작해야 적용된다.") : ""}>설정 저장${dirty ? ` (${dirty}건 변경)` : ""}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></section>`;
-    const section = ([sec, fields]) => `<section class="panel"><h2><span${sec.help ? ` class="tip"${tip(sec.help)}` : ""}>${esc(sec.label)}</span>${sec.path ? ` <span class="muted"><code>${esc(sec.path)}</code></span>` : ""}</h2>
+      <nav class="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</nav>
+      <div class="save"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${tip(saveTip)}>${saveLabel(dirty)}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></aside>`;
+    const notes = (st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : "") +
+      (st.warnings || []).map((w) => `<div class="msg warn">${esc(w)}</div>`).join("");
+    const section = ([sec, fields]) => `<section class="panel"><h2><span class="tip"${tip([sec.help, sec.path].filter(Boolean).join("\n"))}>${esc(sec.label)}</span></h2>
       <div class="fields">${fields.map(renderField).join("")}</div></section>`;
     let body;
     if (q) body = groups.flatMap(found).map(section).join("") + (secretRows(q).length ? renderSecrets(q) : "") || '<p class="muted">일치하는 설정이 없습니다.</p>';
     else if (current === SECRETS_GROUP) body = renderSecrets("");
     else body = groups.find((g) => g.key === current).sections.map((sec) => section([sec, sec.fields])).join("");
-    return `<div class="settings">${side}<div>${head}${body}</div></div>`;
+    return `<div class="split">${side}<div class="pane">${notes}${body}</div></div>`;
   }
 
   // A rejected save: leave the search and, unless the entry on screen has a rejected value itself, open the first
@@ -522,20 +706,89 @@
 
   function renderSecrets(q) {
     const sc = S.secrets; if (!sc) return "";
-    const src = (r) => !r.set ? '<span class="chip bad">없음</span>' : r.source === "store" ? `<span class="chip ok">저장됨 ${esc(r.hint || "")}</span>` : `<span class="chip ok">환경 변수 ${esc(r.hint || "")}</span>`;
-    const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code>${esc(r.name)}</code></td><td>${r.used_by.map((u) => `<span class="chip">${esc(u)}</span>`).join(" ")}</td><td>${src(r)}</td>
+    const src = (r) => !r.set ? '<span class="chip off">없음</span>' : r.source === "store" ? `<span class="chip normal">저장됨 ${esc(r.hint || "")}</span>` : `<span class="chip normal">환경 변수 ${esc(r.hint || "")}</span>`;
+    const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code class="tip"${tip(`사용처 ${r.used_by.join(", ")}`)}>${esc(r.name)}</code></td><td>${src(r)}</td>
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
-      <td><button data-secret-save="${esc(r.name)}" class="primary">저장</button> <button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
+      <td class="acts"><button data-secret-save="${esc(r.name)}" class="primary">저장</button><button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
     const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("파일을 secrets.yaml.broken-<시각>으로 옮기고 빈 저장소로 계속한다. 값은 다시 입력해야 한다.")}>깨진 파일 치우기</button></div>` : "";
     // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
     // shown here so the operator quotes them or saves the value again from this page.
     const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
-    const storage = "설정이 참조하는 환경 변수만 나열한다. 저장한 값은 이 파일에 소유자 전용 권한(0600)의 평문으로 보관하고 이 프로세스의 환경 변수로 내보낸다."
+    const storage = `설정이 참조하는 환경 변수만 나열한다. 저장한 값은 ${sc.path}에 소유자 전용 권한(0600)의 평문으로 보관하고 이 프로세스의 환경 변수로 내보낸다.`
       + (sc.restart_required ? "\n실행 중인 런타임의 LLM 프로바이더 목록은 재시작한 뒤에 변경된다." : "");
-    return `<section class="panel"><h2><span class="tip"${tip(storage)}>${SECRETS_LABEL}</span> <span class="muted">${esc(sc.path)}</span></h2>${broken}${problems}
-      <table><thead><tr><th>변수</th><th>사용처</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">설정이 참조하는 변수가 없습니다.</td></tr>'}</tbody></table></section>`;
+    return `<section class="panel"><h2><span class="tip"${tip(storage)}>${SECRETS_LABEL}</span></h2>${broken}${problems}
+      <table><thead><tr><th>변수</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">없음</td></tr>'}</tbody></table></section>`;
   }
 
+  // ------------------------------------------------------------------ popups and notices
+  function renderLayer() {
+    const L = S.layer; if (!L) return "";
+    const enter = S.fresh ? " enter" : "";
+    if (L.kind === "runtime") return `<div class="pop${enter}" id="rt-pop">${runtimePanel()}</div>`;
+    let body = "";
+    if (L.kind === "project") body = `<h2>프로젝트 열기</h2>${picker()}`;
+    else if (L.kind === "start") body = startDialog();
+    else if (L.kind === "history") body = `<h2>조직 변경 이력</h2>${S.org && S.org.history.length ? "<ul>" + S.org.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}<div class="row end"><button data-close data-focus>닫기</button></div>`;
+    else if (L.kind === "models") body = `<h2>${L.key === "modelCheck" ? "모델 배정 점검" : "프로바이더 모델 동기화"}</h2>${L.key === "modelCheck" ? modelCheckResult() : modelSyncResult()}<div class="row end"><button data-close data-focus>닫기</button></div>`;
+    else if (L.kind === "confirm") body = `<p style="margin:0;white-space:pre-line">${esc(L.text)}</p><div class="row end"><button id="confirm-cancel" data-close>취소</button><button id="confirm-ok" class="${L.danger ? "danger" : "primary"}" data-focus>${esc(L.ok)}</button></div>`;
+    return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
+  }
+  function startDialog() {
+    const o = S.overview; if (!o) return "";
+    const providers = o.config.models.providers.map((p) => `${p.name} ${p.available ? "사용 가능" : "키 없음"}`).join(", ");
+    const info = `Management 모델 ${o.config.models.management_model} · 전략 ${o.config.models.strategy}\n예산 ${usd(o.config.workflow.budget_usd)}\n프로바이더 ${providers}`;
+    return `<h2><span class="tip"${tip(info)}>새 run</span></h2><form id="start-form" class="row">
+        <textarea id="start-instruction" placeholder="지시사항" data-focus></textarea>
+        <label>기준 브랜치 <input id="start-base" value="main" size="16"></label><span class="grow"></span>
+        <button type="button" data-close>취소</button><button class="primary" type="submit">run 시작</button></form>`;
+  }
+  function openLayer(layer) { S.layer = layer; S.fresh = true; render(); }
+  function closeLayer() {
+    const L = S.layer; if (!L) return;
+    S.layer = null;
+    if (L.kind === "project") S.browse = null;
+    render();
+    if (L.kind === "confirm") L.resolve(false);
+  }
+  // A question before an action that cannot be undone, drawn like the page's other popups.
+  const ask = (text, ok, danger = false) => new Promise((resolve) => openLayer({ kind: "confirm", text, ok, danger, resolve }));
+
+  let noticeTimer = null;
+  function notify(text) {
+    S.notice = text; clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { if (S.notice === text) { S.notice = null; paint($("#toast"), renderToast()); } }, NOTICE_MS);
+  }
+  const renderToast = () => (S.error ? `<div class="msg err" data-dismiss="error">${esc(S.error)}</div>` : "") +
+    (S.notice ? `<div class="msg ok" data-dismiss="notice">${esc(S.notice)}</div>` : "");
+
+  // ------------------------------------------------------------------ tooltips
+  // One box shows the data-tip of the element under the pointer (or focused from the keyboard), placed below it or,
+  // where the window ends, above it. A redraw that replaces the element keeps the box on its successor.
+  const tipbox = $("#tipbox");
+  let tipAt = null, pointer = { x: -1, y: -1 };
+  function showTip(el) {
+    if (!el || !el.dataset.tip) { hideTip(); return; }
+    tipAt = el; tipbox.textContent = el.dataset.tip; tipbox.hidden = false;
+    const r = el.getBoundingClientRect(), b = tipbox.getBoundingClientRect(), gap = 6, edge = 8;
+    const top = r.bottom + gap + b.height > innerHeight - edge ? r.top - gap - b.height : r.bottom + gap;
+    tipbox.style.left = Math.max(edge, Math.min(r.left, innerWidth - b.width - edge)) + "px";
+    tipbox.style.top = Math.max(edge, top) + "px";
+  }
+  function hideTip() { tipAt = null; tipbox.hidden = true; }
+  function keepTip() {
+    if (!tipAt || tipAt.isConnected) return;
+    const el = document.elementFromPoint(pointer.x, pointer.y);
+    showTip(el && el.closest("[data-tip]"));
+  }
+  document.addEventListener("mousemove", (ev) => { pointer = { x: ev.clientX, y: ev.clientY }; }, { passive: true });
+  document.addEventListener("mouseover", (ev) => { const el = ev.target.closest("[data-tip]"); if (el !== tipAt) showTip(el); });
+  document.addEventListener("mouseout", (ev) => { if (!ev.relatedTarget) hideTip(); });
+  document.addEventListener("focusin", (ev) => showTip(ev.target.closest("[data-tip]")));
+  document.addEventListener("focusout", hideTip);
+  document.addEventListener("mousedown", hideTip);
+  document.addEventListener("scroll", hideTip, true);
+
+  // ------------------------------------------------------------------ actions
   function setPath(obj, path, value) {
     const keys = path.split("."); let cur = obj;
     for (const k of keys.slice(0, -1)) { if (cur[k] == null || typeof cur[k] !== "object") cur[k] = {}; cur = cur[k]; }
@@ -550,55 +803,27 @@
     return v === "" ? null : v;
   }
 
-  async function act(label, fn) {
+  // `message` turns the answer into the notice; by default the action's label and the server's result.
+  async function act(label, fn, message) {
     S.notice = null; S.error = null;
-    try { const r = await fn(); S.notice = `${label}: ${r.result || "완료"}`; await load(); }
+    try { const r = await fn(); notify((message && message(r)) || `${label}: ${r.result || "완료"}`); await load(); }
     catch (e) { S.error = `${label} 실패: ${e.message}`; render(); }
   }
 
-  function bind() {
-    document.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => { location.hash = "#/runs/" + encodeURIComponent(tr.dataset.run); }));
-    document.querySelectorAll(DRAFTABLE).forEach((el) => el.addEventListener("input", () => { S.drafts[draftKey(el)] = el.value; }));
-    const start = $("#start-form");
-    if (start) start.addEventListener("submit", (ev) => { ev.preventDefault();
-      act("run 시작", async () => { const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
-        delete S.drafts["start-instruction"]; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; }); });
-    const answer = $("#answer-form");
-    // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
-    if (answer) answer.addEventListener("submit", (ev) => { ev.preventDefault(); const run = answer.dataset.run;
-      act("답변", async () => { const r = await api("/api/runs/" + encodeURIComponent(run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null, question_id: answer.dataset.question });
-        delete S.drafts[answer.dataset.draft + "|answer-text"]; delete S.drafts[answer.dataset.draft + "|answer-budget"]; return r; }); });
-    document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
-      const a = b.dataset.action, run = b.dataset.run;
-      if (a === "cancel" && !confirm(`run ${run}을(를) 취소합니까?`)) return;
-      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a,
-                                                   b.dataset.message ? { message_id: b.dataset.message } : {}));
-    }));
-    document.querySelectorAll("[data-refresh]").forEach((b) => b.addEventListener("click", () => { S.refresh = true; load(); }));
-    bindApp(); bindModels(); bindSettings();
-    const tf = $("#type-filter"); if (tf) tf.addEventListener("change", () => { S.typeFilter = tf.value; render(); });
-    const se = $("#search"); if (se) se.addEventListener("input", () => { S.search = se.value; render(); });
+  function openProject(path) {
+    act("프로젝트 열기", async () => {
+      const r = await api("/api/app/project", { path });
+      S.browse = null; S.layer = null; delete S.drafts["app-project-path"];
+      dropEdits();  // pending settings edits were for the previous project's file
+      return r;
+    }, (r) => r.created && r.created.length ? `${r.created.join(", ")}을(를) 새로 만들었습니다.` : "");
   }
-
-  function bindApp() {
-    const open = (path) => act("프로젝트 열기", async () => { const r = await api("/api/app/project", { path }); S.browse = null; delete S.drafts["app-project-path"];
-      dropEdits(); return r; });  // pending settings edits were for the previous project's file
-    const openBtn = $("#app-open"); if (openBtn) openBtn.addEventListener("click", () => open($("#app-project-path").value.trim()));
-    const pick = $("#app-pick");
-    if (pick) pick.addEventListener("click", async () => {
-      if (S.app.native_dialog) {
-        try { const r = await api("/api/app/pick-folder", {}); if (r.path) { S.drafts["app-project-path"] = r.path; open(r.path); } }
-        catch (e) { S.error = `폴더 선택 실패: ${e.message}`; render(); }
-      } else if (S.browse) { S.browse = null; render(); }
-      else browse($("#app-project-path").value.trim() || "");
-    });
-    document.querySelectorAll("[data-browse]").forEach((d) => d.addEventListener("click", () => browse(d.dataset.browse)));
-    const up = $("#browse-up"); if (up) up.addEventListener("click", () => browse(S.browse.parent));
-    const choose = $("#browse-choose"); if (choose) choose.addEventListener("click", () => open(S.browse.path));
-    const mode = $("#rt-mode"); if (mode) mode.addEventListener("change", () => { S.modeChoice = mode.value; });
-    const start = $("#rt-start"); if (start) start.addEventListener("click", () => act("런타임 시작", () => api("/api/app/runtime/start", { mode: $("#rt-mode").value })));
-    const stop = $("#rt-stop"); if (stop) stop.addEventListener("click", () => act("런타임 중지", () => api("/api/app/runtime/stop", {})));
-    const restart = $("#rt-restart"); if (restart) restart.addEventListener("click", () => act("런타임 재시작", () => api("/api/app/runtime/restart", {})));
+  async function pickFolder() {
+    if (S.app.native_dialog) {
+      try { const r = await api("/api/app/pick-folder", {}); if (r.path) { S.drafts["app-project-path"] = r.path; openProject(r.path); } }
+      catch (e) { S.error = `폴더 선택 실패: ${e.message}`; render(); }
+    } else if (S.browse) { S.browse = null; render(); }
+    else browse($("#app-project-path").value.trim() || "");
   }
   async function browse(path) {
     try { S.browse = await api("/api/app/browse?path=" + encodeURIComponent(path || "")); S.error = null; }
@@ -608,66 +833,130 @@
 
   // One request of the model screen at a time; its answer is dropped if the operator left the screen meanwhile.
   async function modelAction(key, label, request) {
-    S.notice = null; S.error = null; S[key] = null; S.modelBusy = true; render();
-    try { const r = await request(); if (S.route === "models") S[key] = r; }
+    S.notice = null; S.error = null; S[key] = null; S.modelBusy = key; render();
+    try { const r = await request(); if (S.route === "models") { S[key] = r; S.layer = { kind: "models", key }; S.fresh = true; } }
     catch (e) { S.error = `${label} 실패: ${e.message}`; }
     S.modelBusy = false; render();
   }
-  function bindModels() {
-    const check = $("#models-check"); if (check) check.addEventListener("click", () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")));
-    const sync = $("#models-sync");
-    if (sync) sync.addEventListener("click", () => {
-      if (!confirm("카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록하며, 파일의 주석은 유지되지 않습니다. 계속합니까?")) return;
-      modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
-    });
+
+  function updateSaveButton() {
+    const n = dirtyCount(), save = $("#settings-save"), reset = $("#settings-reset");
+    if (save) { save.disabled = !n; save.innerHTML = saveLabel(n); }
+    if (reset) reset.disabled = !n;
+  }
+  function providers() {
+    if (!S.provEdits) { const f = S.settings.form.flatMap((s) => s.fields).find((x) => x.type === "providers"); S.provEdits = JSON.parse(JSON.stringify(f.value)); }
+    return S.provEdits;
+  }
+  function addProvider() {
+    const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 소문자로 시작하고 소문자·숫자·-·_만 쓸 수 있습니다."; render(); return; }
+    if (Object.hasOwn(providers(), name)) { S.error = `프로바이더 ${name}은(는) 이미 있습니다.`; render(); return; }
+    providers()[name] = { kind, api_key_env: kind === "claude_code" ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
+                          max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
+    S.error = null; render();
+  }
+  function saveSettings() {
+    const cfg = JSON.parse(JSON.stringify(S.settings.config));
+    for (const [path, v] of Object.entries(S.edits)) setPath(cfg, path, v);
+    if (S.provEdits) cfg.models.providers = S.provEdits;
+    S.fieldErrors = {};
+    act("설정 저장", async () => { try {
+        let r;
+        try { r = await api("/api/settings", { config: cfg }); }
+        catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
+          if (e.status !== 409 || !(await ask(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까?`, "바꾸기", true))) throw e;
+          r = await api("/api/settings", { config: cfg, overwrite: true });
+        }
+        S.edits = {}; S.provEdits = null; return r; }
+      catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); showRejected(); throw e; } });
   }
 
-  function bindSettings() {
-    const query = $("#settings-search"); if (query) query.addEventListener("input", () => { S.query = query.value; render(); });
-    // A menu entry leaves the search; the entry that is already open raises no hashchange, so it is redrawn here.
-    document.querySelectorAll(".side a").forEach((el) => el.addEventListener("click", () => { S.query = ""; if (location.hash === el.getAttribute("href")) render(); }));
-    document.querySelectorAll("[data-path]").forEach((el) => el.addEventListener(el.dataset.type === "boolean" || el.dataset.type === "enum" ? "change" : "input", () => {
-      S.edits[el.dataset.path] = parseField(el); const save = $("#settings-save"), reset = $("#settings-reset");
-      if (save) { save.disabled = false; save.textContent = `설정 저장 (${Object.keys(S.edits).length + (S.provEdits ? 1 : 0)}건 변경)`; } if (reset) reset.disabled = false;
-    }));
-    const providers = () => { if (!S.provEdits) { const f = S.settings.form.flatMap((s) => s.fields).find((x) => x.type === "providers"); S.provEdits = JSON.parse(JSON.stringify(f.value)); } return S.provEdits; };
-    document.querySelectorAll("[data-prov]").forEach((el) => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => {
-      const p = providers(); p[el.dataset.prov][el.dataset.key] = el.value === "" ? null : el.value; const save = $("#settings-save"); if (save) save.disabled = false;
-    }));
-    document.querySelectorAll("[data-prov-del]").forEach((b) => b.addEventListener("click", () => { delete providers()[b.dataset.provDel]; render(); }));
-    const add = $("#prov-add");
-    if (add) add.addEventListener("click", () => {
-      const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
-      if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 소문자로 시작하고 소문자·숫자·-·_만 쓸 수 있습니다."; render(); return; }
-      if (Object.hasOwn(providers(), name)) { S.error = `프로바이더 ${name}은(는) 이미 있습니다.`; render(); return; }
-      providers()[name] = { kind, api_key_env: kind === "claude_code" ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
-                            max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
-      S.error = null; render();
-    });
-    const save = $("#settings-save");
-    if (save) save.addEventListener("click", () => {
-      const cfg = JSON.parse(JSON.stringify(S.settings.config));
-      for (const [path, v] of Object.entries(S.edits)) setPath(cfg, path, v);
-      if (S.provEdits) cfg.models.providers = S.provEdits;
-      S.fieldErrors = {};
-      act("설정 저장", async () => { try {
-          let r;
-          try { r = await api("/api/settings", { config: cfg }); }
-          catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
-            if (e.status !== 409 || !confirm(`현재 설정 파일을 읽을 수 없습니다.\n${e.message}\n\n파일 전체를 이 폼의 값으로 바꿉니까?`)) throw e;
-            r = await api("/api/settings", { config: cfg, overwrite: true });
-          }
-          S.edits = {}; S.provEdits = null; return r; }
-        catch (e) { (e.errors || []).forEach((x) => { S.fieldErrors[x.loc] = x.msg; }); showRejected(); throw e; } });
-    });
-    const reset = $("#settings-reset"); if (reset) reset.addEventListener("click", () => { dropEdits(); render(); });
-    document.querySelectorAll("[data-secret]").forEach((el) => el.addEventListener("input", () => { S.secretEdits[el.dataset.secret] = el.value; }));
-    document.querySelectorAll("[data-secret-save]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
-      act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }));
-    const secReset = $("#secrets-reset"); if (secReset) secReset.addEventListener("click", () => { if (confirm("읽을 수 없는 비밀값 파일을 옮기고 빈 저장소로 계속합니까?")) act("깨진 파일 치우기", () => api("/api/secrets", { reset: true })); });
-    document.querySelectorAll("[data-secret-del]").forEach((b) => b.addEventListener("click", () => { const name = b.dataset.secretDel;
-      if (!confirm(`${name}의 저장된 값을 삭제합니까?`)) return; act(`${name} 삭제`, () => api("/api/secrets", { name, delete: true })); }));
-  }
+  // Buttons by id, then by attribute. A popup above the page takes the clicks; the runtime panel closes when the
+  // operator clicks anywhere else.
+  const CLICK = {
+    "hdr-project": () => openLayer({ kind: "project" }),
+    "rt-state": () => { if (S.layer && S.layer.kind === "runtime") closeLayer(); else { openLayer({ kind: "runtime" }); load(); } },
+    "rt-start": () => { S.afterStart = true; act("런타임 시작", () => api("/api/app/runtime/start", { mode: $("#rt-mode").value })); },
+    "rt-stop": () => act("런타임 중지", () => api("/api/app/runtime/stop", {})),
+    "rt-restart": () => act("런타임 재시작", () => api("/api/app/runtime/restart", {})),
+    "app-pick": pickFolder,
+    "browse-up": () => browse(S.browse.parent),
+    "browse-choose": () => openProject(S.browse.path),
+    "runs-new": () => openLayer({ kind: "start" }),
+    "org-history": () => openLayer({ kind: "history" }),
+    "models-check": () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")),
+    "models-sync": async () => {
+      if (!(await ask("카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록하며, 파일의 주석은 유지되지 않습니다. 계속합니까?", "동기화"))) return;
+      modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
+    },
+    "confirm-ok": () => { const L = S.layer; S.layer = null; render(); L.resolve(true); },
+    "settings-save": saveSettings,
+    "settings-reset": () => { dropEdits(); render(); },
+    "prov-add": addProvider,
+    "secrets-reset": async () => { if (await ask("읽을 수 없는 비밀값 파일을 옮기고 빈 저장소로 계속합니까?", "치우기", true)) act("깨진 파일 치우기", () => api("/api/secrets", { reset: true })); },
+  };
+  const CLICK_BY = [
+    ["[data-close]", () => closeLayer()],
+    ["[data-dismiss]", (el) => { S[el.dataset.dismiss] = null; paint($("#toast"), renderToast()); }],
+    [".menu a", (el) => { S.query = ""; if (location.hash === el.getAttribute("href")) render(); }],  // a menu entry leaves the search
+    ["[data-browse]", (el) => browse(el.dataset.browse)],
+    ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); }],
+    ["[data-refresh]", () => { S.refresh = true; load(); }],
+    // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
+    ["[data-action]", async (el) => {
+      const a = el.dataset.action, run = el.dataset.run;
+      if (a === "cancel" && !(await ask(`run ${run}을(를) 취소합니까?`, "run 취소", true))) return;
+      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, el.dataset.message ? { message_id: el.dataset.message } : {}));
+    }],
+    ["[data-prov-del]", (el) => { delete providers()[el.dataset.provDel]; render(); }],
+    ["[data-secret-save]", (el) => { const name = el.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
+      act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }],
+    ["[data-secret-del]", async (el) => { const name = el.dataset.secretDel;
+      if (await ask(`${name}의 저장된 값을 삭제합니까?`, "삭제", true)) act(`${name} 삭제`, () => api("/api/secrets", { name, delete: true })); }],
+  ];
+  document.addEventListener("click", (ev) => {
+    const t = ev.target;
+    if (S.layer && S.layer.kind === "runtime" && !t.closest("#rt-pop, #rt-state")) closeLayer();
+    if (t.classList.contains("backdrop")) { closeLayer(); return; }
+    const el = t.closest("button, a, [data-browse], [data-dismiss]");
+    if (!el || el.disabled) return;
+    if (CLICK[el.id]) { CLICK[el.id](el); return; }
+    const by = CLICK_BY.find(([sel]) => el.matches(sel));
+    if (by) by[1](el);
+  });
+  const onField = (el) => { S.edits[el.dataset.path] = parseField(el); updateSaveButton(); };
+  const onProvider = (el) => { providers()[el.dataset.prov][el.dataset.key] = el.value === "" ? null : el.value; updateSaveButton(); };
+  const choice = (el) => el.dataset.type === "boolean" || el.dataset.type === "enum";
+  document.addEventListener("change", (ev) => {
+    const el = ev.target;
+    if (el.id === "rt-mode") S.modeChoice = el.value;
+    else if (el.id === "auto") S.auto = el.checked;
+    else if (el.id === "type-filter") { S.typeFilter = el.value; render(); }
+    else if (el.matches("[data-path]") && choice(el)) onField(el);
+    else if (el.matches("select[data-prov]")) onProvider(el);
+  });
+  document.addEventListener("input", (ev) => {
+    const el = ev.target;
+    if (el.matches(DRAFTABLE)) S.drafts[draftKey(el)] = el.value;
+    if (el.id === "search") { S.search = el.value; render(); }
+    else if (el.id === "settings-search") { S.query = el.value; render(); }
+    else if (el.matches("[data-path]") && !choice(el)) onField(el);
+    else if (el.matches("input[data-prov]")) onProvider(el);
+    else if (el.matches("[data-secret]")) S.secretEdits[el.dataset.secret] = el.value;
+  });
+  document.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    if (f.id === "open-form") openProject($("#app-project-path").value.trim());
+    else if (f.id === "start-form") act("run 시작", async () => {
+      const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
+      delete S.drafts["start-instruction"]; S.layer = null; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; });
+    else if (f.id === "answer-form") act("답변", async () => {
+      const r = await api("/api/runs/" + encodeURIComponent(f.dataset.run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null, question_id: f.dataset.question });
+      delete S.drafts[f.dataset.draft + "|answer-text"]; delete S.drafts[f.dataset.draft + "|answer-budget"]; return r; });
+  });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && S.layer) closeLayer(); });
 
   // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the
   // new run's detail is being fetched, which takes seconds for a run whose history is not loaded yet.
@@ -678,7 +967,7 @@
     parseRoute(); render();
     if (!(within && S.route === "settings")) load();
   });
-  setInterval(() => { if ($("#auto").checked && !editing()) load(); }, 5000);
+  setInterval(() => { if (S.auto && !editing()) load(); }, 5000);
   parseRoute(); load();
 })();
 </script>

@@ -590,5 +590,5 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         assert row["state"] == "paused_usage_limit" and row["paused_until"] == body["health"]["paused_until"]["r1"]
         assert (await s.client.get("/api/runs/r1")).json()["paused_until"] == row["paused_until"]
         page = (await s.client.get("/")).text
-        assert "배달 실패 메시지" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
+        assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
         s.rt._pauses["fake"].timer.cancel()

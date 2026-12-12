@@ -54,14 +54,14 @@ async def test_answer_drafts_are_kept_per_run_and_question(page, live):
     await page.wait_for_selector("#answer-budget")
     await page.fill("#answer-text", "for A")
     await page.fill("#answer-budget", "12.5")
-    await page.click(f"tr.row[data-run='{B}']")
+    await page.click(f".item[data-run='{B}']")
     await page.wait_for_selector(f"#answer-form[data-run='{B}']")
     assert await _draft(page) == ("", "")  # B never sees A's draft
     await page.fill("#answer-text", "for B")
-    await _go(page, "#/org", "section.panel")
+    await _go(page, "#/org", ".org .division")
     await _go(page, f"#/runs/{A}", f"#answer-form[data-run='{A}']")
     assert await _draft(page) == ("for A", "12.5")  # a detour to another page keeps A's draft
-    await _go(page, "#/models", "section.panel")
+    await _go(page, "#/models", "#models-check")
     await _go(page, f"#/runs/{B}", f"#answer-form[data-run='{B}']")
     assert await _draft(page) == ("for B", "")
 
@@ -75,10 +75,10 @@ async def test_a_late_detail_response_does_not_overwrite_the_current_run(page, l
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_timeout(300)
     await page.evaluate("(h) => { location.hash = h; }", f"#/runs/{B}")
-    await page.wait_for_selector(f"section.panel h2:has-text('{B}')")
+    await page.wait_for_selector(f".detail[data-run='{B}']")
     await page.wait_for_timeout(4000)  # A's delayed response has arrived by now
-    headings = await page.locator("section.panel h2").all_inner_texts()
-    assert any(B in h for h in headings) and not any(A in h for h in headings)
+    shown = await page.locator(".detail").evaluate_all("(els) => els.map((el) => el.dataset.run)")
+    assert shown == [B]
 
 
 async def test_no_answer_form_is_shown_while_the_next_run_is_still_loading(page, live):
@@ -98,7 +98,7 @@ async def test_no_answer_form_is_shown_while_the_next_run_is_still_loading(page,
     await page.wait_for_selector("#answer-budget")
     await page.fill("#answer-text", "for A")
     await page.fill("#answer-budget", "12.5")
-    await page.click(f"tr.row[data-run='{B}']")
+    await page.click(f".item[data-run='{B}']")
     await page.wait_for_timeout(1000)  # B's detail is still loading
     assert await page.evaluate("location.hash") == f"#/runs/{B}"
     assert await page.locator("#answer-form").count() == 0  # A's form (with A's draft) must not be submittable for B
@@ -110,15 +110,17 @@ async def test_the_next_question_gets_an_empty_form(page, live):
     await page.wait_for_selector("#answer-form")
     await page.fill("#answer-text", "for q1")
     await page.fill("#answer-budget", "12.5")
-    await page.click("body")  # blur, so the 5-second auto refresh runs
+    await page.evaluate("document.activeElement.blur()")  # so the 5-second auto refresh runs
     await live.rt.answer(A, "answered on discord")
     await live.messenger.post(Envelope(run=A, type=MsgType.QUESTION, sender="director", to="user",
                                        summary="second question", payload={"kind": "clarification"}))
-    await page.wait_for_selector("section.panel pre:has-text('second question')", timeout=20000)
+    await page.wait_for_selector(".ask pre:has-text('second question')", timeout=20000)
     assert await _draft(page) == ("", "")  # the draft belonged to the answered question
 
 
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
+    """The states are marked with the colors of IEC 60073: a run that waits for the operator's answer is blue
+    (mandatory action), one held by a provider's pause yellow (abnormal), one in progress green (normal)."""
     question = next(m.envelope for m in await live.messenger.history(B) if m.envelope.type == MsgType.QUESTION)
     await live.messenger.post(Envelope(run=B, type=MsgType.ANSWER, sender="user", to="director", summary="ok",
                                        reply_to=question.id, payload={"kind": "budget", "approved_usd": 5}))
@@ -126,17 +128,24 @@ async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_pan
     live.rt._pause_at("xai", time.time() + 600, "retry", 3, A)
     try:
         await page.goto(f"{live.url}#/")
-        await page.wait_for_selector(f"tr.row[data-run='{B}'] .chip.warn")
-        assert await page.inner_text(f"tr.row[data-run='{B}'] .chip") == "사용량 한도 정지 (openai)"
+        await page.wait_for_selector(f".item[data-run='{B}'] .chip.abnormal")
+        assert await page.inner_text(f".item[data-run='{B}'] .chip") == "사용량 한도 정지 (openai)"
         # A still waits for its budget answer: that, not xai's cooldown, is its state
-        assert await page.inner_text(f"tr.row[data-run='{A}'] .chip") == "예산 승인 대기"
-        panel = await page.inner_text("section.panel:has(> h2:text-is('런타임')) dl")
+        assert await page.inner_text(f".item[data-run='{A}'] .chip.mandatory") == "예산 승인 대기"
+        fill = "(sel) => getComputedStyle(document.querySelector(sel)).backgroundColor"
+        assert await page.evaluate(fill, f".item[data-run='{A}'] .chip") == "rgb(0, 73, 255)"
+        assert await page.evaluate(fill, f".item[data-run='{B}'] .chip") == "rgb(245, 184, 0)"
+        assert await page.locator("#rt-state .sq.abnormal").count() == 1
+        await page.click("#rt-state")
+        panel = await page.inner_text("#rt-pop dl")
         assert "openai 사용량 한도" in panel and "xai 재시도 3회차" in panel and B in panel
+        await page.keyboard.press("Escape")
         del live.rt._pauses["openai"]  # the provider's reset: the next poll shows B in progress again
-        await page.click(f"tr.row[data-run='{B}']")
+        await page.click(f".item[data-run='{B}']")
         await page.wait_for_selector(f"button[data-action='resume'][data-run='{B}']")
         await page.evaluate("() => { location.hash = '#/'; }")
-        await page.wait_for_selector(f"tr.row[data-run='{B}'] .chip.ok")
-        assert await page.inner_text(f"tr.row[data-run='{B}'] .chip") == "진행 중"
+        await page.wait_for_selector(f".item[data-run='{B}'] .chip.normal")
+        assert await page.inner_text(f".item[data-run='{B}'] .chip") == "진행 중"
+        assert await page.evaluate(fill, f".item[data-run='{B}'] .chip") == "rgb(21, 128, 61)"
     finally:
         await live.rt.stop()

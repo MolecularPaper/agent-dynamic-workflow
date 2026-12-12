@@ -120,7 +120,10 @@ async def desktop(tmp_path: Path, monkeypatch) -> AsyncIterator[DesktopApp]:
 
 
 async def open_project(page: Any, path: Path) -> None:
-    await page.click("a[href='#/overview']")
+    """Open a repository: from the picker that is the whole page before a project is open, or from the popup of the
+    top bar's project name once one is."""
+    if await page.locator("#hdr-project").count():
+        await page.click("#hdr-project")
     await page.fill("#app-project-path", str(path))
     await page.click("#app-open")
-    await page.wait_for_function("(p) => document.body.innerText.includes(p)", arg=str(path))
+    await page.wait_for_function("(p) => document.querySelector('#hdr-project')?.dataset.tip === p", arg=str(path))
