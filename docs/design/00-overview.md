@@ -78,7 +78,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | Git | `src/gitops/` (`naming.py`, `service.py`, `pr.py`) |
 | 프로젝트 초기화·비밀값 | `src/project.py`(`init_project`: 데스크톱 프로그램이 프로젝트를 열 때 설정 파일과 레지스트리를 생성), `src/secrets.py`(`$ADW_HOME/secrets.yaml`, 저장한 값을 환경 변수로 내보낸 뒤 설정을 읽는 `load_config`) |
 | 패키지 리소스 | `src/resources/` (`__init__.py`: 패키지에 포함된 파일을 읽는 `packaged_text`와 파일 이름 상수, `adw.example.yaml`, `models.yaml`, `dashboard.html`) |
-| 관리자 대시보드 | `src/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, 라우트 묶음 `routes_pages.py`(페이지와 조회)·`routes_models.py`(모델 카탈로그, 모델 배정 점검, 프로바이더 모델 동기화)·`routes_actions.py`(run 조치)·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 앱 패널), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/resources/dashboard.html` |
+| 관리자 대시보드 | `src/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, 라우트 묶음 `routes_pages.py`(페이지와 조회)·`routes_models.py`(모델 카탈로그, 모델 배정 점검, 프로바이더 모델 동기화)·`routes_actions.py`(run 조치)·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 앱의 프로젝트 열기와 런타임 조작), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/resources/dashboard.html` |
 | 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점(`adw-desktop` 명령과 실행 옵션), `controller.py`: 프로젝트·런타임 제어, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
