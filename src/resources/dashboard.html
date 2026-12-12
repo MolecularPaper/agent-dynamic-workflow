@@ -345,7 +345,7 @@
         // move the operator to another screen.
         if (S.route !== screen()) { history.replaceState(null, "", "#/" + screen()); parseRoute(); }
         const route = screen();
-        if (live && (route === "runs" || (S.layer && S.layer.kind === "runtime"))) {
+        if (live) {  // on every screen: the top bar's runtime mark reads the health in it
           if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
           S.overview = await api("/api/overview");
         }
