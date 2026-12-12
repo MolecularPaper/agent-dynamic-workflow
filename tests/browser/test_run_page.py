@@ -167,3 +167,17 @@ async def test_the_runtime_mark_follows_the_health_on_every_screen(page, live):
         await page.wait_for_selector("#rt-state .sq.abnormal")
     finally:
         await live.rt.stop()
+
+
+async def test_an_error_message_is_marked_red_in_the_message_tab(page, live):
+    """An ERROR message is a fault in the colors of IEC 60073: its chip in the message tab is filled red."""
+    await live.messenger.post(Envelope(run=A, type=MsgType.ERROR, sender="runtime", to="user", summary="boom"))
+    try:
+        await page.goto(f"{live.url}#/runs")
+        await page.click(f".item[data-run='{A}']")
+        await page.click(".detail [data-tab='messages']")
+        chip = page.locator(".detail .chip.fault", has_text="ERROR")
+        await chip.wait_for()
+        assert await chip.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(217, 45, 32)"
+    finally:
+        await live.rt.stop()
