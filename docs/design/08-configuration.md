@@ -81,7 +81,7 @@
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
 | `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
-| `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CI `test` 작업의 페이지 테스트 단계가 설정한다) |
+| `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CLAUDE.md '검증'의 브라우저 테스트 명령이 설정한다) |
 
 ## 4. 대시보드에서 설정과 비밀값 관리
 - 대시보드는 루프백 주소에서만 제공하므로(09 문서 7절) 설정과 비밀값의 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 프로그램을 실행한 기기에서만 가능하다.
