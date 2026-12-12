@@ -201,7 +201,7 @@ async def test_a_failing_run_scan_leaves_the_settings_screen_usable(page, live):
 
 async def test_the_run_list_keeps_its_scroll_position_across_refreshes(page, live):
     """The run list scrolls in its own region: the redraw of the refresh every 5 seconds keeps the operator's
-    position in it instead of moving it back to the top."""
+    position in it instead of moving it back to the top, and keeps the tooltip of the run under the pointer."""
     for i in range(3, 41):
         await live.messenger.post(Envelope(run=f"r20260926-{i:06d}", type=MsgType.DIRECTIVE, sender="user",
                                            to="director", summary=f"d{i}",
@@ -214,5 +214,29 @@ async def test_the_run_list_keeps_its_scroll_position_across_refreshes(page, liv
         assert top > 0
         await page.wait_for_function("() => !document.querySelector('.list')._old")  # the next refresh drew it anew
         assert await page.evaluate("document.querySelector('.list').scrollTop") == top
+        # the tooltip of the run under the pointer stays: the restored position is not a scroll of the operator's
+        await page.hover(".item[data-run='r20260926-000040']")
+        await page.wait_for_selector("#tipbox:not([hidden])")
+        await page.evaluate("() => { document.querySelector('.list')._old = true; }")
+        await page.wait_for_function("() => !document.querySelector('.list')._old")
+        await page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        assert await page.locator("#tipbox").is_visible()
+    finally:
+        await live.rt.stop()
+
+
+async def test_the_runtime_popup_keeps_its_scroll_position_across_refreshes(page, live):
+    """The runtime popup scrolls on its own in a low window: the refresh that redraws it keeps the position."""
+    await page.set_viewport_size({"width": 1280, "height": 260})
+    try:
+        await page.goto(f"{live.url}#/runs")
+        await page.wait_for_selector("#runs-new")
+        await page.click("#rt-state")
+        await page.wait_for_selector("#rt-pop dl")
+        top = await page.evaluate("""() => { const pop = document.querySelector('#rt-pop');
+            pop.scrollTop = pop.scrollHeight; pop._old = true; return pop.scrollTop; }""")
+        assert top > 0
+        await page.wait_for_function("() => !document.querySelector('#rt-pop')._old")  # the next refresh drew it anew
+        assert await page.evaluate("document.querySelector('#rt-pop').scrollTop") == top
     finally:
         await live.rt.stop()
