@@ -149,3 +149,21 @@ async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_pan
         assert await page.evaluate(fill, f".item[data-run='{B}'] .chip") == "rgb(21, 128, 61)"
     finally:
         await live.rt.stop()
+
+
+async def test_the_runtime_mark_follows_the_health_on_every_screen(page, live):
+    """The top bar's mark is on every screen, so it reads the runtime's health there too: a pause shows yellow on a
+    screen opened first, and its end turns the mark green again on a screen other than the run list."""
+    live.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, B)
+    try:
+        await page.goto(f"{live.url}#/runs")
+        await page.wait_for_selector("#rt-state .sq.abnormal")
+        await _go(page, "#/org", ".org .division")
+        del live.rt._pauses["openai"]  # the provider's reset, seen by the next poll of this screen
+        await page.wait_for_selector("#rt-state .sq.normal")
+        live.rt._pause_at("openai", time.time() + 3600, "usage_limit", 0, B)
+        await page.reload()  # a screen opened first, before the run list was ever shown
+        await page.wait_for_selector(".org .division")
+        await page.wait_for_selector("#rt-state .sq.abnormal")
+    finally:
+        await live.rt.stop()
