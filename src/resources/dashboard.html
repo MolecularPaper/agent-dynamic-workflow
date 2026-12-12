@@ -382,6 +382,19 @@
   // marks of the header keep their animation running.
   const paint = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
 
+  // The regions that scroll on their own (data-keep-scroll) keep their position across the redraw of every refresh.
+  function keepScroll(root, draw) {
+    const scrolls = {};
+    root.querySelectorAll("[data-keep-scroll]").forEach((el) => { scrolls[el.dataset.keepScroll] = el.scrollTop; });
+    draw();
+    root.querySelectorAll("[data-keep-scroll]").forEach((el) => {
+      const top = scrolls[el.dataset.keepScroll];
+      if (!top || el.scrollTop === top) return;
+      el.scrollTop = top;
+      if (el.scrollTop) restoredScroll.add(el);  // the scroll event this sets off is not the operator's
+    });
+  }
+
   function render() {
     const active = document.activeElement;
     const focus = active && active.id && active !== document.body
@@ -390,13 +403,11 @@
     document.body.classList.toggle("bare", !!a && !open);
     paint($("#top"), a && open ? renderTop() : "");
     paint($("#bar"), a && open ? renderBars() : "");
-    // The regions of #main that scroll on their own keep their position across the redraw of every refresh.
-    const scrolls = {};
-    document.querySelectorAll("#main [data-keep-scroll]").forEach((el) => { scrolls[el.dataset.keepScroll] = el.scrollTop; });
-    $("#main").innerHTML = !a ? "" : !open ? renderOpen()
-      : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings }[screen()]();
-    document.querySelectorAll("#main [data-keep-scroll]").forEach((el) => { const top = scrolls[el.dataset.keepScroll]; if (top) el.scrollTop = top; });
-    paint($("#layer"), renderLayer());
+    keepScroll($("#main"), () => {
+      $("#main").innerHTML = !a ? "" : !open ? renderOpen()
+        : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings }[screen()]();
+    });
+    keepScroll($("#layer"), () => paint($("#layer"), renderLayer()));
     paint($("#toast"), renderToast());
     document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined && el.value !== v) el.value = v; });
     keepTip();
@@ -732,14 +743,14 @@
   function renderLayer() {
     const L = S.layer; if (!L) return "";
     const enter = S.fresh ? " enter" : "";
-    if (L.kind === "runtime") return `<div class="pop${enter}" id="rt-pop">${runtimePanel()}</div>`;
+    if (L.kind === "runtime") return `<div class="pop${enter}" id="rt-pop" data-keep-scroll="rt-pop">${runtimePanel()}</div>`;
     let body = "";
     if (L.kind === "project") body = `<h2>프로젝트 열기</h2>${picker()}`;
     else if (L.kind === "start") body = startDialog();
     else if (L.kind === "history") body = `<h2>조직 변경 이력</h2>${S.org && S.org.history.length ? "<ul>" + S.org.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}<div class="row end"><button data-close data-focus>닫기</button></div>`;
     else if (L.kind === "models") body = `<h2>${L.key === "modelCheck" ? "모델 배정 점검" : "프로바이더 모델 동기화"}</h2>${L.key === "modelCheck" ? modelCheckResult() : modelSyncResult()}<div class="row end"><button data-close data-focus>닫기</button></div>`;
     else if (L.kind === "confirm") body = `<p style="margin:0;white-space:pre-line">${esc(L.text)}</p><div class="row end"><button id="confirm-cancel" data-close>취소</button><button id="confirm-ok" class="${L.danger ? "danger" : "primary"}" data-focus>${esc(L.ok)}</button></div>`;
-    return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
+    return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}" role="dialog" aria-modal="true" data-keep-scroll="dialog:${L.kind}">${body}</div></div>`;
   }
   function startDialog() {
     const o = S.overview; if (!o) return "";
@@ -774,6 +785,7 @@
   // where the window ends, above it. A redraw that replaces the element keeps the box on its successor.
   const tipbox = $("#tipbox");
   let tipAt = null, pointer = { x: -1, y: -1 };
+  const restoredScroll = new WeakSet();  // regions whose position a redraw restored: their next scroll event keeps the box
   function showTip(el) {
     if (!el || !el.dataset.tip) { hideTip(); return; }
     tipAt = el; tipbox.textContent = el.dataset.tip; tipbox.hidden = false;
@@ -794,7 +806,7 @@
   document.addEventListener("focusin", (ev) => showTip(ev.target.closest("[data-tip]")));
   document.addEventListener("focusout", hideTip);
   document.addEventListener("mousedown", hideTip);
-  document.addEventListener("scroll", hideTip, true);
+  document.addEventListener("scroll", (ev) => { if (!restoredScroll.delete(ev.target)) hideTip(); }, true);
 
   // ------------------------------------------------------------------ actions
   function setPath(obj, path, value) {
