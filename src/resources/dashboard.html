@@ -550,7 +550,7 @@
     return `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
       <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 ${d.messages.length}건만 표시한다.`)}>${msgs.length}/${d.messages.length}</span></div>
       <table><thead><tr><th>시각</th><th>유형</th><th>발신 → 수신</th><th>요약</th></tr></thead><tbody>` +
-      msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " bad" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
+      msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " fault" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
         <td><code>${esc(m.sender)}</code> → <code>${esc(m.to)}</code></td>
         <td${tip([m.work_item ? `작업 항목 ${m.work_item}` : "", m.usage ? `비용 ${usd(m.usage.usd)}` : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>";
   }
