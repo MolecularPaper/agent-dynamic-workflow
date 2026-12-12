@@ -181,3 +181,19 @@ async def test_an_error_message_is_marked_red_in_the_message_tab(page, live):
         assert await chip.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(217, 45, 32)"
     finally:
         await live.rt.stop()
+
+
+async def test_a_failing_run_scan_leaves_the_settings_screen_usable(page, live):
+    """The run scan behind the top bar's mark fails (the messenger's REST calls do): the error is shown, and the
+    settings screen still shows its form, the place the operator fixes the messenger in."""
+    async def failing_scan():
+        raise RuntimeError("messenger unreachable")
+
+    live.rt.messenger.list_runs = failing_scan
+    try:
+        await page.goto(f"{live.url}#/settings")
+        await page.wait_for_selector("#toast .msg.err:has-text('messenger unreachable')")
+        await page.wait_for_selector("#settings-save")
+        assert await page.locator("#rt-state .sq.normal").count() == 0  # no health read: no green
+    finally:
+        await live.rt.stop()
