@@ -307,3 +307,24 @@ async def test_model_screen_checks_the_assignment_and_adds_listed_models_to_the_
     await page.wait_for_selector("#models-check")
     assert await page.locator("#models-check-result").count() == 0
     assert await page.locator("#models-sync-result").count() == 0
+
+
+async def test_every_corner_is_square_and_the_background_follows_the_color_scheme(page, desktop):
+    """No element has rounded corners, on the picker, a settings form and a popup; the page is white in the light
+    scheme and black in the dark one (the operating system's choice, prefers-color-scheme)."""
+    rounded = """() => [...document.querySelectorAll('*')].filter((el) => { const c = getComputedStyle(el);
+        return [c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomLeftRadius, c.borderBottomRightRadius]
+          .some((r) => r !== '0px'); }).map((el) => el.tagName + (el.id ? '#' + el.id : ''))"""
+    background = "getComputedStyle(document.body).backgroundColor"
+    await page.emulate_media(color_scheme="light")
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#open-form")
+    assert await page.evaluate(background) == "rgb(255, 255, 255)"
+    assert await page.evaluate(rounded) == []
+    await open_project(page, desktop.alpha)
+    await open_settings(page, "models", "table.prov")
+    await page.click("#hdr-project")
+    await page.wait_for_selector("#layer .dialog")
+    assert await page.evaluate(rounded) == []
+    await page.emulate_media(color_scheme="dark")
+    assert await page.evaluate(background) == "rgb(0, 0, 0)"
