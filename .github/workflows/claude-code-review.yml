@@ -19,14 +19,14 @@ jobs:
       id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
       # 리뷰어가 테스트를 직접 실행할 수 있도록 의존성을 미리 설치한다. 네트워크가 필요한 작업(PyPI 다운로드)은
-      # 이 단계에서만 일어나고, 리뷰어의 도구 호출은 아래 UV_OFFLINE=1 로 네트워크 없이 실행된다. ci.yml과 같은 버전을 쓴다.
+      # 이 단계에서만 일어나고, 리뷰어의 도구 호출은 아래 UV_OFFLINE=1 로 네트워크 없이 실행된다. uv는 desktop-build.yml과 같은 버전을 쓴다.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -275,7 +275,7 @@ jobs:
 
       - name: Upload deferred-review marker
         if: steps.classify.outputs.usage_limited == 'true'
-        uses: actions/upload-artifact@v4 # 운영 시 커밋 SHA로 고정 권장
+        uses: actions/upload-artifact@v7 # 운영 시 커밋 SHA로 고정 권장
         with:
           name: claude-usage-limit
           path: ${{ runner.temp }}/claude-usage-limit.json

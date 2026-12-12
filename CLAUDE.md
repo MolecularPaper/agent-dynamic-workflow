@@ -68,7 +68,8 @@
 ### 검증
 
 주석이나 문서만 수정했더라도 다음 명령으로 확인한 뒤 커밋한다.
-CI(`.github/workflows/ci.yml`)의 Lint 단계와 Test 단계가 실행하는 명령이며, `--frozen`은 `uv.lock`을 다시 계산하지 않고 그대로 사용하게 한다.
+린트와 테스트를 실행하는 CI 워크플로는 두지 않으며 아래 명령을 로컬에서 실행한다(`.github/workflows/ci.yml` 삭제, 사용자 결정, 2026-12-12).
+`--frozen`은 `uv.lock`을 다시 계산하지 않고 그대로 사용하게 한다.
 
 ```bash
 uv sync --frozen --extra dev
@@ -86,8 +87,9 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 - 동작 코드를 수정하지 않았다면 `git diff --stat origin/dev`로 주석과 마크다운 외의 변경 사항이 없는지도 확인한다.
 - `src/agents/prompts/`의 `.md` 파일은 `src/agents/prompting.py`가 읽어 에이전트에 전달하는 프롬프트이므로 문서가 아니라 동작 코드로 취급한다.
-- CI는 `ubuntu-latest`에서만 실행한다.
-  symlink 생성처럼 POSIX를 전제로 한 테스트는 Windows에서 실패하므로, Windows에서 실행한 결과는 변경 전 `dev`의 결과와 대조하여 판정한다.
+- symlink 생성처럼 POSIX를 전제로 한 테스트는 Windows에서 실패하므로, Windows에서 실행한 결과는 변경 전 `dev`의 결과와 대조하여 판정한다.
+  Linux에서 실행한 결과는 PR의 리뷰 워크플로(`claude-code-review.yml`)에서 확인한다.
+  리뷰어가 `ubuntu-latest`에서 `ruff`와 `pytest`를 실행하여 요약의 Verification에 결과를 적는다.
 
 ### 커밋
 
@@ -131,7 +133,7 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 - 작업의 완료 지점은 커밋이 아니라 PR이다.
   커밋을 마치면 push 승인을 요청하고, push한 뒤에는 `dev` → `main` PR의 생성 승인을 요청하는 데까지 진행한다.
 - 여러 커밋은 한 번의 push로 올린다.
-  PR이 열려 있는 동안에는 push마다 CI와 리뷰 워크플로가 실행된다(`.github/workflows/ci.yml`과 `claude-code-review.yml`의 `pull_request` 트리거).
+  PR이 열려 있는 동안에는 push마다 리뷰 워크플로가 실행된다(`.github/workflows/claude-code-review.yml`의 `pull_request` 트리거).
 
 ### 버전 번호
 
@@ -145,7 +147,7 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 | `fix`, `refactor`, `docs`, `chore`만 있다 | patch     |
 
 - 버전을 올린 뒤 `uv lock`을 실행하여 `uv.lock`의 프로젝트 버전을 같은 값으로 맞춘다.
-  uv 버전이 CI(`uv==0.8.17`)와 다르면 버전과 무관한 줄이 함께 변경될 수 있으므로 `git diff uv.lock`으로 변경 범위를 확인한다.
+  uv 버전이 워크플로(`claude-code-review.yml`과 `desktop-build.yml`의 `uv==0.8.17`)와 다르면 버전과 무관한 줄이 함께 변경될 수 있으므로 `git diff uv.lock`으로 변경 범위를 확인한다.
 - 버전 올림은 다른 변경과 섞지 않고 `build: 버전 x.y.z로 변경` 커밋 하나로 남긴다.
 
 ## 코드 규칙

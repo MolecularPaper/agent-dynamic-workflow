@@ -1,4 +1,4 @@
-"""The browser tests skip without a browser by default, but a CI job that exists to run them must fail
+"""The browser tests skip without a browser by default, but a run that exists to run them must fail
 when it cannot (PR #8 review): ``ADW_REQUIRE_BROWSER=1`` turns the skip into a failure."""
 
 from __future__ import annotations
