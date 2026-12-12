@@ -40,7 +40,7 @@
 | 허용목록 명령, 프로세스 그룹 종료, Docker 격리 | `tools/shell.py` | `tests/unit/test_sandbox.py` |
 | 설정 오류 한 줄 보고 | `errors.SetupError` | `tests/unit/test_config_edge_cases.py::test_a_configuration_file_that_cannot_be_used_is_one_setup_error_naming_the_file`, `test_factory.py` |
 | 실행 진입점 | 데스크톱 프로그램 `adw-desktop`(`desktop/app.py::main`, 옵션은 `adw-desktop --help`). CLI(`adw` 명령, `src/cli.py`)는 2026-12-09에 삭제했고 명령별 대체 방법은 09 문서 4절에 있다 | `tests/unit/test_desktop.py` |
-| CI·코드 리뷰 | `.github/workflows/ci.yml`(`test` 작업 하나: Python 3.11 에서 ruff·pytest, 이어서 Playwright 페이지 테스트), `desktop-build.yml`(Windows·macOS·Linux 단일 실행 파일, 수동·태그), `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml` | PR #1~#4 |
+| CI·코드 리뷰 | `.github/workflows/desktop-build.yml`(Windows·macOS·Linux 단일 실행 파일, 수동·태그), `claude-code-review.yml`(리뷰어가 ruff·pytest 직접 실행), `claude-review-retry.yml`. 린트·테스트 워크플로(`ci.yml`)는 삭제했다(사용자 결정, 2026-12-12, `open-questions.md` 2절 14번) | PR #1~#4 |
 | 관리자 대시보드 | `dashboard/` + `resources/dashboard.html`. 데스크톱 프로그램이 루프백 주소에서 제공한다(에이전트 실행 방식과 관찰 전용 방식) | `tests/unit/test_dashboard.py`, `test_the_dashboard_reports_a_finished_run`; 페이지 JavaScript는 `tests/browser/test_run_page.py`와 `tests/browser/test_desktop_page.py`(headless Chromium) |
 | 대시보드에서 설정·비밀값 관리(2026-09-27 사용자 요청 2) | `dashboard/settings.py`(스키마 기반 폼, 검증 후 `.adw/config.yaml` 기록), `secrets.py`(`$ADW_HOME/secrets.yaml`, 0600, 환경 변수 내보내기), `GET/POST /api/settings`, `GET/POST /api/secrets` | `tests/unit/test_secrets.py`, `tests/unit/test_desktop.py::test_settings_*`, `test_secrets_endpoint_*`, `tests/browser/test_desktop_page.py` |
 | 데스크톱 프로그램·단일 실행 파일(2026-09-27 사용자 요청 1) | `desktop/controller.py`(프로젝트 선택·초기화, 런타임 시작/중지), `desktop/app.py`(pywebview 창 또는 브라우저, 명령 `adw-desktop`), `desktop/build.py`(PyInstaller onefile) | `tests/unit/test_desktop.py`(런타임 시작·중지·실패 보고), `tests/browser/test_desktop_page.py`(페이지 흐름), Linux 빌드 `dist/adw-desktop` 실행 검증(09 문서 8절) |
@@ -67,7 +67,7 @@
 | P3 | 패키징이 파일 배치에 묶임 | `agents/prompts/`에 `__init__.py`가 없어 frozen 환경의 `importlib.resources` 동작이 검증되지 않았다. PyInstaller 엔트리는 패키지 밖의 사본(`scripts/adw_desktop_entry.py`)에서 패키지의 `src/desktop/__main__.py`로 변경했다(2026-12-08). | 프롬프트 디렉터리를 정규 패키지로 만든다(Windows·macOS 빌드 PR에서 확인). |
 | P3 | 테스트가 비공개 멤버에 의존 | 테스트가 `Runtime._process`·`_ensure_loaded`·`_build_context`, `DiscordMessenger._ingest`를 직접 호출하고 `RunList._runs`·`_runs_at`에 값을 대입하며, 운영 모듈에 테스트 훅(`pause_after`, `detach`)이 있다. | `process_one(stored)`·`ensure_loaded(run)`을 공개 API로 승격하고 픽스처를 `tests/conftest.py`로 모은다. |
 | P3 | `RunView` 재생성 | 핸들러 하나가 한 턴에 `RunView`를 3~6회 만들고, 생성마다 전체 이력을 색인한다. 측정값은 작다(5,000건 run에서 밀리초 단위). | 메시지 수·마지막 id를 키로 한 캐시(대시보드 개요와 같은 방식)를 `Runtime.view`에 둔다. |
-| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `orchestration/delivery.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows CI에서 검증한다. |
+| P3 | Windows 명령 파싱·프로세스 종료 | `shlex.split`(POSIX 규칙)과 `os.killpg`(POSIX 전용 가드)가 `orchestration/delivery.py`·`tools/shell.py`에 있다. Windows 빌드는 이 환경에서 검증하지 못했다. | `tools/shell.py`에 플랫폼별 `split_command`·`terminate_tree` 헬퍼를 두고 Windows에서 테스트를 실행하여 검증한다. |
 | P3 | Discord 전송률 버킷과 ack | 웹훅 버킷 키가 채널 단위이고 ack(리액션)도 메일박스 안에서 0.5건/초를 기다린다. 최악 경우(연속 게시 52건) 94초 지연이나 실제 run에서는 게시가 LLM 턴 간격으로 분산된다. | 스레드별 버킷과 ack 배치(별도 태스크)로 바꾼다. |
 | P3 | run 상세 폴링 전송량 | `/api/runs/<run>`이 5초마다 전체 응답(5,000건 run에서 약 392 KB)을 보낸다. git 호출은 3회로 사소하다. | `since=<message_id>` 증분 응답 또는 ETag를 둔다. |
 
