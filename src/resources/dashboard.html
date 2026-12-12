@@ -390,8 +390,12 @@
     document.body.classList.toggle("bare", !!a && !open);
     paint($("#top"), a && open ? renderTop() : "");
     paint($("#bar"), a && open ? renderBars() : "");
+    // The regions of #main that scroll on their own keep their position across the redraw of every refresh.
+    const scrolls = {};
+    document.querySelectorAll("#main [data-keep-scroll]").forEach((el) => { scrolls[el.dataset.keepScroll] = el.scrollTop; });
     $("#main").innerHTML = !a ? "" : !open ? renderOpen()
       : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings }[screen()]();
+    document.querySelectorAll("#main [data-keep-scroll]").forEach((el) => { const top = scrolls[el.dataset.keepScroll]; if (top) el.scrollTop = top; });
     paint($("#layer"), renderLayer());
     paint($("#toast"), renderToast());
     document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined && el.value !== v) el.value = v; });
@@ -497,7 +501,7 @@
     const side = `<aside class="side"><div class="row"><button id="runs-new" class="primary grow">새 run</button>
         <button data-refresh${tip(`목록은 최대 30초 동안 캐시한다. 마지막으로 읽은 시점은 ${Math.round(o.runs_age_seconds)}초 전이다.`)}>새로고침</button></div>
       <span class="sum tip"${tip(`진행 중 ${t.in_progress} · 대기·정지 ${t.waiting} · 완료 ${t.finished}`)}>run ${t.runs}개 · ${usd(t.cost_usd)}</span>
-      <div class="list">${o.runs.map(runItem).join("")}</div></aside>`;
+      <div class="list" data-keep-scroll="runs">${o.runs.map(runItem).join("")}</div></aside>`;
     return `<div class="split">${side}<div class="pane">${renderDetail()}</div></div>`;
   }
 
@@ -514,7 +518,7 @@
         <button data-action="resume" data-run="${esc(d.run)}"${tip("미처리 메시지를 다시 전달한다.")}>재전달</button>
         <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button></div></div>`;
     const q = d.open_question;
-    const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre>${esc(q.summary)}</pre>
+    const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre data-keep-scroll="ask:${esc(d.run)}">${esc(q.summary)}</pre>
       <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
         <label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
         <button class="primary" type="submit">답변</button></form></section>` : "";
@@ -533,7 +537,7 @@
 
   function tabReport(d) {
     const r = d.final_report;
-    return `<h3>${esc(r.title || "")}</h3><pre>${esc(r.summary || "")}\n\n${esc(r.details || "")}</pre>
+    return `<h3>${esc(r.title || "")}</h3><pre data-keep-scroll="report:${esc(d.run)}">${esc(r.summary || "")}\n\n${esc(r.details || "")}</pre>
       ${(r.risks || []).length ? "<h3>위험</h3><ul>" + r.risks.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}
       ${r.checks_passed === false ? '<h3>최종 검증</h3><div class="msg err">최종 검증 명령이 실패한 상태로 종료되었습니다.</div>' : ""}
       ${(r.unresolved_work_orders || []).length ? `<div class="msg err">검토 한도에서 미해결 사항을 남기고 닫힌 작업 지시서: ${r.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
@@ -570,7 +574,7 @@
     return list("오류", d.error_rows || []) + list("에스컬레이션", d.escalations || []) + rulings + list("Director 메모", d.status_notes || []);
   }
   function tabDocs(d) {
-    return `<h3>상태 문서</h3><pre>${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>이 run의 조직</h3><pre>${esc(d.org_summary)}</pre>` : ""}`;
+    return `<h3>상태 문서</h3><pre data-keep-scroll="status:${esc(d.run)}">${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>이 run의 조직</h3><pre data-keep-scroll="org:${esc(d.run)}">${esc(d.org_summary)}</pre>` : ""}`;
   }
 
   // ------------------------------------------------------------------ organization: division > department > team
@@ -685,7 +689,7 @@
       rejected[key] ? `<span class="chip fault">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
     const saveTip = `저장 위치 ${st.path}${st.exists ? "" : " (아직 없음)"}` + (st.restart_required ? "\n저장한 값은 런타임을 재시작해야 적용된다." : "");
     const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="설정 검색" value="${esc(S.query)}">
-      <nav class="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</nav>
+      <nav class="menu" data-keep-scroll="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</nav>
       <div class="save"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${tip(saveTip)}>${saveLabel(dirty)}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></aside>`;
     const notes = (st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : "") +
       (st.warnings || []).map((w) => `<div class="msg warn">${esc(w)}</div>`).join("");
