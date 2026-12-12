@@ -5,8 +5,8 @@ real Chromium through Playwright (``uv sync --extra browser`` and ``uv run playw
 Without the ``playwright`` package or a launchable browser the whole directory is skipped, so the default
 ``pytest`` run stays dependency-free. ``ADW_TEST_CHROMIUM=/path/to/chrome`` points the tests at an existing
 Chromium when Playwright's own download is unavailable (offline machines, a bundled browser of another version).
-``ADW_REQUIRE_BROWSER=1`` (the CI page-test step) turns both skips into failures: a step whose purpose is to run
-these tests in a real Chromium must go red, not green, when it cannot.
+``ADW_REQUIRE_BROWSER=1`` (the browser check in CLAUDE.md) turns both skips into failures: a run whose purpose
+is to run these tests in a real Chromium must go red, not green, when it cannot.
 """
 
 from __future__ import annotations
