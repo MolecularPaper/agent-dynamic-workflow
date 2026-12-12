@@ -346,8 +346,12 @@
         if (S.route !== screen()) { history.replaceState(null, "", "#/" + screen()); parseRoute(); }
         const route = screen();
         if (live) {  // on every screen: the top bar's runtime mark reads the health in it
-          if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
-          S.overview = await api("/api/overview");
+          // A failing run scan (the messenger's REST calls) is reported but does not stop the screen's own data:
+          // the settings screen must still show the form the operator fixes the messenger in.
+          try {
+            if (S.refresh) { S.refresh = false; await api("/api/runs/refresh", {}); }
+            S.overview = await api("/api/overview");
+          } catch (e) { S.error = e.message; }
         }
         // Keep the run the request was for: a slow detail response (first load fetches the history)
         // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
@@ -416,7 +420,7 @@
     const r = S.app.runtime, h = S.overview && S.overview.health;
     if (r.state === "starting" || r.state === "stopping") return "transition";
     if (r.state === "error") return "fault";
-    if (!r.running) return "";
+    if (!r.running || !S.overview) return "";  // no health read yet: no meaning, rather than a normal green
     if (h && h.live && h.errors.length) return "fault";
     if (h && (h.pauses || []).length) return "abnormal";
     return "normal";
