@@ -12,6 +12,7 @@ from the built file.
 from __future__ import annotations
 
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from src.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdk
 from src.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/desktop-build.yml"
 
 
 def _nothing(_name: str) -> None:
@@ -143,7 +145,7 @@ def test_the_desktop_status_reports_which_sdks_this_process_really_imports(tmp_p
 
 
 def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/desktop-build.yml").read_text(encoding="utf-8"))
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["build"]["steps"]
     runs = [s["run"] for s in steps if isinstance(s.get("run"), str)]
     sync = [run for run in runs if run.startswith("uv sync")]
@@ -157,3 +159,11 @@ def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk(
     for run in smoke:
         failure_branch = run.split('"claude_agent_sdk": *true', 1)[1].splitlines()[0]
         assert "||" in failure_branch and "cat app.log" in failure_branch and "exit 1" in failure_branch
+
+
+def test_release_workflow_run_title_carries_the_project_version():
+    # run-name is evaluated before any job starts and cannot read pyproject.toml, so the workflow repeats the
+    # version: a version bump that leaves the workflow behind fails here instead of mislabelling the builds
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert workflow["run-name"] == f"{workflow['name']} v{version}"
