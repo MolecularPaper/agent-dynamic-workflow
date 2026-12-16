@@ -24,6 +24,8 @@
 | R20 | proc(5) 매뉴얼(`/proc/<pid>/environ`) — https://man7.org/linux/man-pages/man5/proc.5.html | 07 |
 | R21 | Python `os.chmod` 문서(Windows에서는 읽기 전용 플래그만 변경) — https://docs.python.org/3/library/os.html#os.chmod | 08 |
 | R22 | IEC 60073:2002 Basic and safety principles for man-machine interface, marking and identification - Coding principles for indicators and actuators(제6판, 2002-05-22. 색의 의미 표 2, 화면 표시 4.2.1.2, 점멸 4.2.3, 정지 조작기 색 5.2.1.2) — https://webstore.iec.ch/en/publication/587 . 교차 확인: ABB Training Manual No. 1 Pilot Devices 101 — https://library.e.abb.com/public/3353c204b10b3c12852575d200666f58/1SXU150185X0201.pdf | 09, `resources/dashboard.html` |
+| R23 | GitHub Actions 문서: Workflow syntax의 `run-name`(실행 목록에 표시되는 실행 제목) — https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax , Contexts의 Context availability 표(`run-name`은 `github`, `inputs`, `vars` 컨텍스트만 참조) — https://docs.github.com/en/actions/reference/workflows-and-actions/contexts , REST API endpoints for workflow runs(실행 제목을 수정하는 엔드포인트가 목록에 없음) — https://docs.github.com/en/rest/actions/workflow-runs | 09, `.github/workflows/desktop-build.yml` |
 
 - 비고: 이 개발 환경에서는 메신저 공식 문서 도메인(discord.com, api.slack.com, docs.slack.dev, core.telegram.org)을 직접 조회할 수 없었다. R3~R5·R17~R19는 웹 검색 결과로 확인한 내용이며, R4는 비공식 자료이다. 운영 전에 원문을 다시 확인하는 것을 권장한다.
 - 비고: R22는 IEC 웹스토어에서 판과 발행일을 확인했고(2026-12-12), 본문은 IEC의 공식 판매본이 아니라 제3자 사이트에 게시된 사본으로 확인한 뒤 ABB 자료의 표시등 색 의미와 대조했다.
+- 비고: R23은 2026-12-16에 조회했다. 조회 도구가 돌려준 사본의 저장일은 Workflow syntax 2026-12-03, Contexts 2026-12-04, REST API 2026-11-01이다.
