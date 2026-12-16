@@ -45,9 +45,9 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
    프로젝트를 열면 프로그램이 `.adw/config.yaml`과 `.adw/org/registry.yaml`을 생성한다(이미 있으면 그대로 둔다).
    설정 화면의 '메신저' 메뉴에서 `messenger.discord.guild_id`에 서버 id를 입력하고 저장한다.
 4. **API 키·토큰**: 환경 변수(`ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` 또는 `GITLAB_TOKEN`)로 두거나, 설정 화면의 'API 키·토큰'에 저장한다([설정 문서 3절·4절](docs/design/08-configuration.md)). 키는 채팅이나 설정 파일에 쓰지 않는다.
-5. **런타임 시작과 run 시작**: 개요 화면의 '프로그램' 패널에서 런타임을 시작한다.
+5. **런타임 시작과 run 시작**: 화면 상단 막대에서 실행 방식을 선택하고 '시작'을 눌러 런타임을 시작한다.
    모델 화면의 '모델 배정 점검'으로 모델 배정과 성능 서열을 확인한다.
-   run은 Discord `#adw-control`의 `/adw run base:main instruction:"..."` 또는 개요 화면의 '새 run 시작'으로 시작한다.
+   run은 Discord `#adw-control`의 `/adw run base:main instruction:"..."` 또는 실행 화면의 '새 run'으로 시작한다.
 6. **재개·취소·예산**: [운영 문서 4절·7절](docs/design/09-operations.md).
 
 ### 실행 옵션과 단일 실행 파일

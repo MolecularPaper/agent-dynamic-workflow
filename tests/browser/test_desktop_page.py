@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from types import SimpleNamespace
 
@@ -20,7 +19,7 @@ async def open_settings(page, group: str, selector: str) -> None:
 
 async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.goto(desktop.url)
-    await page.wait_for_selector("text=선택되지 않음")
+    await page.wait_for_selector("#open-form")
     # open a repository through the folder browser (no native dialog outside pywebview)
     await page.fill("#app-project-path", str(desktop.root))
     await page.click("#app-pick")
@@ -33,10 +32,11 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.wait_for_selector("text=새로 만들었습니다")  # .adw/config.yaml + registry were created
     assert (desktop.alpha / CONFIG_PATH).exists()
 
-    # settings: edit fields of several types, add a provider, save, reload shows the saved values
-    # (the form shows one menu entry at a time; edits made under one entry are kept while another is open)
-    await page.click("a[href='#/settings']")
+    # settings, the screen an open project without a runtime lands on: edit fields of several types, add a
+    # provider, save, reload shows the saved values (the form shows one menu entry at a time; edits made under one
+    # entry are kept while another is open)
     await page.wait_for_selector("#settings-save")
+    assert await page.evaluate("location.hash") == "#/settings"
     await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     await page.fill("#f-messenger-discord-guild_id", "123456789012345678")  # > 2^53: must survive as a string
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
@@ -50,7 +50,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-deepseek-base_url")
     await page.fill("#prov-deepseek-base_url", "https://api.deepseek.com")
-    assert "5건 변경" in await page.inner_text("#settings-save")
+    assert await page.inner_text("#settings-save .n") == "5"
     await page.click("#settings-save")
     await page.wait_for_selector(".msg.ok:has-text('saved')")
     await page.wait_for_function("document.querySelector('#f-models-strategy').value === 'quality_first'")
@@ -86,59 +86,67 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.click("[data-secret-save='DEEPSEEK_API_KEY']")
     await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY saved')")
     row = page.locator(".secret-row:has(code:text-is('DEEPSEEK_API_KEY'))")
-    assert re.search(r"저장됨 …cdef", await row.locator(".chip.ok").inner_text())
+    assert re.search(r"저장됨 …cdef", await row.locator(".chip.normal").inner_text())
     assert await row.locator("input").input_value() == ""
     assert "sk-deepseek-0123456789abcdef" not in await page.content()
     assert desktop.ctl.secrets.load() == {"DEEPSEEK_API_KEY": "sk-deepseek-0123456789abcdef"}
 
-    # runtime: start in observe mode, the run page appears, stop returns to the setup panel
-    await page.click("a[href='#/overview']")
-    await page.wait_for_selector("#rt-start")
+    # runtime: started in observe mode from the top bar, the run screen opens once it runs; a stop returns to the
+    # settings
     await page.select_option("#rt-mode", "observe")
     await page.click("#rt-start")
-    await page.wait_for_selector("text=관찰 전용", timeout=15000)
-    await page.wait_for_selector("#start-form", timeout=15000)
-    assert "alpha" in await page.inner_text("#hdr-project")
+    await page.wait_for_selector("#rt-state:has-text('관찰 전용')", timeout=15000)
+    await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
+    await page.wait_for_selector("#runs-new")
+    assert await page.inner_text("#hdr-project") == "alpha"
     await page.click("#rt-stop")
-    await page.wait_for_selector("#rt-start")
-    assert await page.locator("#start-form").count() == 0
+    await page.wait_for_selector("#rt-start", timeout=15000)
+    await page.wait_for_function("location.hash === '#/settings'")
+    assert await page.locator("#runs-new").count() == 0
 
 
-async def test_runtime_screens_are_in_the_menu_only_while_a_runtime_is_running(page, desktop):
-    """Without a runtime the run, org and model screens have nothing to show: their menu entries are hidden and
-    their addresses lead to the overview."""
+async def test_the_menu_appears_with_a_project_and_runtime_screens_while_a_runtime_runs(page, desktop):
+    """Before a project is open the page is the project picker alone: no top bar, no menu and no error of the
+    settings endpoints (which answer 409 without a project). With a project the menu holds the settings; the run,
+    org and model screens have nothing to show without a runtime, so they join the menu only while one runs and
+    their addresses (and the removed overview's) lead to the screen the state calls for."""
     await page.goto(desktop.url + "#/models")
-    await page.wait_for_selector("#app-project-path")  # the overview's panel instead of an empty model screen
-    await page.wait_for_function("location.hash === '#/overview'")
-    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+    await page.wait_for_selector("#open-form")
+    assert await page.inner_html("#top") == "" and await page.locator("#nav").count() == 0
+    assert "no project is open" not in await page.inner_text("body")
     await open_project(page, desktop.alpha)
-    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+    await page.wait_for_function("location.hash === '#/settings'")
+    assert await page.locator("#nav a").all_inner_texts() == ["설정"]
 
     await page.select_option("#rt-mode", "observe")
     await page.click("#rt-start")
-    await page.wait_for_selector("#start-form", timeout=15000)
-    assert await page.locator("#nav a").all_inner_texts() == ["개요", "실행", "조직", "모델", "설정"]
+    await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
+    assert await page.locator("#nav a").all_inner_texts() == ["실행", "조직", "모델", "설정"]
+    await page.evaluate("() => { location.hash = '#/overview'; }")
+    await page.wait_for_function("location.hash === '#/runs'")
     await page.click("a[href='#/org']")
-    await page.wait_for_selector(".tree")
+    await page.wait_for_selector(".org .division")
 
-    await desktop.ctl.stop_runtime()  # stopped while the org screen is open: the next poll shows the overview
+    await desktop.ctl.stop_runtime()  # stopped while the org screen is open: the next poll shows the settings
     await page.wait_for_selector("#rt-start", timeout=15000)
-    assert await page.evaluate("location.hash") == "#/overview"
-    assert await page.locator("#nav a").all_inner_texts() == ["개요", "설정"]
+    await page.wait_for_function("location.hash === '#/settings'")
+    assert await page.locator("#nav a").all_inner_texts() == ["설정"]
 
 
 async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field(page, desktop):
     await page.goto(desktop.url)
-    await page.wait_for_selector("#app-project-path")
+    await page.wait_for_selector("#open-form")
     await open_project(page, desktop.alpha)
-    await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
     entries = await page.locator(".side a").evaluate_all("(els) => els.map((el) => el.getAttribute('href').split('/').pop())")
     assert entries[0] == "general" and entries[-1] == "secrets"
     assert {"messenger", "models", "workflow", "git", "tools", "rules", "logging"} <= set(entries)
     # The form is loaded once: another entry is drawn from it without a request. A response that redraws the
     # form a moment later would discard what the operator has started to type (the name of a new provider).
+    await page.click("#rt-state")  # the refresh switch is in the runtime panel
     await page.uncheck("#auto")  # no periodic refresh while the requests are counted
+    await page.keyboard.press("Escape")
+    await page.wait_for_load_state("networkidle")  # the panel's own load has finished
     reloads: list[str] = []
     page.on("request", lambda request: reloads.append(request.url) if request.url.endswith("/api/settings") else None)
 
@@ -170,7 +178,7 @@ async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field
     await page.click(".side a[href='#/settings/git']")
     await page.wait_for_selector("#f-git-remote")
     assert await page.input_value("#settings-search") == ""
-    assert "1건 변경" in await page.inner_text("#settings-save")
+    assert await page.inner_text("#settings-save .n") == "1"
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.input_value("#f-workflow-budget_usd") == "33"
 
@@ -182,30 +190,27 @@ async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field
 
 
 async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, desktop):
-    """A label that needs an explanation shows it while the pointer is on it, also after the automatic refresh
-    has redrawn the page; the page body carries no explanatory text."""
-    tooltip = "(selector) => getComputedStyle(document.querySelector(selector), '::after').content"
-    mode = "label:has(#rt-mode) .tip"
+    """An element that needs an explanation shows it in the tooltip box while the pointer is on it, also after the
+    automatic refresh has redrawn the page; the page body carries no explanatory text."""
     await page.goto(desktop.url)
-    await page.wait_for_selector("#app-project-path")
+    await page.wait_for_selector("#open-form")
     await open_project(page, desktop.alpha)
     assert await page.locator("#rt-mode option").all_inner_texts() == ["에이전트 실행", "관찰 전용"]
-    assert await page.evaluate(tooltip, mode) == "none"
-    await page.hover(mode)
-    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
-    await page.evaluate("""() => { window.redrawn = 0;
-        new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
-    await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
-    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.evaluate(tooltip, mode)
+    assert await page.is_hidden("#tipbox")
+    await page.hover("label.mode")
+    await page.wait_for_selector("#tipbox:not([hidden])")
+    assert "관찰 전용: 메신저 이력과 git만 읽으며" in await page.inner_text("#tipbox")
 
-    await page.click("a[href='#/settings']")
-    await page.wait_for_selector("#settings-save")
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.locator(".fields label small").count() == 0
     budget = "label[for='f-workflow-budget_usd'] .tip"
     assert await page.get_attribute(budget, "data-tip") == "초과 시 Director가 사용자 승인을 요청한다"
     await page.hover(budget)
-    assert "초과 시 Director가" in await page.evaluate(tooltip, budget)
+    await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('초과 시 Director가')")
+    await page.evaluate("""() => { window.redrawn = 0;
+        new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
+    await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
+    assert await page.is_visible("#tipbox") and "초과 시 Director가" in await page.inner_text("#tipbox")
     assert await page.locator("label[for='f-workflow-max_agent_turns'] .tip").count() == 0  # nothing to explain
 
 
@@ -213,9 +218,8 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     """Edits made for project A must neither show in project B's form nor be written to B's file
     (regression: the provider table used to be replaced wholesale, deleting B's own providers)."""
     await page.goto(desktop.url)
-    await page.wait_for_selector("#app-project-path")
+    await page.wait_for_selector("#open-form")
     await open_project(page, desktop.alpha)
-    await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
     await open_settings(page, "workflow", "#f-workflow-max_rejects")
     assert await page.input_value("#f-workflow-max_rejects") == "2"
@@ -224,12 +228,10 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
     await page.fill("#prov-new-name", "alphallm")
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-alphallm-base_url")
-    assert "2건 변경" in await page.inner_text("#settings-save")
+    assert await page.inner_text("#settings-save .n") == "2"
 
     await open_project(page, desktop.bravo)
-    await page.click("a[href='#/settings']")
-    await page.wait_for_selector("#settings-save")
-    await page.wait_for_function("document.body.innerText.includes('bravo/.adw/config.yaml')")
+    await page.wait_for_function("document.querySelector('#settings-save').dataset.tip.includes('bravo/.adw/config.yaml')")
     await open_settings(page, "models", "table.prov")
     providers = await page.locator("table.prov tbody tr td:first-child code").all_inner_texts()
     assert "bravo_llm" in providers and "alphallm" not in providers
@@ -251,9 +253,8 @@ async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, 
     """`#/runs/100%` used to stop the first render with 'URI malformed'; a provider called `constructor`
     used to be reported as existing (an inherited Object property)."""
     await page.goto(desktop.url + "#/runs/100%")
-    await page.wait_for_selector("#app-project-path")
+    await page.wait_for_selector("#open-form")
     await open_project(page, desktop.alpha)
-    await page.click("a[href='#/settings']")
     await page.wait_for_selector("#settings-save")
     await open_settings(page, "models", "#prov-new-name")
     await page.fill("#prov-new-name", "constructor")
@@ -264,17 +265,18 @@ async def test_page_survives_a_malformed_hash_and_reserved_provider_names(page, 
 
 async def test_model_screen_checks_the_assignment_and_adds_listed_models_to_the_catalog(page, desktop):
     """The two buttons of the model screen: the check shows why the organization cannot be staffed or what it
-    assigned, and the sync asks before it rewrites the operator's catalog file."""
+    assigned, and the sync asks in a popup of the page before it rewrites the operator's catalog file."""
     await page.goto(desktop.url)
-    await page.wait_for_selector("#app-project-path")
+    await page.wait_for_selector("#open-form")
     await open_project(page, desktop.alpha)
     await page.select_option("#rt-mode", "observe")
     await page.click("#rt-start")
-    await page.wait_for_selector("#start-form", timeout=15000)
+    await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
     await page.click("a[href='#/models']")
     await page.wait_for_selector("#models-check")
     await page.click("#models-check")
     await page.wait_for_selector("#models-check-result.err:has-text('배정 불가')")  # no API key: no provider
+    await page.keyboard.press("Escape")
 
     async def listed() -> list[str]:
         return ["claude-opus-5-5", "new-<b>model</b>"]  # the first one is in the packaged catalog
@@ -284,22 +286,45 @@ async def test_model_screen_checks_the_assignment_and_adds_listed_models_to_the_
     runtime.executor.providers = {"anthropic": SimpleNamespace(list_models=listed)}
     await page.click("#models-check")
     await page.wait_for_selector("#models-check-result.ok:has-text('계층 위반 없음')")
-    assert "div:engineering -> claude-opus-5-5" in await page.inner_text("main")
+    assert "div:engineering -> claude-opus-5-5" in await page.inner_text("#layer")
+    await page.keyboard.press("Escape")
 
     catalog = desktop.alpha / MODELS_PATH
-    await page.click("#models-sync")  # Playwright dismisses the confirmation: nothing is requested or written
-    assert await page.locator("#models-sync-result").count() == 0 and not catalog.exists()
-    page.once("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
     await page.click("#models-sync")
+    await page.click("#confirm-cancel")  # declined: nothing is requested or written
+    assert await page.locator("#models-sync-result").count() == 0 and not catalog.exists()
+    await page.click("#models-sync")
+    await page.click("#confirm-ok")
     await page.wait_for_selector("#models-sync-result:has-text('모델 1개를 추가했습니다')")
-    assert "new-<b>model</b> (anthropic)" in await page.inner_text("main")  # shown as text, not as markup
+    assert "new-<b>model</b> (anthropic)" in await page.inner_text("#layer")  # shown as text, not as markup
     assert yaml.safe_load(catalog.read_text(encoding="utf-8")) == {
         "models": [{"id": "new-<b>model</b>", "provider": "anthropic", "performance_score": None}]}
-    assert await page.locator("#models-check-result").count() == 1  # the check's answer stays beside the sync's
 
+    await page.keyboard.press("Escape")
     await page.click("a[href='#/org']")  # the answers describe this visit of the screen: they go with it
-    await page.wait_for_selector(".tree")
+    await page.wait_for_selector(".org .division")
     await page.click("a[href='#/models']")
     await page.wait_for_selector("#models-check")
     assert await page.locator("#models-check-result").count() == 0
     assert await page.locator("#models-sync-result").count() == 0
+
+
+async def test_every_corner_is_square_and_the_background_follows_the_color_scheme(page, desktop):
+    """No element has rounded corners, on the picker, a settings form and a popup; the page is white in the light
+    scheme and black in the dark one (the operating system's choice, prefers-color-scheme)."""
+    rounded = """() => [...document.querySelectorAll('*')].filter((el) => { const c = getComputedStyle(el);
+        return [c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomLeftRadius, c.borderBottomRightRadius]
+          .some((r) => r !== '0px'); }).map((el) => el.tagName + (el.id ? '#' + el.id : ''))"""
+    background = "getComputedStyle(document.body).backgroundColor"
+    await page.emulate_media(color_scheme="light")
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#open-form")
+    assert await page.evaluate(background) == "rgb(255, 255, 255)"
+    assert await page.evaluate(rounded) == []
+    await open_project(page, desktop.alpha)
+    await open_settings(page, "models", "table.prov")
+    await page.click("#hdr-project")
+    await page.wait_for_selector("#layer .dialog")
+    assert await page.evaluate(rounded) == []
+    await page.emulate_media(color_scheme="dark")
+    assert await page.evaluate(background) == "rgb(0, 0, 0)"
