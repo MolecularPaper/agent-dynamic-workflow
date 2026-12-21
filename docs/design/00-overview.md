@@ -59,6 +59,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 영역 | 경로 |
 |---|---|
 | 공통 예외 | `src/errors.py` (`SetupError`; 사용하는 모듈이 `src.errors`에서 직접 import한다) |
+| 오류 문구 | `src/explain.py` (`validation_problems`: pydantic 검증 오류를 화면에 표시할 한국어 문장으로 변환, `explain_read_failure`: 파일을 읽지 못한 이유를 파일 내용 없이 설명) |
 | 시각 표기 | `src/clock.py` (`utc_now`, `utc_iso`: 메시지 이력, trace, 대시보드에 기록하는 UTC ISO 8601 문자열) |
 | 설정 모델 | `src/config.py` (pydantic 설정 모델, 설정 파일의 경로 상수, `tools.sandbox.kind`와 `messenger.type`의 값 상수) |
 | 경로·비밀값 변수 이름 | `src/paths.py`(`adw_home`: `$ADW_HOME`, `bundled_claude_cli`: SDK에 포함된 Claude Code CLI의 경로, 명령 이름 상수 `CLAUDE_COMMAND`), `src/secret_names.py`(비밀값 저장소가 허용하는 변수 이름의 단어 `SECRET_HINTS`, 명령 실행 환경에서 제거하는 변수의 판정 `is_scrubbed`) |
