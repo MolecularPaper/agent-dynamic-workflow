@@ -87,17 +87,20 @@ def test_router_acting_division_manager_uses_management_model():
 def test_router_rejects_non_claude_management_model():
     cat = catalog()
     cat.add(ModelInfo(id="other", provider="openai", performance_score=99))
-    with pytest.raises(SetupError, match="not by Claude"):
+    with pytest.raises(SetupError, match="Claude 모델이 아닙니다"):
         ModelRouter(cat, {"anthropic", "openai"}, "other")
-    with pytest.raises(SetupError, match="not in the catalog"):
+    with pytest.raises(SetupError, match="모델 목록에 없습니다") as unknown:
         ModelRouter(cat, {"anthropic"}, "claude-typo")
+    # the message names what can be entered instead: the scored models of the Claude providers, and no other
+    claude = ", ".join(m.id for m in cat.all() if m.provider == "anthropic" and m.performance_score is not None)
+    assert claude and f"다음 가운데 하나를 적으세요: {claude}." in str(unknown.value)
 
 
 def test_router_checks_the_provider_kind_not_its_name():
     """A provider *named* anthropic but configured as an OpenAI-compatible endpoint is not Claude: the
     Management tier must not silently run on another vendor because of a provider name."""
     cat = catalog()
-    with pytest.raises(SetupError, match="kind openai_compat"):
+    with pytest.raises(SetupError, match="종류 openai_compat"):
         ModelRouter(cat, {"anthropic"}, "claude-opus-5", provider_kinds={"anthropic": "openai_compat"})
     # the Claude Code login is Claude too, whatever the provider is called
     cat.add(ModelInfo(id="claude-via-cli", provider="cli", performance_score=95))

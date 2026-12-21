@@ -54,7 +54,7 @@ def test_the_router_takes_the_management_model_and_the_provider_kinds_from_the_c
     assert router.available == {"anthropic"}
     assert (router.management_model, router.strategy) == (cfg.models.management_model, cfg.models.strategy)
     cfg.models.providers["anthropic"] = ProviderConfig(kind="openai_compat", base_url="http://localhost:1/v1")
-    with pytest.raises(SetupError, match="models.management_model"):  # the configured kind is not a Claude provider
+    with pytest.raises(SetupError, match="Claude 모델이 아닙니다"):  # the configured kind is not a Claude provider
         build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
 
 
@@ -62,7 +62,7 @@ def test_a_management_model_the_catalog_does_not_list_is_a_setup_error(tmp_path,
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     cfg = _config(tmp_path)
     cfg.models.management_model = "claude-typo"
-    message = "models.management_model: model claude-typo is not in the catalog"
+    message = r"'Management 모델'에 적은 모델\(claude-typo\)이 모델 목록에 없습니다"
     with pytest.raises(SetupError, match=message):
         build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
     for serve in (True, False):  # the observing runtime reads the same configuration
