@@ -13,7 +13,7 @@ from aiohttp import web
 
 from src.config import CONFIG_PATH
 from src.dashboard.context import DashboardContext
-from src.dashboard.jsonapi import json_object
+from src.dashboard.jsonapi import error_text, json_object
 from src.desktop.controller import OBSERVE, RUNNING, SERVE, STOPPED
 
 
@@ -39,8 +39,8 @@ class AppRoutes:
 
     def _controller(self):
         if self._context.controller is None:
-            raise web.HTTPConflict(text='{"error": "not the desktop application: the project and the runtime of '
-                                        'this server are fixed"}',
+            raise web.HTTPConflict(text=error_text("이 화면에서는 프로젝트와 런타임을 변경할 수 없습니다. 데스크톱 프로그램 "
+                                                   "adw-desktop의 화면에서 변경하세요."),
                                    content_type="application/json")
         return self._context.controller
 
