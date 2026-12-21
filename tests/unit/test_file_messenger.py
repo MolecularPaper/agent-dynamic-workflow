@@ -140,12 +140,12 @@ async def test_one_serving_process_per_ledger(tmp_path):
     first = FileMessenger(tmp_path / "ledger")
     await first.observe()
     second = FileMessenger(tmp_path / "ledger")
-    with pytest.raises(SetupError, match="another ADW process"):
+    with pytest.raises(SetupError, match="다른 ADW 프로그램이 이 메시지 이력 폴더를 사용 중"):
         await second.observe()
     observer = FileMessenger(tmp_path / "ledger", exclusive=False)
     await observer.observe()
     assert await observer.history("r1") == []  # reading beside the serving process is fine
-    with pytest.raises(SetupError, match="another process serves this ledger"):
+    with pytest.raises(SetupError, match="그 프로그램의 화면에서 조작하세요"):
         await observer.post(env())  # a post from a second process would never reach the serving runtime
     await first.close()
     await observer.post(env())  # the serving process is gone: a cancel from an observing process works

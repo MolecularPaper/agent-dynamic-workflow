@@ -134,8 +134,8 @@ def _take_lock(directory: Path) -> int | None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         os.close(fd)
-        raise SetupError(f"another ADW process serves the ledger {directory} ({LOCK_NAME} is held); stop it "
-                         "first, or use its dashboard") from exc
+        raise SetupError(f"다른 ADW 프로그램이 이 메시지 이력 폴더를 사용 중입니다({directory}). 그 프로그램을 종료한 뒤 "
+                         "다시 시작하거나 그 프로그램의 화면을 사용하세요.") from exc
     return fd
 
 
@@ -258,7 +258,8 @@ class FileMessenger(InMemoryMessenger):
             await self._load_locked(run)
             if not self.serving:
                 if _locked_elsewhere(self.ledger_dir):
-                    raise SetupError("another process serves this ledger: post through its dashboard")
+                    raise SetupError("다른 ADW 프로그램이 이 메시지 이력 폴더를 사용 중입니다. 그 프로그램의 화면에서 "
+                                     "조작하세요.")
                 # No process holds the lock, so this post is the only writer: a torn last line (a crash in the
                 # middle of a write) is cut back now, or the new record would land behind those bytes and merge
                 # with them into one unparseable line. A reader never does this (the tail may be an append in
