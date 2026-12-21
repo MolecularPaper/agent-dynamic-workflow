@@ -186,7 +186,7 @@ def test_the_default_management_model_is_a_packaged_claude_model():
     from src.llm.catalog import ModelCatalog
 
     default = AdwConfig().models.management_model
-    assert default == "claude-opus-5-5"  # user decision, docs/design/open-questions.md #1
+    assert default == "claude-opus-5-5"  # user decision, 2026-09-25
     info = ModelCatalog.load().get(default)
     assert info.provider == "anthropic"
     ModelRouter(ModelCatalog.load(), {"anthropic"}, default)
