@@ -462,3 +462,29 @@ async def test_browser_mode_stops_the_runtime_and_the_server_on_sigterm(monkeypa
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(serving, 5)
     assert stopped == ["runtime", "server"]
+
+
+async def test_a_token_typed_into_the_name_field_is_refused_without_being_shown(tmp_path, monkeypatch, repo):
+    """The field holds the *name* of the variable. A token pasted there is refused; the answer says in Korean
+    where the value goes and repeats the token neither in the message nor at the field."""
+    token = "not-a-real-token.pasted-into-the-name-field.0123456789"  # shaped like no real credential
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        cfg = (await d.client.get("/api/settings")).json()["config"]
+        before = (repo / CONFIG_PATH).read_text(encoding="utf-8")
+        cfg["messenger"]["discord"]["token_env"] = token
+        cfg["models"]["providers"]["anthropic"]["api_key_env"] = "sk-fake-0123456789abcdef"
+        res = await d.client.post("/api/settings", json={"config": cfg})
+        assert res.status_code == 400 and token not in res.text and "sk-fake" not in res.text
+        errors = {e["loc"]: e["msg"] for e in res.json()["errors"]}
+        assert set(errors) == {"messenger.discord.token_env", "models.providers.anthropic.api_key_env"}
+        for message in errors.values():
+            assert message.startswith("변수 이름은 영문 대문자로 시작하고")
+            assert message.endswith("키나 토큰의 값은 이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력하세요.")
+        # the notice names the items as the form labels them
+        assert "'봇 토큰 환경 변수 이름' 항목: " in res.json()["error"]
+        assert "프로바이더 anthropic의 'API 키 환경 변수' 항목: " in res.json()["error"]
+        assert (repo / CONFIG_PATH).read_text(encoding="utf-8") == before
+        # the same value sent as the name of a secret is not echoed either
+        res = await d.client.post("/api/secrets", json={"name": token, "value": "x"})
+        assert res.status_code == 400 and token not in res.text and "DISCORD_BOT_TOKEN" in res.json()["error"]
