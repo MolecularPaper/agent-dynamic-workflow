@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from src.domain.envelope import MsgType
 from src.domain.work import RunView, depth
+from src.markdown import title_of
 
-_DIRECTIVE_CHARS = 500  # characters of the directive the document quotes
+_DIRECTIVE_CHARS = 500  # characters of the directive's title the document quotes
 _RECENT_NOTES = 10  # newest STATUS records the document lists
 
 
@@ -18,7 +19,8 @@ def render_status(view: RunView) -> str:
     lines = [
         f"# ADW run `{run}`",
         f"- Base branch: `{directive.payload.get('base_branch')}`",
-        f"- Directive: {directive.payload.get('instruction', '')[:_DIRECTIVE_CHARS]}",
+        # one line: the instruction is Markdown, and its headings and lists would mix with this document's own
+        f"- Directive: {title_of(str(directive.payload.get('instruction', '')))[:_DIRECTIVE_CHARS]}",
         f"- Messages: {len(view.envelopes)} · Tokens in/out: {usage.input_tokens}/{usage.output_tokens} · "
         f"Cost: ${usage.usd:.4f}",
         f"- State: {'cancelled' if view.cancelled else 'finished' if view.finished else 'in progress'}",
