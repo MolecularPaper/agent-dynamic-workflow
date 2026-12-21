@@ -15,7 +15,7 @@
 `dashboard` 섹션(`enabled`, `host`, `port`, `allowed_hosts`, `token_env`)은 CLI와 함께 삭제했다(2026-12-09).
 기존 파일에 이 섹션이 남아 있으면 모르는 키로 경고한 뒤 무시하며, 설정 화면에서 저장하면 파일에서 삭제된다.
 대시보드의 주소는 `127.0.0.1`로 고정이고 포트는 `adw-desktop --port`로 지정한다(09 문서 7절·8절).
-`checks` 섹션(`commands`, `gate`, `max_fix_rounds`)은 삭제했다(사용자 결정, 2026-12-10, `open-questions.md` 2절 11번).
+`checks` 섹션(`commands`, `gate`, `max_fix_rounds`)은 삭제했다(사용자 결정, 2026-12-10).
 최종 검증 명령은 설정 항목이 아니며, Director가 작업 분배 계획에서 `tools.allowed_commands` 범위 안의 명령으로 정한다(03 문서 7절).
 기존 파일의 `checks` 섹션도 모르는 키로 경고한 뒤 무시하므로, 그 섹션에 적은 명령은 실행되지 않는다.
 
@@ -69,7 +69,7 @@
 | `logging.trace_dir` | 없음 | 설정하면 run·에이전트별 턴 트레이스 JSONL(`<dir>/<run>/<주소>.jsonl`)을 남긴다(04 문서 1절, 07 문서 1절). 상대 경로는 프로젝트 기준 |
 | `logging.file` / `level` | 없음 / `INFO` | `src.*` 로그를 파일에도 남긴다(비밀값 치환). `level`은 `DEBUG`·`INFO`·`WARNING` |
 
-- Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다(`open-questions.md` 1번). `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처 R1). `claude-opus-5`나 `claude-fable-5-1`로 바꿀 수 있다.
+- Management 기본 모델은 `claude-opus-5-5`이다. 2026-09-25 사용자 결정에 따른 것이다. `claude-opus-5`(입력 $5, 출력 $25/MTok)보다 저렴하다(입력 $4, 출력 $20/MTok, 출처: [Anthropic 가격 문서](https://platform.claude.com/docs/en/about-claude/pricing), 2026-12-21 조회). `claude-opus-5`, `claude-fable-5-1`, `claude-fable-5-2`로 바꿀 수 있다.
 
 ## 3. 환경 변수
 | 변수 | 용도 |
@@ -86,13 +86,13 @@
 ## 4. 대시보드에서 설정과 비밀값 관리
 - 대시보드는 루프백 주소에서만 제공하므로(09 문서 7절) 설정과 비밀값의 쓰기(`POST /api/settings`, `POST /api/secrets`)는 데스크톱 프로그램을 실행한 기기에서만 가능하다.
 - 설정 화면(`#/settings`)은 `AdwConfig`의 JSON 스키마에서 폼을 만든다(`src/dashboard/settings.py::form_sections`). 모든 항목(메신저, 모델·프로바이더, 워크플로우, git, 도구·샌드박스, 규칙, 로깅)을 편집할 수 있고, '설정 저장'은 폼 전체를 `AdwConfig.model_validate`로 검증한 뒤 `.adw/config.yaml`에 쓴다(`POST /api/settings`). 검증에 실패하면 400과 항목별 오류(`errors[].loc`)를 돌려주고 파일은 바꾸지 않는다. 프로그램이 쓴 파일에는 손으로 적은 주석이 남지 않는다. 기존 파일이 검증에 실패하는 상태이면 폼에는 그 파일의 값을 기본값 위에 병합해 보여 주고(문법이 깨진 경우만 기본값), 저장은 `overwrite: true`가 있어야 받는다(페이지가 확인 대화상자를 띄운다). 검증에 실패한 한 항목을 수정할 때 나머지 값이 기본값으로 바뀌지 않게 하기 위한 것이다.
-  - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처 R14). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
+  - Discord 서버 id처럼 2^53을 넘는 정수는 JSON에서 문자열로 주고받는다. JavaScript의 `Number`는 그 이상을 반올림하기 때문이다(출처: [MDN의 `Number.MAX_SAFE_INTEGER` 문서](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER)). pydantic은 숫자 문자열을 `int` 필드로 읽는다.
   - 기본 프로바이더(anthropic, openai, gemini)는 `AdwConfig.load`가 항상 기본값 위에 병합하므로 삭제할 수 없고, 키가 없으면 쓰이지 않는다. 사용자 정의 프로바이더는 추가·삭제할 수 있다.
   - 저장한 값은 다음 런타임 시작부터 적용된다. 데스크톱 앱에서는 '재시작' 버튼으로 곧바로 적용한다.
 - 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다. 같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`src.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`). 이름은 대문자·숫자·`_`이고 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다. 설정 API로 프로바이더의 `api_key_env`를 `LD_PRELOAD`나 `PATH`로 바꿔도 저장할 수 없다. 이 네 단어는 `tools/shell.py::scrubbed_env`가 Worker 명령과 docker의 환경에서 제거하는 단어이므로(`shell.py`가 같은 상수를 임포트한다), 저장된 값이 그 프로세스에 전달되지 않는다. git은 자격 증명 도우미가 토큰 환경 변수를 읽을 수 있어 환경 전체로 실행된다(`gitops/service.py`). 조회(`GET /api/secrets`)는 설정 여부, 출처(`store`: 이 파일, `environment`: 프로세스 환경), 12자 이상인 값의 마지막 4자만 돌려주고 값은 돌려주지 않는다.
   - 같은 이름의 환경 변수가 이미 있어도 파일에 저장한 값이 우선한다(대시보드가 '저장됨'으로 표시하는 값이 실제로 쓰이는 값이다). 환경 변수 값으로 돌아가려면 저장된 값을 삭제한다. 삭제는 프로세스가 시작할 때 덮어쓰기 전에 기억해 둔 값을 되돌린다. 파일이 손상되어 읽을 수 없으면 데스크톱 앱은 화면 상단의 오류 알림과 'API 키·토큰'에 표시한 채 계속 실행된다. 그 화면의 '깨진 파일 치우기'(`POST /api/secrets {reset: true}`)가 파일을 `secrets.yaml.broken-<시각>`으로 옮겨 빈 저장소로 계속하게 하며, 밖에서 파일을 수정하면 다음 상태 조회에서 다시 읽어 반영한다.
   - 손으로 편집한 파일에서 이름이 비밀값 규칙(`KEY`·`TOKEN`·`SECRET`·`PASSWORD` 포함, 대문자·숫자·`_`)에 맞지 않는 항목(`PATH`, `LD_PRELOAD` 등)은 내보내지 않고 다음 저장 때 삭제한다. 값이 따옴표 없는 숫자나 `yes`처럼 문자열이 아닌 항목은 내보내지 않지만 파일에는 그대로 보존하고, 'API 키·토큰' 화면 상단에 그 항목을 표시한다(따옴표를 붙이거나 화면에서 값을 다시 저장하면 해소된다).
-  - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 `os.chmod`가 읽기 전용 플래그만 바꾸고 소유자 전용 권한 비트를 적용하지 못하므로(출처 R21) 사용자 프로필 폴더의 ACL에 의존한다.
+  - 파일은 소유자만 읽을 수 있는 권한(0600)으로 만들지만 평문이다. OS 키체인은 쓰지 않는다. Windows에서는 `os.chmod`가 읽기 전용 플래그만 바꾸고 소유자 전용 권한 비트를 적용하지 못하므로(출처: [Python `os.chmod` 문서](https://docs.python.org/3/library/os.html#os.chmod)) 사용자 프로필 폴더의 ACL에 의존한다.
   - 실행 중인 런타임의 LLM 프로바이더 목록은 시작 시점에 만들어지므로, 키를 새로 저장한 뒤에는 런타임을 재시작해야 그 프로바이더가 쓰인다.
 
 ## 5. Claude Code 구독으로 실행
@@ -107,4 +107,4 @@ models:
 - 설치: `uv sync --extra claude-code`(또는 `pip install -e .[claude-code]`), 그리고 `claude` CLI 로그인. extras 표는 09 문서 1절에 있다.
 - 사용량은 Claude·Claude Code 전체 사용과 한도를 공유한다. 한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
 - `workflow.budget_usd`는 Claude Code가 보고하는 정가 추정 비용으로 계산된다(구독에서는 실제 청구액이 아니다).
-- 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처 R12). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다(`open-questions.md`).
+- 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처: [Claude Agent SDK 개요 문서](https://code.claude.com/docs/en/agent-sdk/overview)). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다.
