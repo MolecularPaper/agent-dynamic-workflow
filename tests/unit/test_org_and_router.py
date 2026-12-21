@@ -190,3 +190,16 @@ def test_the_default_management_model_is_a_packaged_claude_model():
     info = ModelCatalog.load().get(default)
     assert info.provider == "anthropic"
     ModelRouter(ModelCatalog.load(), {"anthropic"}, default)
+
+
+def test_claude_fable_5_2_is_a_packaged_management_model_that_ranks_above_the_others():
+    """The packaged catalog lists it, so naming it as the Management model needs no operator catalog, and
+    every other packaged model stays below it for the lower tiers."""
+    info = catalog().get("claude-fable-5-2")
+    assert info.provider == "anthropic" and info.server_fallbacks and info.supports_effort
+    assert (info.price_in, info.price_out, info.price_cache_read) == (8.0, 40.0, 0.20)
+    assert all(info.performance_score > m.performance_score for m in catalog().all() if m.id != info.id)
+    router = ModelRouter(catalog(), {"anthropic"}, "claude-fable-5-2")
+    org = default_registry()
+    router.assign(org)
+    assert router.validate_hierarchy(org) == []
