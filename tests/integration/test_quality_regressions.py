@@ -95,9 +95,9 @@ async def test_the_dashboard_rejects_non_object_json_bodies_with_400(repo):
     async with _Server(repo) as s:
         for body in ([1, 2], "x", 3):
             res = await s.client.post("/api/settings", json=body)
-            assert res.status_code == 400 and "object" in res.json()["error"], body
+            assert res.status_code == 400 and "JSON 객체" in res.json()["error"], body
         res = await s.client.post("/api/settings", content="{not json", headers={"Content-Type": "application/json"})
-        assert res.status_code == 400 and "invalid JSON" in res.json()["error"]
+        assert res.status_code == 400 and "JSON으로 읽을 수 없습니다" in res.json()["error"]
 
 
 async def test_observe_only_messengers_do_not_process_messages(repo):
