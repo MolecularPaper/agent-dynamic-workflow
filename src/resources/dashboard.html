@@ -215,6 +215,7 @@
   .dialog.danger { border-top-color: var(--red); }
   .dialog h2 { font-size: 15px; }
   .dialog ul { margin: 0; padding-left: 18px; }
+  .dialog.wide { width: min(880px, 100%); }
   .pop { position: fixed; top: 52px; right: 12px; z-index: 30; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 64px); overflow: auto; background: var(--pop); border-top: 3px solid var(--p1); box-shadow: var(--shadow); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .pop .chip { white-space: normal; }
   .pop label { display: flex; gap: 8px; align-items: center; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -223,6 +224,28 @@
   #toast { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: min(520px, calc(100vw - 32px)); }
   #toast .msg { background: var(--pop); box-shadow: var(--shadow); cursor: pointer; animation: rise .16s ease-out; }
   #toast .msg.err { background: var(--pop); }
+
+  /* Markdown: an input box with a write tab and a preview tab, and rendered text. The box is as tall as its lines,
+     up to a share of the window; past that it scrolls. */
+  .md { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; }
+  .md .tabs { border-bottom: 0; }
+  .md .tabs button { padding: 4px 12px; }
+  .md textarea { min-height: 72px; max-height: 55vh; resize: none; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  .md .mdview { min-height: 72px; max-height: 55vh; overflow: auto; padding: 8px 12px; border: 1px solid var(--edge); }
+  .mdview { word-break: break-word; }
+  .mdview > :first-child { margin-top: 0; } .mdview > :last-child { margin-bottom: 0; }
+  .mdview h1, .mdview h2, .mdview h3, .mdview h4, .mdview h5, .mdview h6 { margin: 16px 0 6px; color: var(--fg); font-weight: 600; line-height: 1.4; }
+  .mdview h1 { font-size: 18px; } .mdview h2 { font-size: 16px; } .mdview h3 { font-size: 14px; }
+  .mdview h4, .mdview h5, .mdview h6 { font-size: 13px; }
+  .mdview p, .mdview ul, .mdview ol, .mdview blockquote, .mdview pre, .mdview table { margin: 0 0 10px; }
+  .mdview ul, .mdview ol { padding-left: 22px; }
+  .mdview li > ul, .mdview li > ol { margin-bottom: 0; }
+  .mdview blockquote { padding-left: 10px; border-left: 3px solid var(--edge); color: var(--muted); }
+  .mdview hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+  .mdview pre { max-height: none; white-space: pre; } .mdview pre code { padding: 0; background: transparent; }
+  .mdview table { width: auto; } .mdview th { color: var(--fg); font-weight: 600; font-size: 13px; }
+  .mdview .task-list-item { list-style: none; margin-left: -22px; }
+  .mdview .task-list-item input { margin: 0 6px 2px 0; cursor: default; opacity: 1; }
 
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -262,6 +285,7 @@
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const S = { route: null, run: null, overview: null, detail: null, org: null, models: null, error: null,
               notice: null, typeFilter: "", search: "", drafts: {}, tab: null,
+              md: {},  // Markdown input boxes on their preview tab: draft key -> { text, html } (html null until rendered)
               // desktop app, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
               browse: null, modeChoice: null,
@@ -417,6 +441,7 @@
     keepScroll($("#layer"), () => paint($("#layer"), renderLayer()));
     paint($("#toast"), renderToast());
     document.querySelectorAll(DRAFTABLE).forEach((el) => { const v = S.drafts[draftKey(el)]; if (v !== undefined && el.value !== v) el.value = v; });
+    document.querySelectorAll(".md textarea").forEach(fit);
     keepTip();
     const opened = S.fresh && $("#layer [data-focus]");
     S.fresh = false;
@@ -510,7 +535,7 @@
   function runItem(r) {
     const problems = (r.dead_letters || 0) + (r.errors || 0) + (r.checks_passed === false ? 1 : 0);
     return `<a class="item t-${mark(r.state)}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
-      <span class="ttl">${esc(r.directive || r.run)}</span>
+      <span class="ttl">${esc(r.title || r.run)}</span>
       <span class="sub">${chip(r.state, r.paused_provider)}<span>${short(r.started_at)}</span>${problems ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
   }
   function renderRuns() {
@@ -529,7 +554,7 @@
     if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">DIRECTIVE 없음 · 메시지 ${d.messages}건</p></div>`;
     const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
                   `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""].filter(Boolean).join("\n");
-    const head = `<div class="head"><div class="grow"><h2>${esc(d.directive)}</h2>
+    const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
         <div class="meta">${chip(d.state, d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
       <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
@@ -537,7 +562,7 @@
         <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button></div></div>`;
     const q = d.open_question;
     const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre data-keep-scroll="ask:${esc(d.run)}">${esc(q.summary)}</pre>
-      <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}"><textarea id="answer-text" placeholder="답변"></textarea>
+      <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}">${mdInput("answer-text", "답변", `${d.run}|${q.id}|answer-text`)}
         <label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
         <button class="primary" type="submit">답변</button></form></section>` : "";
     const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("에이전트가 정해진 횟수만큼 시도했지만 처리하지 못한 메시지다. 자동으로는 다시 처리하지 않으므로 '마지막 오류'의 원인을 해결한 뒤 재전달을 누른다.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
@@ -546,10 +571,10 @@
         <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
     const records = (d.escalations || []).length + (d.arbitration_rows || []).length + (d.error_rows || []).length + (d.status_notes || []).length;
     const tabs = [["report", "보고", d.final_report ? "" : null], ["items", "작업 항목", d.work_item_rows.length], ["messages", "메시지", d.messages.length],
-                  ["usage", "사용량", d.usage_by_agent.length || null], ["records", "기록", records || null], ["docs", "문서", ""]].filter(([, , n]) => n !== null);
+                  ["usage", "사용량", d.usage_by_agent.length || null], ["records", "기록", records || null], ["instruction", "지시사항", ""], ["docs", "문서", ""]].filter(([, , n]) => n !== null);
     const tab = tabs.some(([k]) => k === S.tab) ? S.tab : tabs[0][0];
     const bar = `<div class="tabs">${tabs.map(([k, l, n]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>`;
-    const body = { report: tabReport, items: tabItems, messages: tabMessages, usage: tabUsage, records: tabRecords, docs: tabDocs }[tab](d);
+    const body = { report: tabReport, items: tabItems, messages: tabMessages, usage: tabUsage, records: tabRecords, instruction: tabInstruction, docs: tabDocs }[tab](d);
     return `<div class="detail" data-run="${esc(d.run)}">${head}${question}${dead}<div>${bar}<div class="tabbody" style="padding-top:12px">${body}</div></div></div>`;
   }
 
@@ -590,6 +615,10 @@
     const rulings = (d.arbitration_rows || []).length ? `<h3>검토 한도 중재</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${short(a.ts)}</span> <code>${esc(a.sender)}</code>
         <code>${esc(a.work_item || "")}</code> <span class="chip ${a.decision === "accept" ? "normal" : "abnormal"}">${esc(a.decision || "")}</span> ${esc(a.summary)}</li>`).join("") + "</ul>" : "";
     return list("오류", d.error_rows || []) + list("에스컬레이션", d.escalations || []) + rulings + list("Director 메모", d.status_notes || []);
+  }
+  // The instruction as the server renders it (src/markdown.py): raw HTML in the text arrives escaped.
+  function tabInstruction(d) {
+    return `<div class="mdview" data-keep-scroll="instruction:${esc(d.run)}">${d.instruction_html || '<p class="muted">없음</p>'}</div>`;
   }
   function tabDocs(d) {
     return `<h3>상태 문서</h3><pre data-keep-scroll="status:${esc(d.run)}">${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>이 run의 조직</h3><pre data-keep-scroll="org:${esc(d.run)}">${esc(d.org_summary)}</pre>` : ""}`;
@@ -758,6 +787,74 @@
       <table><thead><tr><th>변수</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">없음</td></tr>'}</tbody></table></section>`;
   }
 
+  // ------------------------------------------------------------------ Markdown input
+  // A text box for Markdown with two tabs: the box itself and the text as the server renders it (POST
+  // /api/markdown). `key` is the draft key of the box, so the tab on display survives redraws like the draft does.
+  const MD_TIP = "Markdown 서식으로 작성한다.\n목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 쓴다.";
+  const MD_INDENT = "    ";  // one list level: enough for a nested item under any bullet or number marker
+  const MD_OUTDENT = new RegExp(`^ {1,${MD_INDENT.length}}`);  // what one level out removes from a line
+  // indent, then a bullet, a number with its delimiter or a quote mark, spaces, and the box of a task item
+  const MD_ITEM = /^( *)(?:([-*+])|(\d{1,9})([.)])|(>))( +)(\[[ xX]\] +)?/;
+  // keyCode of a keydown an input method has processed. The key that ends a composition can arrive with
+  // isComposing already false and still carries it (MDN, Element: keydown event, "keydown events with IME").
+  const IME_KEYCODE = 229;
+  function mdInput(id, placeholder, key, attrs = "") {
+    const view = S.md[key];  // set while the preview tab is on display
+    const tabs = [["write", "작성", MD_TIP], ["preview", "미리보기", ""]].map(([k, l, t]) =>
+      `<button type="button" id="${id}-${k}" data-md-tab="${k}" class="${(k === "preview") === !!view ? "active" : ""}"${tip(t)}>${l}</button>`).join("");
+    const shown = view ? `<div class="mdview" data-keep-scroll="md:${esc(key)}">${view.html === null ? "" : view.html || '<p class="muted">없음</p>'}</div>` : "";
+    return `<div class="md" data-md="${esc(key)}"><div class="tabs">${tabs}</div><textarea id="${id}" placeholder="${esc(placeholder)}" rows="3" ${attrs}${view ? " hidden" : ""}></textarea>${shown}</div>`;
+  }
+  // The box is as tall as its text (CSS caps it and scrolls past the cap).
+  function fit(el) {
+    if (el.hidden) return;
+    const scroller = el.closest(".dialog"), top = scroller ? scroller.scrollTop : 0, y = window.scrollY;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + el.offsetHeight - el.clientHeight + "px";
+    if (scroller) scroller.scrollTop = top;
+    if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
+  }
+  async function mdTab(box, tab) {
+    const key = box.dataset.md, input = box.querySelector("textarea");
+    if (tab === "write") { delete S.md[key]; render(); const el = document.getElementById(input.id); if (el) el.focus(); return; }
+    if (S.md[key]) return;
+    const view = S.md[key] = { text: input.value, html: null };
+    render();
+    try { const r = await api("/api/markdown", { text: view.text }); view.html = r.html; }
+    catch (e) { if (S.md[key] === view) delete S.md[key]; S.error = `미리보기 실패: ${e.message}`; }
+    render();
+  }
+  // Replace a range of the box as typing would (the browser's undo history keeps it). The selection is set
+  // afterwards, behind the new text unless given: a browser that deletes a line's text leaves the caret on the line before.
+  function retype(el, start, end, text, selStart = start + text.length, selEnd = selStart) {
+    el.setSelectionRange(start, end);
+    if (!document.execCommand("insertText", false, text)) { el.setRangeText(text, start, end, "end"); el.dispatchEvent(new Event("input", { bubbles: true })); }
+    el.setSelectionRange(selStart, selEnd);
+  }
+  // Enter on a list item or a quote starts the next one (on an empty one it ends the list); Tab and Shift+Tab move
+  // a list item, or every line of a selection, one level in or out. Anywhere else the keys do what they always do.
+  function mdKey(ev) {
+    const el = ev.target, v = el.value, a = el.selectionStart, b = el.selectionEnd;
+    if (ev.isComposing || ev.keyCode === IME_KEYCODE || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const lineStart = v.lastIndexOf("\n", a - 1) + 1;
+    const endOf = (pos) => { const i = v.indexOf("\n", pos); return i < 0 ? v.length : i; };
+    if (ev.key === "Enter" && !ev.shiftKey && a === b) {
+      const lineEnd = endOf(a), m = MD_ITEM.exec(v.slice(lineStart, lineEnd));
+      if (!m || a < lineStart + m[0].length) return;
+      ev.preventDefault();
+      if (m[0].length === lineEnd - lineStart) { retype(el, lineStart, lineEnd, ""); return; }
+      const marker = m[2] || (m[3] ? Number(m[3]) + 1 + m[4] : m[5]);
+      retype(el, a, a, "\n" + m[1] + marker + m[6] + (m[7] ? "[ ] " : ""));
+    } else if (ev.key === "Tab") {
+      const lineEnd = endOf(b), block = v.slice(lineStart, lineEnd), lines = block.split("\n");
+      if (lines.length === 1 && !MD_ITEM.test(block)) return;
+      const moved = lines.map((l) => ev.shiftKey ? l.replace(MD_OUTDENT, "") : l && MD_INDENT + l), text = moved.join("\n");
+      if (text === block) return;  // nothing to move: the key moves the focus as usual
+      ev.preventDefault();
+      retype(el, lineStart, lineEnd, text, Math.max(lineStart, a + moved[0].length - lines[0].length), b + text.length - block.length);
+    }
+  }
+
   // ------------------------------------------------------------------ popups and notices
   function renderLayer() {
     const L = S.layer; if (!L) return "";
@@ -769,14 +866,14 @@
     else if (L.kind === "history") body = `<h2>조직 변경 이력</h2>${S.org && S.org.history.length ? "<ul>" + S.org.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}<div class="row end"><button data-close data-focus>닫기</button></div>`;
     else if (L.kind === "models") body = `<h2>${L.key === "modelCheck" ? "모델 배정 점검" : "프로바이더 모델 동기화"}</h2>${L.key === "modelCheck" ? modelCheckResult() : modelSyncResult()}<div class="row end"><button data-close data-focus>닫기</button></div>`;
     else if (L.kind === "confirm") body = `<p style="margin:0;white-space:pre-line">${esc(L.text)}</p><div class="row end"><button id="confirm-cancel" data-close>취소</button><button id="confirm-ok" class="${L.danger ? "danger" : "primary"}" data-focus>${esc(L.ok)}</button></div>`;
-    return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}" role="dialog" aria-modal="true" data-keep-scroll="dialog:${L.kind}">${body}</div></div>`;
+    return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}${L.kind === "start" ? " wide" : ""}" role="dialog" aria-modal="true" data-keep-scroll="dialog:${L.kind}">${body}</div></div>`;
   }
   function startDialog() {
     const o = S.overview; if (!o) return "";
     const providers = o.config.models.providers.map((p) => `${p.name} ${p.available ? "사용 가능" : "사용 불가"}`).join(", ");
     const info = `Management 모델 ${o.config.models.management_model} · 전략 ${o.config.models.strategy}\n예산 ${usd(o.config.workflow.budget_usd)}\n프로바이더 ${providers}`;
     return `<h2><span class="tip"${tip(info)}>새 run</span></h2><form id="start-form" class="row">
-        <textarea id="start-instruction" placeholder="지시사항" data-focus></textarea>
+        ${mdInput("start-instruction", "지시사항", "start-instruction", "data-focus")}
         <label>기준 브랜치 <input id="start-base" value="main" size="16"></label><span class="grow"></span>
         <button type="button" data-close>취소</button><button class="primary" type="submit">run 시작</button></form>`;
   }
@@ -922,7 +1019,7 @@
     "app-pick": pickFolder,
     "browse-up": () => browse(S.browse.parent),
     "browse-choose": () => openProject(S.browse.path),
-    "runs-new": () => openLayer({ kind: "start" }),
+    "runs-new": () => { delete S.md["start-instruction"]; openLayer({ kind: "start" }); },  // opens on the write tab
     "org-history": () => openLayer({ kind: "history" }),
     "models-check": () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")),
     "models-sync": async () => {
@@ -941,6 +1038,7 @@
     [".menu a", (el) => { S.query = ""; if (location.hash === el.getAttribute("href")) render(); }],  // a menu entry leaves the search
     ["[data-browse]", (el) => browse(el.dataset.browse)],
     ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); }],
+    ["[data-md-tab]", (el) => mdTab(el.closest(".md"), el.dataset.mdTab)],
     ["[data-refresh]", () => { S.refresh = true; load(); }],
     // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
     ["[data-action]", async (el) => {
@@ -978,6 +1076,7 @@
   document.addEventListener("input", (ev) => {
     const el = ev.target;
     if (el.matches(DRAFTABLE)) S.drafts[draftKey(el)] = el.value;
+    if (el.matches(".md textarea")) fit(el);
     if (el.id === "search") { S.search = el.value; render(); }
     else if (el.id === "settings-search") { S.query = el.value; render(); }
     else if (el.matches("[data-path]") && !choice(el)) onField(el);
@@ -990,12 +1089,16 @@
     if (f.id === "open-form") openProject($("#app-project-path").value.trim());
     else if (f.id === "start-form") act("run 시작", async () => {
       const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
-      delete S.drafts["start-instruction"]; S.layer = null; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; });
+      delete S.drafts["start-instruction"]; delete S.md["start-instruction"]; S.layer = null; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; });
     else if (f.id === "answer-form") act("답변", async () => {
       const r = await api("/api/runs/" + encodeURIComponent(f.dataset.run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null, question_id: f.dataset.question });
-      delete S.drafts[f.dataset.draft + "|answer-text"]; delete S.drafts[f.dataset.draft + "|answer-budget"]; return r; });
+      delete S.drafts[f.dataset.draft + "|answer-text"]; delete S.drafts[f.dataset.draft + "|answer-budget"]; delete S.md[f.dataset.draft + "|answer-text"]; return r; });
   });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && S.layer) closeLayer(); });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && S.layer) closeLayer();
+    else if (ev.target.matches && ev.target.matches(".md textarea")) mdKey(ev);
+  });
+  window.addEventListener("resize", () => document.querySelectorAll(".md textarea").forEach(fit));
 
   // Redraw at once: the previous run's panel and form must not stay on screen (and actionable) while the
   // new run's detail is being fetched, which takes seconds for a run whose history is not loaded yet.
