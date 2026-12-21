@@ -1,7 +1,7 @@
 # 00. 개요 — 동적 에이전트 워크플로우(ADW)
 
 ## 1. 목적
-ADW는 기획서 [`docs/Agent_Workflow.md`](../Agent_Workflow.md)를 구현한 시스템이다. 대상 프로젝트(git 저장소)에 적용하며, AI 에이전트 조직이 다음 작업을 수행한다.
+ADW는 기획서 [`docs/spec/requirements.md`](../spec/requirements.md)를 구현한 시스템이다. 대상 프로젝트(git 저장소)에 적용하며, AI 에이전트 조직이 다음 작업을 수행한다.
 
 - 사용자 지시를 받아 워크플로우를 **동적으로 구성**한다.
 - 작업을 **계획하고, 수행하고, 검증**한다.
@@ -42,11 +42,6 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | [07-security-cost](07-security-cost.md) | 보안 경계, 비용 통제 |
 | [08-configuration](08-configuration.md) | 설정 파일과 환경 변수 |
 | [09-operations](09-operations.md) | 설치, Discord 설정, 운영 절차, 관리자 대시보드, 검증 한계 |
-| [10-completeness](10-completeness.md) | 기획서·설계 항목별 구현 위치와 검증 테스트 대응표 |
-| [references](references.md) | 출처 목록 |
-| [open-questions](open-questions.md) | 사용자 확인이 필요한 항목과 결정 기록 |
-| [plan](plan.md) | 승인된 설계 계획(원본, 2026-09-23. 현행과의 차이는 아래 6절) |
-| `docs/ops/` | 개발 세션의 운영 기록(응답 가능 시간대, 예약 점검). ADW 운영 절차가 아니다 |
 
 ### 용어 대응
 | 한국어 | 식별자·영어 | 설명 |
@@ -82,22 +77,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점(`adw-desktop` 명령과 실행 옵션), `controller.py`: 프로젝트·런타임 제어, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
-## 6. 계획 대비 변경 사항
-| 계획 | 구현 | 사유 |
-|---|---|---|
-| Division별 텍스트 채널에 Department 스레드를 둔다. | **Department별 채널**(`adw-dept-<dept>`)에 작업지시 스레드를 둔다. | Department가 Division 사이를 이동해도(HR의 재편) 채널 라우팅이 바뀌지 않는다. 조직 조회 없이 work item만으로 경로를 결정할 수 있다. |
-| Team 모델 상한을 Department 에이전트 전체로 둔다. | Team 모델 상한을 **Department Manager의 점수**로 둔다. | Planner가 저가 모델로 선택되면 Team이 선택할 모델이 없어지는 문제가 테스트에서 확인되었다. |
-| `domain/proposals.py`, `config/*.yaml` | 제안 스키마는 `agents/schemas.py`에, 기본 설정은 `src/resources/`에 둔다. | 패키지 배포 시 리소스를 함께 포함하기 위함이다. |
-| `orchestration/{review_loop,escalation,budget,recovery}.py` 등 세분 모듈 | 검토 루프·에스컬레이션은 `orchestration/base.py`, 예산·재개는 `runtime.py`·`context.py`, 프로바이더 정지와 실패 정책은 `pauses.py`·`failures.py`에 있다. | 모듈 수를 줄였다. `runtime.py`의 책임별 분할은 10 문서 4.4절에 기록했다. |
-| Telegram 등 추가 전송 계층 없음 | Discord만 구현. `messenger.type: memory`는 테스트용이다. | 사용자 결정(Discord만). 추가 방법은 아래 7절 |
-| Management 기본 모델 `claude-opus-5` | `claude-opus-5-5` | 사용자 결정(2026-09-25, `open-questions.md` 1번) |
-| `src/adw/` 아래에 패키지를 둔다. | 패키지 내용을 `src/` 바로 아래에 두며 import 이름은 `src`다(`from src.errors import SetupError`). | 사용자 결정(2026-12-08, `open-questions.md` 7번) |
-| `adw` CLI(`cli.py`, typer)로 실행한다. | CLI를 삭제하고 데스크톱 프로그램 `adw-desktop`만 제공한다. 모델 배정 점검과 프로바이더 모델 동기화는 대시보드 모델 화면으로 옮겼고, 대시보드는 루프백 주소에서만 제공한다. | 사용자 결정(2026-12-09, `open-questions.md` 8번) |
-| 전체 checks를 설정한 명령으로 실행한다. | 최종 검증 명령을 Director가 작업 분배 계획에서 정하고, 설정의 `checks` 섹션은 삭제했다(03 문서 7절). | 사용자 결정(2026-12-10, `open-questions.md` 11번) |
-| 루프 한도는 `max_feedback_rounds`=3, `max_rejects`=2다. | 기본값은 같고, 0으로 지정하면 그 한도를 적용하지 않는다(03 문서 5절). | 사용자 결정(2026-12-10, `open-questions.md` 12번) |
-| 계획에 없던 기능 | GitLab MR, Docker 샌드박스, Claude Code 로그인 프로바이더, 관리자 대시보드, 데스크톱 프로그램, 비밀값 저장소 | 사용자 추가 요청(2026-09-25~27). 각각 05·07·08·09 문서 |
-
-## 7. 확장 지점
+## 6. 확장 지점
 | 과업 | 고칠 파일 | 등록 위치 | 추가할 테스트 |
 |---|---|---|---|
 | LLM 프로바이더 추가 | `llm/<name>_provider.py`(`LLMProvider` 또는 `AgentLoopProvider` 구현, 일시 오류는 `TransientLLMError`, 지출은 `LLMError.usage/usd`) | `config.py::ProviderConfig.kind` Literal, `agents/factory.py::build_providers` 분기, `secrets.py::secret_names`(키 변수), `dashboard/settings.py`·`dashboard.html`(kind 선택지), 카탈로그 `resources/models.yaml`의 `provider` 이름 | `tests/unit/test_executor_and_providers.py`(모의 클라이언트로 요청 형태), 라우터 선택 테스트 |
