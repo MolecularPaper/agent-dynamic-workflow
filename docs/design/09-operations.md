@@ -6,7 +6,7 @@
 | 요구사항 | 이유 |
 |---|---|
 | Python 3.11 이상 | `pyproject.toml`의 `requires-python` |
-| git 2.38 이상(호스트 실행 파일) | 통합 브랜치 병합이 `git merge-tree --write-tree`를 쓴다(05 문서 2절, 출처 R18). 런타임과 단일 실행 파일 모두 호스트의 `git`을 호출한다 |
+| git 2.38 이상(호스트 실행 파일) | 통합 브랜치 병합이 `git merge-tree --write-tree`를 쓴다(05 문서 2절, 출처: [git 2.38 릴리스 노트](https://github.com/git/git/blob/master/Documentation/RelNotes/2.38.0.txt)). 런타임과 단일 실행 파일 모두 호스트의 `git`을 호출한다 |
 | uv(권장) 또는 pip | 의존성 설치. 워크플로(`claude-code-review.yml`, `desktop-build.yml`)와 로컬 검증은 `uv sync --frozen`으로 `uv.lock`을 고정한다 |
 | Docker(선택) | `tools.sandbox.kind: docker`일 때만(07 문서 1절) |
 | `claude` CLI(선택) | `models.providers.anthropic.kind: claude_code`일 때만(08 문서 5절) |
@@ -27,13 +27,13 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 
 ## 2. Discord 준비
 1. Developer Portal에서 애플리케이션과 봇을 만든다.
-2. Bot 설정에서 **MESSAGE_CONTENT intent**를 켠다(출처 R5, R6).
+2. Bot 설정에서 **MESSAGE_CONTENT intent**를 켠다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055), [discord.py Intents 문서](https://discordpy.readthedocs.io/en/latest/intents.html)).
 3. 봇을 서버에 초대한다. 필요한 scope와 권한은 다음과 같다.
    - scope: `bot`, `applications.commands`
    - 권한: Manage Channels, Manage Webhooks, Create Public Threads, Send Messages in Threads, Read Message History, Add Reactions, Attach Files
-4. `DISCORD_BOT_TOKEN`을 설정하고(환경 변수 또는 대시보드의 'API 키·토큰'), 서버 id를 `.adw/config.yaml`의 `messenger.discord.guild_id`에 기록한다. 서버 id는 Discord 클라이언트의 '개발자 모드'를 켠 뒤 서버 이름을 우클릭 → 'ID 복사'로 얻는다(출처 R19).
+4. `DISCORD_BOT_TOKEN`을 설정하고(환경 변수 또는 대시보드의 'API 키·토큰'), 서버 id를 `.adw/config.yaml`의 `messenger.discord.guild_id`에 기록한다. 서버 id는 Discord 클라이언트의 '개발자 모드'를 켠 뒤 서버 이름을 우클릭 → 'ID 복사'로 얻는다(출처: [Discord 지원 문서](https://support.discord.com/hc/en-us/articles/206346498)).
 5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절). 시작할 때 `/adw` 슬래시 명령을 그 서버에 등록하고(관찰 전용 방식의 런타임은 등록하지 않는다), 채널(`adw-control`, `adw-org`, `adw-runs` 포럼, `adw-dept-*`; 이름은 `messenger.discord.*` 설정, 08 문서 2절)이 없으면 만든다. 명령이 Discord에 보이지 않으면 봇 초대 시 `applications.commands` scope가 빠졌는지와 `guild_id`가 맞는지 확인한다.
-6. Discord 서버(길드) 하나에는 ADW 프로젝트 하나만 둔다. 봉투에 프로젝트 식별자가 없으므로 두 런타임이 같은 서버를 쓰면 서로의 run을 처리한다(10 문서 4절의 후속 과제).
+6. Discord 서버(길드) 하나에는 ADW 프로젝트 하나만 둔다. 봉투에 프로젝트 식별자가 없으므로 두 런타임이 같은 서버를 쓰면 서로의 run을 처리한다.
 
 ## 3. 대상 프로젝트 준비
 1. 데스크톱 프로그램을 실행하고(4절) 열기 화면에서 대상 프로젝트의 git 저장소 폴더를 연다.
@@ -54,7 +54,7 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 
 ## 4. 실행
 ADW는 데스크톱 프로그램으로만 실행한다.
-명령줄 인터페이스(`adw` 명령)는 2026-12-09에 삭제했다(`open-questions.md` 결정 기록 8번).
+명령줄 인터페이스(`adw` 명령)는 2026-12-09에 삭제했다(사용자 결정).
 
 | 방법 | 절차 |
 |---|---|
@@ -101,7 +101,7 @@ ADW는 데스크톱 프로그램으로만 실행한다.
 | 성능 회귀 | `tests/unit/test_perf_regressions.py` | 타임아웃 뒤에도 출력하는 명령의 반환, 출력 상한, 단일 패스 상태 맵, 규칙 캐시, 스레드 파일 탐색 |
 | 페이지(브라우저) 테스트 | `uv sync --extra browser && uv run playwright install chromium && uv run pytest tests/browser` | 9개 통과. `playwright`가 없거나 브라우저를 열 수 없으면 skip. `ADW_TEST_CHROMIUM`(개발 전용 변수)으로 기존 Chromium 지정 가능 |
 
-- CI: 린트와 테스트를 실행하는 CI 워크플로는 두지 않는다(`.github/workflows/ci.yml` 삭제, 사용자 결정, 2026-12-12, `open-questions.md` 2절 14번).
+- CI: 린트와 테스트를 실행하는 CI 워크플로는 두지 않는다(`.github/workflows/ci.yml` 삭제, 사용자 결정, 2026-12-12).
   위 정적 검사와 테스트는 로컬에서 실행한다(CLAUDE.md '검증').
   PR에서는 리뷰 워크플로(`claude-code-review.yml`)의 리뷰어가 Python 3.12에서 `ruff`와 `pytest`를 실행하며, `browser` extra를 설치하지 않으므로 `tests/browser`는 skip한다.
   의존성은 `uv.lock`으로 고정한다(`uv sync --frozen --extra dev --extra browser`).
@@ -120,7 +120,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 - 실제 LLM 호출: 이 개발 환경에는 LLM API 키가 없다. Anthropic 어댑터는 요청 형태(fallbacks 베타, effort, 강제 tool_choice 미사용, refusal 처리)를 모의 클라이언트로 검증했다.
 - 실제 Discord 연동: 이 개발 환경에서는 discord.com으로 나가는 연결이 차단되어 있다. 채널 라우팅 규칙과 봉투 인코딩은 단위 테스트로 검증했다. 실연동은 위 2~4절 절차로 확인해야 한다.
 - Gemini 어댑터: 실 API로 검증하지 않았다.
-- Windows 런타임: Worker 명령의 인자 분리(`shlex.split`, POSIX 규칙)와 타임아웃 시 프로세스 그룹 종료(`os.killpg`, POSIX 전용)는 Windows에서 검증하지 않았다(10 문서 4절). 데스크톱 창·빌드의 미검증 항목은 8절에 있다.
+- Windows 런타임: Worker 명령의 인자 분리(`shlex.split`, POSIX 규칙)와 타임아웃 시 프로세스 그룹 종료(`os.killpg`, POSIX 전용)는 Windows에서 검증하지 않았다. 데스크톱 창·빌드의 미검증 항목은 8절에 있다.
 
 ## 7. 관리자 대시보드
 로컬 웹 페이지 한 장으로 run·조직·모델·설정·런타임 상태를 확인하고, slash command와 같은 조치(run 시작, 질문 답변, 취소, 재전달)를 한다. 데스크톱 프로그램(8절)이 항상 함께 제공하며, 대시보드만 따로 실행하는 명령은 없다. 구현은 `src/dashboard/`(aiohttp; `pyproject.toml`의 직접 의존성이며 discord.py도 이를 요구한다)와 `src/resources/dashboard.html`(외부 자원 없는 단일 파일)이다.
@@ -136,7 +136,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 문서(상태 문서, run의 조직) 탭으로 나눈다.
 런타임의 세부 상태(처리 중 메시지, 메일박스, 프로바이더 정지, 이력 미러, 최근 오류)와 자동 갱신 설정은 상단 막대의 런타임 상태를 누르면 열리는 팝업에 있고, 조직 변경 이력과 모델 점검·동기화 결과도 팝업으로 표시한다.
 
-화면 구성의 규칙은 다음과 같다(사용자 결정, 2026-12-10과 2026-12-12, `open-questions.md` 2절 9번, 13번, 15번).
+화면 구성의 규칙은 다음과 같다(사용자 결정, 2026-12-10과 2026-12-12).
 
 - 메뉴: 프로젝트를 연 뒤에만 상단 막대와 메뉴를 표시하며, 런타임이 실행 중이 아니면 실행, 조직, 모델 메뉴를 표시하지 않는다.
   이 세 화면은 런타임의 데이터만 표시하기 때문이다.
@@ -156,7 +156,7 @@ run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 
   상태가 아닌 요소(버튼, 링크, 선택 표시, 상단 막대)의 색은 운영자가 지정한 팔레트 `#0049FF`, `#2957CC`, `#3D5799`, `#3D4966`, `#292C33`에서 선택하며, 배경색은 팔레트와 별개다.
 - 테마: 운영 체제의 색 모드(`prefers-color-scheme`)를 따라 라이트 모드는 흰색 배경, 다크 모드는 검은색 배경으로 표시하며, 페이지에 전환 버튼은 없다.
   운영 체제에서 동작 줄이기(`prefers-reduced-motion`)를 설정하면 점멸과 전환 효과를 표시하지 않는다.
-- 상태 색: run, 런타임, 검토 결과처럼 상태를 나타내는 색은 IEC 60073:2002의 색 의미를 따른다(출처 R22).
+- 상태 색: run, 런타임, 검토 결과처럼 상태를 나타내는 색은 IEC 60073:2002의 색 의미를 따른다(출처: [IEC 60073:2002](https://webstore.iec.ch/en/publication/587), 본문은 공식 판매본이 아닌 사본으로 확인했다).
   이 규격은 색마다 의미(표 2)를 정하고 화면 표시에도 같은 의미를 일관되게 적용하도록 하지만(4.2.1.2), 화면의 sRGB 값은 정하지 않으므로 아래 값은 대비를 기준으로 선택한 값이다.
 
   | IEC 60073 색과 의미 | 값 | 적용 대상 |
@@ -220,10 +220,10 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 ### 구성
 | 구성 요소 | 파일 | 역할 |
 |---|---|---|
-| 진입점 | `src/desktop/app.py`(`adw-desktop`, `python -m src.desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처 R16)을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
+| 진입점 | `src/desktop/app.py`(`adw-desktop`, `python -m src.desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html))을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
 | 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
 | 열기 화면·상단 막대·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 프로젝트를 열기 전의 열기 화면(프로젝트 폴더), 상단 막대(프로젝트 이름, 실행 방식, 시작/중지/재시작, 런타임 상태와 오류)와 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 이 세 화면을 메뉴에서 숨긴다 |
-| 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처 R15). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
+| 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
 
 ### 실행 방식
 | 방식 | 명령 | 조건 |
@@ -273,7 +273,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 
 - 모델 배치: Director·HR·Division은 `claude-opus-5-5`, Manager는 `claude-sonnet-5`, Develop·QA Worker는 `claude-sonnet-4-6`, Leader·Planner·Document/QA Worker는 `claude-haiku-4-5`로 라우터가 선택했다(성능 서열 Management > Department > Team 준수). 비용 상위는 run 1의 Engineering Division 1.19 USD·QA Worker 1.07 USD·QA Manager 1.03 USD, run 2의 Document Manager 0.91 USD·Document Leader 0.88 USD였다.
 - 산출물: run 1은 `calc/core.py`에 `power` 추가, `calc/__init__.py` export, 테스트 6건 추가(11 passed), QA 보고서 `reports/W1-verification-report.md`; run 2는 `divide` 예외 변경, 테스트 갱신, README `## Notes` 추가(5 passed). Director의 최종 보고는 두 run 모두 코드 요구사항 충족을 확인했다.
-- 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 10 문서 §4의 후속 과제다.
+- 에스컬레이션 4건은 모두 "검토 한도 도달(피드백 3회) 후 미해결 문제가 남은 채 승인"이다. run 1에서는 QA Worker(haiku-4-5)가 보고서에 실제 실행 결과가 아닌 타임스탬프·diff를 적은 것을 Leader와 Division이 적발했고, Director가 최종 보고에 "근거 자료로 쓰면 안 된다"고 명시했다. run 2에서는 Document Worker의 `files_changed: []` 허위 보고와 범위 위반을 Leader·Manager가 적발했으나 최종 결과물에는 반영되지 않았다. 검토 연쇄는 동작했으나 한도 뒤 "미해결 승인"은 해결하지 않은 과제로 남아 있다.
 - run 3은 두 run이 소비한 사용량으로 Claude Code 플랜의 5시간 한도에 걸려 멈췄다(`STATUS: Model usage limit reached; the run resumes automatically at 2026-10-11 04:00 UTC`). 재개 전에 이 환경의 컨테이너가 재시작되어 프로세스가 사라졌고, `memory` 메신저는 프로세스 밖에 이력을 남기지 않으므로 그 run은 재개할 수 없었다(2026-10-16 보강: `messenger.type: file`과 이력 미러, 시작 시 자동 재개로 이 경우 run이 이어진다. 9절). Discord 메신저에서는 이력이 서버에 남아 `adw resume`(당시 명령. 현재는 `/adw resume` 또는 실행 화면의 '재전달')으로 이어진다(06 문서).
 - 실행 조건의 제약: `memory` 메신저는 테스트 더블이므로 사용자 질의·답변 경로(`/adw answer`)는 이 측정에 포함되지 않았다. Windows·macOS 파일은 이 환경에서 실행할 수 없어 스모크 테스트 결과로만 확인했다.
 
@@ -298,17 +298,17 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - Windows·macOS 빌드와 pywebview 창은 이 변경 뒤에 실행하지 않았다. 실제 LLM 호출과 Discord 연결도 실행하지 않았다.
 
 ### 검증하지 못한 항목과 제약
-- Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처 R15). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처 R16). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
+- Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html)). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
 - 워크플로의 실행 제목은 `run-name`에 따라 `Desktop build v<버전>` 형식으로 표시된다.
-  `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처 R23).
-  그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16, `open-questions.md` 2절 16번).
+  `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
+  그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
   버전을 올릴 때 `run-name`의 버전도 함께 변경한다(CLAUDE.md '버전 번호').
   실행 목록에 제목이 이 형식으로 표시되는지는 이 변경 뒤의 첫 실행에서 확인해야 한다.
 - Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다. 워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`(glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
-- `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처 R12) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
+- `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
 - 비밀값 파일은 평문이다(08 문서 4절).
 
 ## 9. 무인 운영 점검표(서버·컨테이너, Discord 없이)
