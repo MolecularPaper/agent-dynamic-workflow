@@ -134,7 +134,7 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
         await s.messenger.post(question)
         for not_a_number in ("much", [5], {"usd": 5}):  # refused as a bad request, and the question stays open
             res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": not_a_number})
-            assert res.status_code == 400 and "budget_usd must be a number" in res.json()["error"]
+            assert res.status_code == 400 and "추가 예산은 숫자로 입력하세요" in res.json()["error"]
         assert (await s.messenger.history(run))[-1].envelope.id == question.id
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
         assert res.status_code == 200 and "answer recorded" in res.json()["result"]
@@ -146,14 +146,14 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
         detail = res.json()
         assert detail["state"] == "in_progress" and detail["questions"][0]["answered"] is True
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "again"})
-        assert res.status_code == 409 and "no open question" in res.json()["error"]  # nothing posted, draft kept
+        assert res.status_code == 409 and "답변을 기다리는 질문이 없습니다" in res.json()["error"]  # nothing posted, draft kept
         assert (await s.messenger.history(run))[-1].envelope.type == MsgType.ANSWER  # still the first answer
         # A form drawn for the (now answered) budget question must not answer a question opened since.
         second = Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="proceed?",
                           payload={"kind": "clarification"})
         await s.messenger.post(second)
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5", "question_id": question.id})
-        assert res.status_code == 409 and "no longer the open question" in res.json()["error"]
+        assert res.status_code == 409 and "다른 질문이 열려 있습니다" in res.json()["error"]
         assert (await s.messenger.history(run))[-1].envelope.type == MsgType.QUESTION  # nothing recorded
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "question_id": second.id})
         assert res.status_code == 200 and (await s.messenger.history(run))[-1].envelope.reply_to == second.id
