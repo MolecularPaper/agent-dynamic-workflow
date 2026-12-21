@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.27",
     "discord.py>=2.4",
     "aiohttp>=3.9",
+    "markdown-it-py>=4.4",              # src/markdown.py: the HTML the dashboard shows for the operator's Markdown
 ]
 
 [project.optional-dependencies]
