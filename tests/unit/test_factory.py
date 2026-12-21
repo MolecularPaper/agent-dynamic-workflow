@@ -73,7 +73,7 @@ def test_a_management_model_the_catalog_does_not_list_is_a_setup_error(tmp_path,
 def test_the_claude_code_kind_without_its_sdk_is_a_setup_error_naming_the_extra(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # the optional extra is not installed
     cfg = _config(tmp_path, anthropic=ProviderConfig(kind="claude_code", cli_path="/opt/claude"))
-    with pytest.raises(SetupError, match="install the 'claude-code' extra"):
+    with pytest.raises(SetupError, match="'claude-code' 추가 구성 요소를 설치하세요"):
         build_providers(cfg, load_catalog(cfg, tmp_path))
 
 
