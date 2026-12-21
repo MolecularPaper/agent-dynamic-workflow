@@ -148,6 +148,9 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 - 버전을 올린 뒤 `uv lock`을 실행하여 `uv.lock`의 프로젝트 버전을 같은 값으로 맞춘다.
   uv 버전이 워크플로(`claude-code-review.yml`과 `desktop-build.yml`의 `uv==0.8.17`)와 다르면 버전과 무관한 줄이 함께 변경될 수 있으므로 `git diff uv.lock`으로 변경 범위를 확인한다.
+- `.github/workflows/desktop-build.yml`의 `run-name`에 적힌 버전도 같은 값으로 변경한다.
+  `run-name`은 저장소의 파일을 읽을 수 없어 실행 제목에 표시할 버전을 워크플로 파일에 직접 적는다(사용자 결정, 2026-12-16).
+  `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 두 값이 같은지 검사한다.
 - 버전 올림은 다른 변경과 섞지 않고 `build: 버전 x.y.z로 변경` 커밋 하나로 남긴다.
 
 ## 코드 규칙
