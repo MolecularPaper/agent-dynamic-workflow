@@ -339,7 +339,7 @@ async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
     async with _Server(repo) as s:
         for host in ("evil.example:1", f"192.168.1.9:{s.server.port}"):  # a rebound name, this machine's LAN address
             res = await s.client.get("/api/overview", headers={"Host": host})
-            assert res.status_code == 421 and "loopback address only" in res.json()["error"], host
+            assert res.status_code == 421 and "이 PC에서만 열 수 있습니다" in res.json()["error"], host
         # the names browsers use for this machine, in any case, with and without the port
         for host in (f"LocalHost:{s.server.port}", "127.0.0.1", f"[::1]:{s.server.port}"):
             assert (await s.client.get("/api/models", headers={"Host": host})).status_code == 200, host
@@ -363,7 +363,7 @@ async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch
         s.server.run_list._runs, s.server.run_list._runs_at = ["r20260926-101500"], time.monotonic()
         for site in ("cross-site", "same-site", "Cross-Site"):
             res = await s.client.get("/api/runs/r20260926-101500", headers={"Sec-Fetch-Site": site})
-            assert res.status_code == 403 and "cross-site" in res.json()["error"], site
+            assert res.status_code == 403 and "다른 사이트에서 보낸 요청" in res.json()["error"], site
             res = await s.client.post("/api/runs/r20260926-101500/cancel", json={}, headers={"Sec-Fetch-Site": site})
             assert res.status_code == 403, site
         assert loads == []
