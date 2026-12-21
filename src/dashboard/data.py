@@ -26,7 +26,7 @@ from src.llm.router import ModelRouter, NoEligibleModel
 from src.markdown import render_html, title_of
 from src.orchestration.status import render_status
 
-SUMMARY_CHARS = 500  # characters of a summary, a directive or a run's title shown in a row
+SUMMARY_CHARS = 500  # characters of a summary or a run's title shown in a row
 _PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
 _STATUS_NOTES = 20  # newest STATUS records listed on a run's page
 _MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
@@ -150,7 +150,6 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
         "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
         "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
-        "directive": _instruction(view)[:SUMMARY_CHARS],
         "title": title_of(_instruction(view))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
         "requested_by": directive.payload.get("requested_by"),
