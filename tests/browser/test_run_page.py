@@ -1,4 +1,5 @@
-"""The run page of a live dashboard: answer drafts, run switching and late responses."""
+"""The run page of a live dashboard: answer drafts, run switching, late responses, and the Markdown input box
+of an instruction and an answer."""
 
 from __future__ import annotations
 
@@ -13,6 +14,10 @@ from src.domain.envelope import Envelope, MsgType
 from tests.conftest import build_runtime
 
 A, B = "r20260926-000001", "r20260926-000002"
+# an instruction in Markdown; the tag in it must reach the screen as text, never as an element that loads or runs
+INSTRUCTION = ("# Add a **login** page\n\n## Work\n- form\n- session\n\n"
+               '<img src="/missing.png" onerror="window.tagRan = true">')
+HEIGHT = "(el) => el.getBoundingClientRect().height"
 
 
 class LiveDashboard:
@@ -240,3 +245,166 @@ async def test_the_runtime_popup_keeps_its_scroll_position_across_refreshes(page
         assert await page.evaluate("document.querySelector('#rt-pop').scrollTop") == top
     finally:
         await live.rt.stop()
+
+
+async def _new_run_dialog(page, live) -> None:
+    await page.goto(f"{live.url}#/runs")
+    await page.click("#runs-new")
+    await page.wait_for_selector("#start-instruction")
+
+
+async def test_the_instruction_box_is_as_tall_as_its_lines(page, live):
+    """The box grows and shrinks with the text; past a share of the window it scrolls instead, so that the
+    dialog's buttons stay on screen."""
+    await _new_run_dialog(page, live)
+    box = page.locator("#start-instruction")
+    assert await page.evaluate("document.activeElement.id") == "start-instruction"
+    empty = await box.evaluate(HEIGHT)
+    await box.fill("\n".join(f"line {i}" for i in range(10)))
+    ten = await box.evaluate(HEIGHT)
+    assert ten > empty and await box.evaluate("(el) => el.scrollHeight <= el.clientHeight")  # every line shows
+    await box.press("Control+End")
+    await box.press("Enter")  # typing grows it like any other input
+    assert await box.evaluate(HEIGHT) > ten
+    await box.fill("\n".join(f"line {i}" for i in range(300)))
+    capped = await box.evaluate(HEIGHT)
+    window = await page.evaluate("innerHeight")
+    assert ten < capped <= window * 0.55 + 1 and await box.evaluate("(el) => el.scrollHeight > el.clientHeight")
+    submit = await page.locator("#start-form button[type=submit]").bounding_box()
+    assert submit["y"] + submit["height"] <= window
+    await box.fill("one line")
+    assert await box.evaluate(HEIGHT) == empty
+
+
+async def test_the_preview_tab_shows_the_text_rendered_and_keeps_what_was_written(page, live):
+    await _new_run_dialog(page, live)
+    await page.click("#start-instruction-preview")  # nothing written yet
+    await page.wait_for_selector(".dialog .mdview .muted")
+    await page.click("#start-instruction-write")
+    assert await page.evaluate("document.activeElement.id") == "start-instruction"  # back in the box, ready to type
+    await page.fill("#start-instruction", INSTRUCTION)
+    await page.click("#start-instruction-preview")
+    await page.wait_for_selector(".dialog .mdview h1")
+    assert await page.inner_text(".dialog .mdview h1") == "Add a login page"
+    assert await page.inner_text(".dialog .mdview h1 strong") == "login"
+    assert await page.locator(".dialog .mdview li").all_inner_texts() == ["form", "session"]
+    assert await page.locator("#start-instruction").is_hidden()
+    assert "active" in await page.get_attribute("#start-instruction-preview", "class")
+    # the tag is text: no element was made of it and its handler did not run
+    assert await page.locator(".dialog .mdview img").count() == 0
+    assert "<img" in await page.inner_text(".dialog .mdview")
+    assert await page.evaluate("window.tagRan") is None
+    await page.keyboard.press("Escape")  # closing the dialog keeps the draft; it opens on the write tab again
+    await page.click("#runs-new")
+    assert await page.locator("#start-instruction").is_visible()
+    assert await page.input_value("#start-instruction") == INSTRUCTION
+
+
+async def test_a_run_started_in_markdown_is_titled_by_its_first_line_and_shows_the_instruction(page, live):
+    await _new_run_dialog(page, live)
+    await page.fill("#start-instruction", INSTRUCTION)
+    await page.click("#start-instruction-preview")  # started from the preview tab: the text of the box is sent
+    await page.wait_for_selector(".dialog .mdview h1")
+    await page.click("#start-form button[type=submit]")
+    await page.wait_for_selector(".detail .head h2")
+    assert await page.inner_text(".detail .head h2") == "Add a login page"
+    run = await page.get_attribute(".detail", "data-run")
+    assert run not in (A, B)
+    assert await page.inner_text(f".item[data-run='{run}'] .ttl") == "Add a login page"
+    directive = (await live.messenger.history(run))[0].envelope
+    assert directive.payload["instruction"] == INSTRUCTION  # the agents get the text as it was written
+    await page.click(".detail [data-tab='instruction']")
+    assert await page.inner_text(".detail .mdview h2") == "Work"
+    assert await page.locator(".detail .mdview li").all_inner_texts() == ["form", "session"]
+    assert await page.locator(".detail .mdview img").count() == 0 and await page.evaluate("window.tagRan") is None
+    await page.click("#runs-new")  # the next run starts from an empty box
+    assert await page.input_value("#start-instruction") == ""
+    assert await page.locator("#start-instruction").is_visible()
+
+
+async def test_an_answer_in_markdown_keeps_its_tab_and_height_and_is_sent_as_written(page, live):
+    text = "1. keep the sessions in **Redis**\n2. approved\n\n" + "\n".join(f"- note {i}" for i in range(8))
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.wait_for_selector("#answer-text")
+    empty = await page.locator("#answer-text").evaluate(HEIGHT)
+    await page.fill("#answer-text", text)
+    tall = await page.locator("#answer-text").evaluate(HEIGHT)
+    assert tall > empty
+    await _go(page, "#/org", ".org .division")
+    await _go(page, f"#/runs/{A}", f"#answer-form[data-run='{A}']")
+    assert await page.locator("#answer-text").evaluate(HEIGHT) == tall  # the redrawn box fits the draft again
+    await page.click("#answer-text-preview")
+    await page.wait_for_selector(".ask .mdview strong")
+    await _go(page, "#/org", ".org .division")
+    await _go(page, f"#/runs/{A}", f"#answer-form[data-run='{A}']")
+    assert await page.inner_text(".ask .mdview strong") == "Redis"  # still on the preview tab
+    await page.click(f".item[data-run='{B}']")
+    await page.wait_for_selector(f"#answer-form[data-run='{B}']")
+    assert await page.locator("#answer-text").is_visible() and await _draft(page) == ("", "")  # B's own box
+    await page.click(f".item[data-run='{A}']")
+    await page.wait_for_selector(f"#answer-form[data-run='{A}'] .mdview strong")
+    await page.click("#answer-form button[type=submit]")
+    await page.wait_for_selector("#answer-form", state="detached")
+    answer = (await live.messenger.history(A))[-1].envelope
+    assert answer.type == MsgType.ANSWER and answer.payload["text"] == text
+
+
+async def test_enter_continues_a_list_and_tab_indents_it(page, live):
+    await _new_run_dialog(page, live)
+    box = page.locator("#start-instruction")
+
+    async def typed(keys: list[str]) -> str:
+        for key in keys:
+            await (page.keyboard.press(key) if key in ("Enter", "Tab", "Shift+Tab") else page.keyboard.type(key))
+        return await box.input_value()
+
+    assert await typed(["- one", "Enter", "two"]) == "- one\n- two"  # the next item gets the marker
+    assert await typed(["Tab"]) == "- one\n    - two"  # one level in, the caret stays behind the text
+    assert await typed(["Enter", "three", "Shift+Tab"]) == "- one\n    - two\n- three"
+    assert await typed(["Enter", "Enter"]) == "- one\n    - two\n- three\n"  # an empty item ends the list
+    assert await typed(["9. nine", "Enter", "ten"]) == "- one\n    - two\n- three\n9. nine\n10. ten"
+    await box.fill("")
+    assert await typed(["- [x] done", "Enter", "next"]) == "- [x] done\n- [ ] next"  # a task item starts unchecked
+    await box.fill("")
+    assert await typed(["> quoted", "Enter", "more"]) == "> quoted\n> more"
+    await box.fill("")
+    assert await typed(["plain", "Enter", "text"]) == "plain\ntext"  # outside a list Enter is only a line break
+    await box.fill("- one\n- two")
+    await box.press("Control+a")
+    assert await typed(["Tab"]) == "    - one\n    - two"  # every line of the selection moves
+    assert await typed(["Shift+Tab"]) == "- one\n- two"
+    assert await page.evaluate("document.activeElement.id") == "start-instruction"
+
+
+async def test_keys_the_box_does_not_use_keep_their_usual_meaning(page, live):
+    """Tab outside a list moves the focus as on any form, and an Enter that belongs to an input method (the one
+    that ends the composition of a Korean syllable) is not taken for a new list item."""
+    await _new_run_dialog(page, live)
+    box = page.locator("#start-instruction")
+    await box.fill("plain text")
+    await page.keyboard.press("Tab")
+    assert await page.evaluate("document.activeElement.id") == "start-base"
+    await page.keyboard.press("Shift+Tab")
+    assert await page.evaluate("document.activeElement.id") == "start-instruction"
+    await box.fill("- one")
+    await page.keyboard.press("Shift+Tab")  # nothing to move out: the focus goes to the control before the box
+    assert await page.evaluate("document.activeElement.id") == "start-instruction-preview"
+    assert await box.input_value() == "- one"
+    await box.focus()
+    await box.press("Control+End")
+    # dispatchEvent returns false when the page cancelled the key
+    key = """([init]) => document.querySelector('#start-instruction').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }))"""
+    assert await page.evaluate(key, [{"isComposing": True}]) is True
+    # the key that ends a composition can arrive with isComposing already false; its keyCode is still 229
+    assert await page.evaluate(key, [{"keyCode": 229}]) is True
+    assert await box.input_value() == "- one"
+    assert await page.evaluate(key, [{}]) is False and await box.input_value() == "- one\n- "
+
+
+async def test_the_write_tab_says_how_the_box_helps_without_explaining_markdown(page, live):
+    await _new_run_dialog(page, live)
+    await page.hover("#start-instruction-write")
+    await page.wait_for_selector("#tipbox:not([hidden])")
+    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성한다.\n"
+                                                "목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 쓴다.")
