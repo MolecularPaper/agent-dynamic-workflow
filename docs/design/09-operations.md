@@ -133,7 +133,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 기본 주소는 `http://127.0.0.1:8765/`이다. 포트는 `adw-desktop --port <번호>`로 지정하며(0은 빈 포트), 지정한 포트를 사용할 수 없으면 빈 포트를 선택한다. 프로젝트를 열기 전에는 저장소 경로 입력란과 폴더 탐색만 있는 열기 화면을 표시하며, 상단 막대와 메뉴를 표시하지 않는다.
 프로젝트를 열면 상단 막대에 프로젝트 이름, 메뉴, 런타임 상태, 런타임 조작 버튼을 표시한다.
 화면은 실행(run 목록, 새 run 시작, 선택한 run의 상세), 조직(레지스트리의 부문, 부서, 팀과 에이전트), 모델(프로바이더별 카탈로그와 키 유무, 모델 배정 점검, 프로바이더 모델 동기화), 설정(설정 폼과 API 키·토큰)으로 구성되며 5초마다 갱신된다.
-run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 문서(상태 문서, run의 조직) 탭으로 나눈다.
+run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 지시사항(서식을 적용한 지시사항 전체), 문서(상태 문서, run의 조직) 탭으로 나눈다.
 런타임의 세부 상태(처리 중 메시지, 메일박스, 프로바이더 정지, 이력 미러, 최근 오류)와 자동 갱신 설정은 상단 막대의 런타임 상태를 누르면 열리는 팝업에 있고, 조직 변경 이력과 모델 점검·동기화 결과도 팝업으로 표시한다.
 
 화면 구성의 규칙은 다음과 같다(사용자 결정, 2026-12-10과 2026-12-12).
@@ -209,6 +209,26 @@ run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 
 
 동작 원리: 대시보드는 run 목록의 짧은 캐시와 개요 행 캐시(메시지 수·마지막 메시지 id가 같으면 재계산하지 않음) 외에 자체 상태를 갖지 않는다. 작업 항목 상태는 이력을 한 번 순회하여 계산하므로(`RunView.latest_states`) 5,000개 메시지의 run 5개에서 개요 응답이 약 1.8초에서 0.16초로 줄었다(성능 감사 2026-09-30). run 목록(`list_runs`, Discord에서는 runs 포럼의 아카이브 스레드까지 읽는 REST 호출)은 30초 동안 캐시하고 '새로고침' 버튼(`POST /api/runs/refresh`, JSON 본문 필요)으로 강제 갱신하되 5초에 한 번을 넘지 않는다. run 목록은 GET 요청으로 강제 갱신할 수 없고, 존재하지 않는 run id는 길드 전체 스캔(`load_run`) 전에 404로 거부한다. 다만 이 프로세스가 아직 적재하지 않은 실제 run의 상세 조회(`GET /api/runs/<run>`)는 그 run의 이력을 처음 한 번 내려받으므로, 브라우저가 다른 사이트에서 보낸 요청임을 표시한 `/api/` 요청(`Sec-Fetch-Site: cross-site`·`same-site`. `no-cors` GET에는 `Origin` 헤더가 없어 이 값으로만 구분할 수 있다)은 403으로 거부한다. 대시보드 페이지 자신의 요청은 `same-origin`이고, curl처럼 이 헤더가 없는 클라이언트는 그대로 동작한다(출처: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site ). 모든 화면은 요청 시점에 메신저 이력(`RunView`)·레지스트리·카탈로그에서 도출하고, 조치는 `Runtime.start_run/answer/cancel`을 호출해 메신저에 게시한다. 따라서 Discord의 `/adw` 명령과 결과가 같고, 이력에도 같은 형태로 남는다(요청자는 `dashboard`로 기록된다). Discord에서는 이 프로세스가 열지 않은 run의 상태를 알 수 없으므로 run 목록에 "미로드"로 표시되고, 상세를 열면 그때 이력을 내려받는다.
 
+Markdown 입력: '새 run'의 지시사항과 답변 폼의 답변은 Markdown으로 작성한다(사용자 결정, 2026-12-21).
+- 입력란(`dashboard.html`의 `mdInput`)에는 '작성' 탭과 '미리보기' 탭이 있다.
+  '미리보기' 탭은 입력한 글을 `POST /api/markdown`으로 보내고, 응답의 HTML을 입력란 자리에 표시한다.
+- 입력란의 높이는 3줄에서 시작하여 줄 수에 맞춰 조절된다(`fit`).
+  창 높이의 55%에 도달하면 더 커지지 않고 입력란 안에서 스크롤하므로 팝업의 버튼이 화면 밖으로 밀려나지 않는다.
+- 목록 줄이나 인용 줄에서 Enter를 누르면 다음 줄에 같은 기호를 입력하고, 번호 목록에는 다음 번호를 입력한다.
+  내용이 없는 항목에서 Enter를 누르면 기호를 지워 목록을 끝낸다.
+  목록 항목에서, 또는 여러 줄을 선택한 상태에서 Tab은 4칸 들여 쓰고 Shift+Tab은 4칸 내어 쓰며, 그 밖의 자리에서 Tab은 다음 입력란으로 이동한다.
+  입력기(IME)가 글자를 조합하는 중에 누른 Enter는 처리하지 않는다(`mdKey`).
+- 렌더링은 서버의 `src/markdown.py`가 `markdown-it-py`의 `js-default` 프리셋으로 수행한다.
+  이 프리셋은 HTML 태그를 해석하지 않고 글자로 출력하며, 사용자가 제출한 글을 처리하는 웹 애플리케이션에 권장되는 프리셋이다(출처: [markdown-it-py 문서의 Security](https://markdown-it-py.readthedocs.io/en/latest/security.html), 2026-12-21 확인).
+  줄바꿈은 줄바꿈으로 표시하고(`breaks`), 체크 목록을 표시하며(`tasklists`), 이미지는 표시하지 않고, 링크는 `http`와 `https` 주소만 링크로 만든다.
+  페이지는 서버가 렌더링한 HTML만 삽입하고, Markdown을 해석하는 코드를 갖지 않는다.
+- run 목록과 run 상세의 제목은 지시사항에서 글자가 있는 첫 줄을 Markdown 기호 없이 표시한다(`src/markdown.py`의 `title_of`, 응답의 `title`, 최대 500자).
+  `# **로그인** 기능 추가`로 시작하는 지시사항의 제목은 `로그인 기능 추가`다.
+  run 상세의 '지시사항' 탭은 `GET /api/runs/{run}`의 `instruction_html`을 표시한다.
+- 에이전트와 메신저에는 작성한 원문이 그대로 전달된다(`DIRECTIVE`의 `payload.instruction`, `ANSWER`의 `payload.text`).
+  상태 문서의 `- Directive:` 줄에는 원문 대신 위의 제목을 기록한다(`src/orchestration/status.py`).
+  여러 줄의 Markdown을 그대로 기록하면 지시사항의 제목과 목록이 상태 문서의 절과 섞이기 때문이다.
+
 보안: 인증이 없으므로 루프백 주소 `127.0.0.1`에서만 제공하며, 바인드 주소를 바꾸는 설정과 옵션은 없다(`src/config.py`의 `DASHBOARD_HOST`). `Host` 헤더가 루프백 이름(`localhost`, `127.0.0.1`, `::1`)이 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다(`src/dashboard/guard.py`). 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시). 네트워크에 노출하는 기능(`adw dashboard --host`, 설정의 `dashboard.host`·`allowed_hosts`·`token_env`, `X-ADW-Token` 헤더)은 CLI와 함께 삭제했다(2026-12-09). 기존 설정 파일에 남은 `dashboard` 섹션은 알 수 없는 키로 경고한 뒤 무시한다(08 문서 2절). 다른 기기에서 접속해야 하면 그 기기의 루프백 주소로 연결을 전달하는 방법(예: SSH 포트 포워딩)을 사용한다. 이 방법에서는 `Host` 헤더가 루프백 이름이 되어 검사를 통과할 것으로 추정하며, 실제 연결로 검증하지는 않았다.
 
 API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboard/routes_*.py`). 런타임이 없을 때(프로그램에서 런타임을 시작하기 전) run·조직·모델 경로는 409를 돌려준다.
@@ -218,6 +238,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `/api/overview`, `/api/runs/{run}`, `/api/org`, `/api/models` | GET | 메신저 이력 + git(+ 라이브 프로세스의 상태) | 409 |
 | `/api/models/check` | GET | 이 프로세스의 모델 라우터 + `HEAD`의 레지스트리 | 409 |
 | `/api/models/sync` | POST | 이 프로세스의 프로바이더, 운영자 카탈로그 파일에 기록 | 409 |
+| `/api/markdown` | POST | 요청 본문의 `text`(Markdown). 응답은 `html`이며 저장하는 것은 없다 | 동작 |
 | `/api/runs`(시작), `/api/runs/{run}/answer`·`cancel`, `/api/runs/refresh` | POST | 메신저에 게시 | 409 |
 | `/api/runs/{run}/resume`·`redeliver` | POST | 이 프로세스의 런타임. 관찰 전용 방식에서는 409 | 409 |
 | `/api/settings`, `/api/secrets` | GET | `.adw/config.yaml`, `$ADW_HOME/secrets.yaml`(값은 힌트만) | 동작 |
@@ -259,7 +280,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
 - `uv run python scripts/build_desktop.py`(당시 경로. 현재는 `python -m src.desktop.build`)로 `dist/adw-desktop`(약 37 MB) 생성.
 - 실행 파일을 `--browser --no-open --project <새 git 저장소>`로 실행: `GET /api/app/status`가 `frozen: true`를 보고하고, 페이지가 제공되며, 번들 안의 `adw.example.yaml`로 `.adw/config.yaml`과 레지스트리가 만들어졌다. `POST /api/secrets`가 `~/.adw/secrets.yaml`을 0600으로 만들었고, `POST /api/app/runtime/start`(관찰 전용)는 Discord 로그인 단계까지 진행해 토큰 오류를 앱 패널의 상태로 보고했다(프로세스는 계속 동작).
-- 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트를 열기 전의 열기 화면(상단 막대와 메뉴 없음) → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)과 실행 화면 이동·중지, 모서리 곡률 0과 라이트·다크 배경, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼, IEC 60073 상태 색)은 `tests/browser/test_run_page.py`.
+- 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트를 열기 전의 열기 화면(상단 막대와 메뉴 없음) → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)과 실행 화면 이동·중지, 모서리 곡률 0과 라이트·다크 배경, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼, IEC 60073 상태 색, Markdown 입력란의 자동 높이·미리보기·목록 입력 보조)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
 
 ### 검증(워크플로 빌드와 실행 파일 run, 2026-10-10~11)
