@@ -77,6 +77,23 @@ def test_run_summary_and_usage_per_agent():
     assert data.run_summary("r2", _view())["loaded"] is False
 
 
+def test_a_run_is_titled_by_its_instruction_and_shows_the_whole_of_it_rendered():
+    """The instruction is Markdown: the row shows the text of its first line, the run's page all of it as HTML."""
+    d = Envelope(run="r1", type=MsgType.DIRECTIVE, sender="user", to="director", summary="s",
+                 payload={"instruction": "# Add a **login** page\n\n- form\n- session\n\n<script>alert(1)</script>",
+                          "base_branch": "main", "requested_by": "dashboard"})
+    summary = data.run_summary("r1", _view(d))
+    assert summary["title"] == "Add a login page" and "directive" not in summary
+    detail = data.run_detail("r1", _view(d), branches=[], org_summary=None)
+    assert detail["title"] == "Add a login page"
+    assert "<h1>Add a <strong>login</strong> page</h1>" in detail["instruction_html"]
+    assert "<li>session</li>" in detail["instruction_html"] and "<script" not in detail["instruction_html"]
+    long = Envelope(run="r2", type=MsgType.DIRECTIVE, sender="user", to="director", summary="s",
+                    payload={"instruction": "z" * 900, "base_branch": "main"})
+    assert data.run_summary("r2", _view(long))["title"] == "z" * data.SUMMARY_CHARS
+    assert "instruction_html" not in data.run_detail("r3", _view(), branches=[], org_summary=None)  # not loaded
+
+
 def test_envelope_rows_never_carry_secrets_or_full_payloads():
     env = Envelope(run="r1", type=MsgType.STATUS, sender="runtime", to="user", summary="x" * 900,
                    payload={"api_key": "sk-secret"})
@@ -348,6 +365,27 @@ async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
         res = await s.client.post("/api/runs", content="instruction=x",
                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
         assert res.status_code == 415
+
+
+async def test_the_markdown_preview_renders_the_text_it_is_sent_and_needs_no_runtime(repo):
+    async with _Server(repo) as s:
+        res = await s.client.post("/api/markdown", json={"text": "# Title\n<script>alert(1)</script>"})
+        assert res.status_code == 200
+        assert res.json() == {"html": "<h1>Title</h1>\n<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n"}
+        assert (await s.client.post("/api/markdown", json={})).json() == {"html": ""}
+        for not_text in (None, 5, ["# x"], {"a": 1}):
+            res = await s.client.post("/api/markdown", json={"text": not_text})
+            assert res.status_code == 400 and res.json()["error"] == "미리보기할 내용(text)은 문자열이어야 합니다.", not_text
+        assert (await s.client.post("/api/markdown", json=["# x"])).status_code == 400
+        res = await s.client.post("/api/markdown", content="text=x",
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert res.status_code == 415
+        res = await s.client.post("/api/markdown", json={"text": "x"}, headers={"Sec-Fetch-Site": "cross-site"})
+        assert res.status_code == 403
+        assert await s.messenger.list_runs() == []  # a preview is not a message
+        s.server.detach()  # the box is drawn from the page alone: its preview answers while the run API does not
+        assert (await s.client.get("/api/overview")).status_code == 409
+        assert (await s.client.post("/api/markdown", json={"text": "*x*"})).json() == {"html": "<p><em>x</em></p>\n"}
 
 
 async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch):
