@@ -178,7 +178,7 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         status = await d.client.get("/api/app/status")
         assert status.status_code == 200 and "config.yaml" in status.json()["config_error"]
         res = await d.client.get("/api/settings")
-        assert res.status_code == 200 and "codec" in res.json()["error"] and res.json()["config"]["project"] == repo.name
+        assert res.status_code == 200 and "UTF-8 형식이 아닌 글자" in res.json()["error"] and res.json()["config"]["project"] == repo.name
         assert (await d.client.get("/api/secrets")).status_code == 200
         # A YAML date in a file that fails validation is shown as text, not a 500.
         (repo / CONFIG_PATH).write_text("project: 2026-09-27\nworkflow:\n  budget_usd: abc\n")

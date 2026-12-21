@@ -29,9 +29,11 @@ def test_rejected_values_are_explained_without_repeating_them():
     assert problems["workflow.budget_usd"] == "숫자를 입력하세요."
     assert problems["workflow.max_parallel_llm"] == "1 이상의 값을 입력하세요."
     assert problems["workflow.ownership"] == "다음 값 가운데 하나를 입력하세요: off, enforce."
+    assert problems["workflow.retry_backoff_minutes"] == "0보다 큰 숫자만 입력하세요."  # a validator of this package
     assert problems["tools.sandbox.cpus"] == "0보다 큰 값을 입력하세요."  # the bound as the operator writes it, not 0.0
     assert problems["git"] == "이름과 값을 짝지은 형식으로 입력하세요."
     assert problems["messenger.discord.guild_id"] == "정수를 입력하세요."
+    assert problems["messenger.file.mirror.branch"].startswith("adw/이름 형식으로 입력하세요")
     assert not any(_SECRET in sentence for sentence in problems.values())
 
 

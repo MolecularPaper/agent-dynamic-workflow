@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from src.domain.envelope import RUN_ID_LIKE
 from src.errors import SetupError
+from src.explain import explain_read_failure
 from src.gitops.naming import BRANCH_NAMESPACE
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
@@ -124,7 +125,7 @@ class WorkflowConfig(BaseModel):
     @classmethod
     def _positive_minutes(cls, value: list[float]) -> list[float]:
         if any(not math.isfinite(v) or v <= 0 for v in value):
-            raise ValueError("retry_backoff_minutes entries must be positive numbers")
+            raise ValueError("0보다 큰 숫자만 입력하세요.")
         return value
 
     @property
@@ -229,7 +230,8 @@ class LedgerMirrorConfig(BaseModel):
     @classmethod
     def _mirror_branch(cls, value: str) -> str:
         if not _MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value[len(BRANCH_NAMESPACE):]):
-            raise ValueError(f"must be {BRANCH_NAMESPACE}<name> and <name> must not look like a run id")
+            raise ValueError(f"{BRANCH_NAMESPACE}이름 형식으로 입력하세요(예: {BRANCH_NAMESPACE}ledger). 이름에는 영문, 숫자, "
+                             "점, 밑줄, 하이픈을 사용하며 run id와 같은 형식의 이름은 사용할 수 없습니다.")
         return value
 
 
@@ -304,7 +306,8 @@ class AdwConfig(BaseModel):
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             if not isinstance(data, dict):
-                raise SetupError(f"{CONFIG_PATH}: the top level must be a mapping")
+                raise SetupError(f"{CONFIG_PATH}: 파일의 내용이 '항목: 값' 형식이 아닙니다. 설정 화면에서 다시 저장하거나 "
+                                 "파일을 수정하세요.")
             data.setdefault("project", project_root.name)
             # merge user providers over defaults
             providers = default_providers()
@@ -315,7 +318,7 @@ class AdwConfig(BaseModel):
                 log.warning("%s: unknown setting %s is ignored (a typo? the dashboard drops it on save)", CONFIG_PATH, key)
         except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError, AttributeError) as exc:
             # unreadable, not UTF-8 (a hand-edited file saved as cp949), malformed or invalid: one SetupError
-            raise SetupError(f"{CONFIG_PATH}: {exc}") from exc
+            raise SetupError(f"{CONFIG_PATH}: {explain_read_failure(exc)}") from exc
         cfg.models.providers = providers
         return cfg
 
