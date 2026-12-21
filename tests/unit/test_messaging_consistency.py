@@ -228,7 +228,7 @@ async def test_discord_start_gives_up_when_the_gateway_is_not_ready_in_time(monk
 
     monkeypatch.setattr(m.client, "start", never_ready)
     monkeypatch.setattr(asyncio, "wait", short_wait)
-    with pytest.raises(SetupError, match="Discord did not become ready within 60s"):
+    with pytest.raises(SetupError, match="Discord가 60초 안에 연결되지 않았습니다"):
         await m.start(handler)
     assert timeouts == [60]
     m._client_task.cancel()

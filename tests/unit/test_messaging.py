@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -201,7 +202,7 @@ async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     from src.errors import SetupError
     from src.messaging.discord_transport import DiscordMessenger
 
-    with pytest.raises(SetupError, match="messenger.discord.guild_id must be configured"):
+    with pytest.raises(SetupError, match="Discord 서버 id가 없습니다"):
         DiscordMessenger(DiscordConfig())
     monkeypatch.delenv("ADW_TEST_TOKEN", raising=False)
     messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"))
@@ -209,8 +210,23 @@ async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     async def handler(stored):
         return None
 
-    with pytest.raises(SetupError, match="environment variable ADW_TEST_TOKEN is not set"):
+    with pytest.raises(SetupError, match="Discord 봇 토큰이 없습니다"):
         await messenger.start(handler)
+
+
+def test_discord_startup_failures_say_what_the_operator_does_about_them():
+    """The failures an operator meets while setting the bot up are explained by their kind; any other keeps the
+    exception, which is what the log needs."""
+    import discord
+
+    from src.messaging.discord_transport import _explain_startup
+
+    response = SimpleNamespace(status=403, reason="Forbidden")
+    assert "봇 토큰을 거부했습니다" in _explain_startup(discord.LoginFailure("Improper token has been passed."))
+    assert "Message Content Intent를 켜세요" in _explain_startup(discord.PrivilegedIntentsRequired(None))
+    assert "'서버(길드) id'가 맞는지 확인하세요" in _explain_startup(discord.NotFound(response, "Unknown Guild"))
+    assert "applications.commands" in _explain_startup(discord.Forbidden(response, "Missing Access"))
+    assert _explain_startup(RuntimeError("boom")) == "Discord 연결을 준비하지 못했습니다(RuntimeError('boom'))."
 
 
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
