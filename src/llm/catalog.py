@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, Field, ValidationError
 
 from src.errors import SetupError
+from src.explain import explain_read_failure
 from src.resources import MODEL_CATALOG, packaged_text
 
 log = logging.getLogger(__name__)
@@ -20,6 +21,8 @@ _CACHE_READ_FACTOR = 0.1  # price of a cache read relative to ``price_in`` when 
 _PRICE_UNIT = 1_000_000  # prices are USD per this many tokens
 _USD_DECIMALS = 6  # a cost is rounded to this many decimals
 _MODELS_KEY = "models"  # top-level key of a catalog file
+_SHAPE = (f"파일은 {_MODELS_KEY}: 아래에 모델을 하나씩 나열한 목록이어야 하고, 각 모델은 'id: 모델 이름'처럼 '항목: 값'을 "
+          "한 줄에 하나씩 적은 묶음이어야 합니다.")
 
 
 class ModelInfo(BaseModel):
@@ -59,9 +62,11 @@ class ModelCatalog:
         if extra_path and extra_path.exists():  # operator-edited (see ``add_unscored_models``)
             try:
                 extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
+                if not isinstance(extra, dict) or not isinstance(extra.get(_MODELS_KEY) or [], list):
+                    raise SetupError(f"{extra_path}: {_SHAPE}")
                 for m in extra.get(_MODELS_KEY) or []:
                     if not isinstance(m, dict):
-                        raise TypeError(f"models entries must be mappings, not {type(m).__name__}")
+                        raise SetupError(f"{extra_path}: {_SHAPE}")
                     existing = catalog._models.get(str(m.get("id", "")))
                     if existing is not None:
                         # an operator's entry (e.g. only a performance_score) refines the packaged one: the fields
@@ -73,7 +78,7 @@ class ModelCatalog:
                                     "in the ledger and the budget check", extra_path, info.id)
                     catalog.add(info)
             except (yaml.YAMLError, ValidationError, AttributeError, TypeError) as exc:
-                raise SetupError(f"{extra_path}: {exc}") from exc
+                raise SetupError(f"{extra_path}: {explain_read_failure(exc)}") from exc
         return catalog
 
     def add(self, info: ModelInfo) -> None:

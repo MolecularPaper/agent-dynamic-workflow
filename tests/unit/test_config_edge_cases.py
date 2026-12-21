@@ -53,7 +53,7 @@ def test_operator_catalog_entries_refine_packaged_models_instead_of_replacing_th
     assert opus.performance_score == 97 and opus.price_in == 4.0 and opus.price_out == 20.0 and opus.supports_effort
     assert catalog.get("gpt-9").price_in == 0 and "gpt-9" in caplog.text and "no prices" in caplog.text
     extra.write_text("models: [not-a-mapping]\n")
-    with pytest.raises(SetupError, match="mappings"):
+    with pytest.raises(SetupError, match="models: 아래에 모델을 하나씩 나열한 목록"):
         ModelCatalog.load(extra)
 
 
