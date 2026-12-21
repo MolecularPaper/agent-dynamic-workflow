@@ -73,7 +73,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.click("#settings-save")
     await page.wait_for_selector(".ferr")
     assert await page.evaluate("location.hash") == "#/settings/messenger"
-    assert "integer" in (await page.locator(".ferr").first.inner_text())
+    assert "정수를 입력하세요." in (await page.locator(".ferr").first.inner_text())
     assert "오류 1" in await page.inner_text(".side a[href='#/settings/messenger']")
     assert (desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8") == before
     await page.click("#settings-reset")
@@ -204,14 +204,13 @@ async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, deskto
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.locator(".fields label small").count() == 0
     budget = "label[for='f-workflow-budget_usd'] .tip"
-    assert await page.get_attribute(budget, "data-tip") == "초과 시 Director가 사용자 승인을 요청한다"
+    assert (await page.get_attribute(budget, "data-tip")).startswith("작업 한 건(run)에 사용할 수 있는 금액(미국 달러)이다.")
     await page.hover(budget)
-    await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('초과 시 Director가')")
+    await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('작업 한 건(run)에 사용할 수 있는 금액')")
     await page.evaluate("""() => { window.redrawn = 0;
         new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
     await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
-    assert await page.is_visible("#tipbox") and "초과 시 Director가" in await page.inner_text("#tipbox")
-    assert await page.locator("label[for='f-workflow-max_agent_turns'] .tip").count() == 0  # nothing to explain
+    assert await page.is_visible("#tipbox") and "추가 승인을 요청한다" in await page.inner_text("#tipbox")
 
 
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):

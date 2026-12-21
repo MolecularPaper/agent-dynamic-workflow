@@ -8,8 +8,10 @@ import httpx
 import pytest
 import yaml
 
+from src.config import AdwConfig
 from src.dashboard import data, routes_models
 from src.dashboard.server import DashboardServer
+from src.dashboard.settings import form_sections
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
@@ -539,7 +541,29 @@ async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tm
         assert saved["workflow"]["retry_backoff_minutes"] == [0.5, 2.0] and saved["messenger"]["file"]["mirror"]["enabled"] is True
         cfg["messenger"]["file"]["mirror"]["branch"] = "main"
         res = await s.client.post("/api/settings", json={"config": cfg})
-        assert res.status_code == 400 and "branch" in res.json()["error"]
+        assert res.status_code == 400 and "'미러 브랜치' 항목" in res.json()["error"]
+
+
+_TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
+
+
+def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
+    """The tooltips are written for an operator who knows nothing about the item: each item and each section of
+    the form has one, short, as full sentences, and none sends the reader to a configuration path."""
+    sections = form_sections(AdwConfig())
+    helps = {section["path"] or section["label"]: section["help"] for section in sections}
+    for section in sections:
+        for field in section["fields"]:
+            helps[field["path"]] = field["help"]
+            helps.update({f"{field['path']}.*.{column['path']}": column["help"] for column in field.get("fields", [])})
+    assert len(helps) > 70
+    assert [path for path, text in helps.items() if not text] == []
+    assert [path for path, text in helps.items() if len(text) > _TOOLTIP_MAX_CHARS] == []
+    dotted = [path for path in helps if "." in path]
+    assert [path for path, text in helps.items() if any(other in text for other in dotted)] == []
+    # the name fields say where the value itself is entered
+    for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
+        assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다." in helps[path]
 
 
 async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_messages_is_stalled(repo):
