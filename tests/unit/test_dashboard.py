@@ -248,7 +248,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         body = res.json()
         assert res.status_code == 200 and body["path"] == str(path) and body["restart_required"] is True
         assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
-        assert body["errors"] == {"local": "401 for key [redacted]", "slow": "no answer within 0.05 seconds",
+        assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
         assert body["result"].startswith(f"added 2 models to {path}")
         assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
@@ -306,11 +306,11 @@ async def test_model_sync_writes_nothing_when_the_runtime_changed_while_the_prov
             return await pending
 
         res = await sync_while(s.server.detach)  # stopped in the app panel
-        assert res.status_code == 409 and "nothing was written" in res.json()["error"]
+        assert res.status_code == 409 and "저장한 내용이 없으므로" in res.json()["error"]
         s.server.attach(s.rt, live=False)
         replaced = SimpleNamespace(git=SimpleNamespace(repo=str(other)))  # the runtime of another project
         res = await sync_while(lambda: s.server.attach(replaced, live=False))
-        assert res.status_code == 409 and "nothing was written" in res.json()["error"]
+        assert res.status_code == 409 and "저장한 내용이 없으므로" in res.json()["error"]
         assert not (repo / ".adw" / "models.yaml").exists() and not (other / ".adw" / "models.yaml").exists()
         s.server.attach(s.rt, live=False)
         res = await sync_while(lambda: None)  # the runtime that was asked is still attached: written as before
