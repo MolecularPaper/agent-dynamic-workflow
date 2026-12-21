@@ -127,5 +127,5 @@ def test_only_a_serving_runtime_receives_the_commands_of_its_messenger(tmp_path,
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     observer = build_app(tmp_path, messenger, cfg, serve=False)  # needs no key; the transport is reused
     assert messenger.commands is None and observer.messenger is messenger
-    with pytest.raises(SetupError, match="Management agents require Claude"):
+    with pytest.raises(SetupError, match="Claude가 준비되지 않았습니다"):
         build_app(tmp_path, messenger, cfg, serve=True)

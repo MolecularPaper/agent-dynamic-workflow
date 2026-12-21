@@ -282,7 +282,7 @@ async def test_a_start_failure_is_reported_in_the_status_and_the_app_stays_up(tm
         (repo / CONFIG_PATH).write_text(yaml.safe_dump({"project": "demo", "messenger": {"type": "memory"}}))
         await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
         status = await d.wait_runtime("error")
-        assert "Management agents require Claude" in status["runtime"]["error"]
+        assert "Claude가 준비되지 않았습니다" in status["runtime"]["error"]
         assert (await d.client.get("/api/settings")).status_code == 200
         # a second attempt after fixing the config works
         _fake_project(repo, monkeypatch)

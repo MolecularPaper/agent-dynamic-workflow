@@ -165,7 +165,7 @@ def test_a_docker_sandbox_needs_the_docker_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     cfg = AdwConfig()
     cfg.tools.sandbox = SandboxConfig(kind="docker", docker_path="/nonexistent/docker")
-    with pytest.raises(SetupError, match="tools.sandbox.kind is docker"):
+    with pytest.raises(SetupError, match="'실행 위치'가 docker인데"):
         build_runtime(tmp_path, InMemoryMessenger(), cfg)
 
 

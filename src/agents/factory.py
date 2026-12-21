@@ -86,17 +86,18 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     if require_providers:
         require_git()  # before the first run, not at the first merge an hour into it
     if require_providers and ANTHROPIC_PROVIDER not in providers:
-        raise SetupError("Management agents require Claude: set ANTHROPIC_API_KEY, or set "
-                         "models.providers.anthropic.kind to claude_code to use the Claude Code login "
-                         "(needs the logged-in `claude` CLI and the 'claude-code' extra)")
+        raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 "
+                         "'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 "
+                         "프로바이더 anthropic의 '종류'를 claude_code로 변경하세요(로그인한 claude 프로그램과 "
+                         "'claude-code' 추가 구성 요소가 필요합니다).")
     sandbox = cfg.tools.sandbox
     if sandbox.kind == SANDBOX_NONE:
         log.warning("tools.sandbox.kind is none: Worker commands and the final checks run on this host as this user, "
                     "outside the file sandbox, and code they run can read this process's environment (secrets "
                     "included). Set tools.sandbox.kind to docker for repositories you do not fully trust")
     if require_providers and sandbox.kind == SANDBOX_DOCKER and shutil.which(sandbox.docker_path) is None:
-        raise SetupError(f"tools.sandbox.kind is docker but `{sandbox.docker_path}` was not found; install Docker "
-                         "or set tools.sandbox.kind to none")
+        raise SetupError(f"설정의 '실행 위치'가 docker인데 docker 프로그램({sandbox.docker_path})을 찾을 수 없습니다. "
+                         "Docker를 설치하거나 '실행 위치'를 none으로 변경하세요.")
     router = build_router(cfg, catalog, set(providers))
     trace = None
     trace_dir = cfg.trace_dir(project_root)
