@@ -400,7 +400,7 @@ async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, 
         assert (await s.client.get("/api/runs/..%2Fetc")).status_code == 400
         assert (await s.client.get("/api/runs/W1;rm")).status_code == 400
         res = await s.client.get("/api/runs/r20260926-999999")
-        assert res.status_code == 404 and "unknown run" in res.json()["error"]
+        assert res.status_code == 404 and "목록에 없는 run" in res.json()["error"]
         assert (await s.client.post("/api/runs/r20260926-999999/cancel", json={})).status_code == 404
         assert loads == []  # no guild scan for an id that is not in the run list
         scans = 0

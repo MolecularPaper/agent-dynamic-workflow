@@ -14,6 +14,7 @@ import time
 from aiohttp import web
 
 from src.dashboard.context import DashboardContext
+from src.dashboard.jsonapi import error_text
 from src.domain.envelope import SAFE_RUN_ID
 
 _RUNS_TTL = 30.0  # seconds a scanned list is served before a poll rescans the messenger
@@ -60,7 +61,7 @@ class RunList:
     async def _known_run(self, run: str) -> bool:
         """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
         if not SAFE_RUN_ID.fullmatch(run):
-            raise web.HTTPBadRequest(text='{"error": "invalid run id"}', content_type="application/json")
+            raise web.HTTPBadRequest(text=error_text("run id의 형식이 올바르지 않습니다."), content_type="application/json")
         # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
         # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
         return run in await self.run_ids() or (await self._context.rt.view(run)).directive is not None
@@ -69,5 +70,6 @@ class RunList:
         """The run named in the request's path: 400 for a malformed id, 404 for an id that is not a run."""
         run = request.match_info["run"]
         if not await self._known_run(run):
-            raise web.HTTPNotFound(text=f'{{"error": "unknown run {run}"}}', content_type="application/json")
+            raise web.HTTPNotFound(text=error_text(f"목록에 없는 run입니다({run}). 목록을 새로고침한 뒤 다시 시도하세요."),
+                                   content_type="application/json")
         return run
