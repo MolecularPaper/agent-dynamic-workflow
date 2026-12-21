@@ -12,7 +12,7 @@ from aiohttp import web
 
 from src.config import CONFIG_PATH, AdwConfig, unknown_keys
 from src.dashboard.context import DashboardContext
-from src.dashboard.jsonapi import json_object
+from src.dashboard.jsonapi import error_text, json_object
 from src.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
 from src.errors import SetupError
 from src.secrets import secret_names
@@ -24,7 +24,8 @@ class SettingsRoutes:
 
     def _root(self) -> Path:
         if self._context.project_root is None:
-            raise web.HTTPConflict(text='{"error": "no project is open"}', content_type="application/json")
+            raise web.HTTPConflict(text=error_text("열려 있는 프로젝트가 없습니다. 프로젝트 폴더를 먼저 여세요."),
+                                   content_type="application/json")
         return self._context.project_root
 
     def _config(self) -> AdwConfig:
@@ -72,13 +73,9 @@ class SettingsRoutes:
             except SetupError as exc:
                 # The form was drawn from defaults, not from this file: writing it back would silently replace
                 # every setting the operator had. Only an explicit overwrite (after the page asked) does that.
-                return web.json_response({"error": f"the current {CONFIG_PATH} cannot be read ({exc}); saving would "
-                                                   "replace it with the form's values", "needs_overwrite": True},
+                return web.json_response({"error": f"현재 설정 파일을 읽을 수 없습니다. {exc}", "needs_overwrite": True},
                                          status=409)
-        data = body.get("config")
-        if not isinstance(data, dict):
-            return web.json_response({"error": "config must be an object"}, status=400)
-        cfg = save_config(root, data)
+        cfg = save_config(root, body.get("config"))  # anything but a mapping is refused there
         return web.json_response({"result": f"{CONFIG_PATH} saved", "config": config_json(cfg),
                                  "form": form_sections(cfg), "restart_required": self._restart_required()})
 
@@ -106,12 +103,13 @@ class SettingsRoutes:
         name = str(body.get("name", ""))
         allowed = secret_names(self._config_or_defaults())
         if name not in allowed:
-            return web.json_response({"error": f"{name!r} is not a variable the configuration refers to "
-                                               f"(allowed: {sorted(allowed)})"}, status=400)
+            # without the name: it is whatever the request carried, possibly a key sent as the name
+            return web.json_response({"error": "설정에서 사용하지 않는 변수 이름이어서 저장할 수 없습니다. 저장할 수 있는 "
+                                               f"이름: {', '.join(sorted(allowed))}."}, status=400)
         if body.get("delete"):
             if not self._context.secrets.delete(name):
-                return web.json_response({"error": f"{name} is not stored here (set in the environment of this "
-                                                   "process, or not at all)"}, status=409)
+                return web.json_response({"error": f"이 프로그램에 저장된 {name} 값이 없습니다. 운영체제의 환경 변수로 "
+                                                   "설정한 값은 이 화면에서 삭제할 수 없습니다."}, status=409)
             result = f"{name} removed"
         else:
             self._context.secrets.set(name, str(body.get("value", "")))

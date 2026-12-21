@@ -210,7 +210,7 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
         assert d.server.secrets is d.ctl.secrets and not Path.home().joinpath(".adw/secrets.yaml").exists()
 
         res = await d.client.post("/api/secrets", json={"name": "PATH", "value": "/tmp"})
-        assert res.status_code == 400 and "not a variable the configuration refers to" in res.json()["error"]
+        assert res.status_code == 400 and "설정에서 사용하지 않는 변수 이름" in res.json()["error"]
         # Widening the allow list through the settings API must not work either: the settings save refuses
         # the name, and a hand-edited file naming it still cannot store a value under it.
         cfg = (await d.client.get("/api/settings")).json()["config"]
