@@ -474,7 +474,7 @@ async def test_a_port_in_use_is_a_setup_error(repo):
     await first.start()
     try:
         second = DashboardServer(rt, port=first.port)  # e.g. a second adw-desktop on the same --port
-        with pytest.raises(SetupError, match="choose another port with --port"):
+        with pytest.raises(SetupError, match="--port 옵션으로 다른 포트를 지정하세요"):
             await second.start()
     finally:
         await first.stop()

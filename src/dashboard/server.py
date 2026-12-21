@@ -133,8 +133,9 @@ class DashboardServer:
         except OSError as exc:  # e.g. the port of another adw process: one line, like every other startup failure
             await self._runner.cleanup()
             self._runner = None
-            raise SetupError(f"dashboard cannot listen on {DASHBOARD_HOST}:{self.port} ({exc}); another adw "
-                             "process may already serve it: stop it or choose another port with --port") from exc
+            raise SetupError(f"대시보드를 {DASHBOARD_HOST}:{self.port}에서 열 수 없습니다({exc}). 다른 adw-desktop "
+                             "프로그램이 이 포트를 사용 중일 수 있습니다. 그 프로그램을 종료하거나 --port 옵션으로 다른 "
+                             "포트를 지정하세요.") from exc
         self.port = self._runner.addresses[0][1]  # the port the system chose when 0 was asked for
         self.url = f"http://{DASHBOARD_HOST}:{self.port}/"
         return self.url
