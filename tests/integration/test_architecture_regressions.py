@@ -36,7 +36,7 @@ def test_messenger_factory_follows_the_configured_type():
     assert type(serving).__name__ == "DiscordMessenger" and serving.register_commands is True
     assert observing.register_commands is False and observing.tree.get_commands() == []
     cfg.messenger.type = "carrier-pigeon"  # type: ignore[assignment] - a hand-edited config
-    with pytest.raises(SetupError, match="messenger.type"):
+    with pytest.raises(SetupError, match="'메신저 종류'에 알 수 없는 값"):
         build_messenger(cfg)
 
 
