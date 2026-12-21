@@ -10,7 +10,7 @@ name: Desktop build
 # The run title shows the version being built. run-name is evaluated before any job starts and reads only the
 # github, inputs and vars contexts, so it cannot read pyproject.toml: the version is written here and
 # tests/unit/test_desktop_build.py fails when it differs from [project].version.
-run-name: Desktop build v0.5.1
+run-name: Desktop build v0.5.2
 
 on:
   workflow_dispatch:
