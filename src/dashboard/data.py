@@ -243,13 +243,14 @@ def model_check(router: ModelRouter, org: OrgRegistry) -> dict[str, Any]:
     problems: list[str] = []
     error = None
     if not available:
-        error = ("no LLM provider is available: store the API key of at least one provider in the settings "
-                 "(Anthropic is required for the Management agents)")
+        error = ("사용할 수 있는 프로바이더가 없습니다. 설정의 'API 키·토큰'에서 프로바이더의 API 키를 저장하세요. 관리 역할 "
+                 "에이전트(Director, Division, HR)에는 Claude를 제공하는 프로바이더가 필요합니다.")
     else:
         try:
             changes = router.assign(org)
         except NoEligibleModel as exc:
-            error = f"cannot staff the organization with the available providers {available}: {exc}"
+            error = (f"사용할 수 있는 프로바이더({', '.join(available)})의 모델로는 조직의 에이전트를 모두 배정할 수 "
+                     f"없습니다. 조건에 맞는 모델이 없습니다({exc}).")
         else:
             problems = router.validate_hierarchy(org)
     return {"available": available, "changes": changes, "problems": problems, "error": error,

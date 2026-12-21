@@ -196,12 +196,12 @@ async def test_model_check_reports_the_assignments_and_why_an_organization_canno
         s.rt.router = ModelRouter(only_management, {"fake"}, s.rt.cfg.models.management_model)
         check = (await s.client.get("/api/models/check")).json()
         assert check["ok"] is False and check["changes"] == []
-        assert check["error"].startswith("cannot staff the organization with the available providers ['fake']")
+        assert check["error"].startswith("사용할 수 있는 프로바이더(fake)의 모델로는 조직의 에이전트를 모두 배정할 수 없습니다")
 
         s.rt.router.available = set()  # a runtime that only observes, started without any API key
         check = (await s.client.get("/api/models/check")).json()
         assert check["ok"] is False and check["available"] == []
-        assert check["error"].startswith("no LLM provider is available")
+        assert check["error"].startswith("사용할 수 있는 프로바이더가 없습니다")
 
 
 async def test_model_check_reads_the_committed_registry_as_utf8(repo):
