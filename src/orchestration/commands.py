@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from src.domain.address import DIRECTOR, USER
 from src.domain.envelope import SUMMARY_CHARS, MsgType
 from src.domain.work import BUDGET_QUESTION
+from src.gitops.service import GitError
 from src.orchestration.context import new_run_id, resume_wait_reason
 from src.orchestration.status import render_status
 
@@ -28,7 +29,10 @@ class UserCommands:
 
     async def start_run(self, base_branch: str, instruction: str, requested_by: str = USER) -> str:
         run = new_run_id()
-        await self.rt.git.rev(base_branch)  # fail fast on unknown branches
+        try:
+            await self.rt.git.rev(base_branch)  # fail fast on unknown branches
+        except GitError as exc:
+            raise GitError(await self._explain_unknown_base(base_branch), exc.said) from exc
         # base_branch stays the revision as given: `build_context` creates the run branch from it (`git branch`
         # resolves `origin/feature` but not a bare `feature` without a local branch). pr_base is the branch
         # name the PR API wants, resolved here so an impossible PR base fails before the DIRECTIVE is posted.
@@ -41,9 +45,22 @@ class UserCommands:
                                     "requested_by": requested_by, "remote_url": remote_url})
         return run
 
+    async def _explain_unknown_base(self, base_branch: str) -> str:
+        """Why ``base_branch`` names no commit: the repository has no commit at all, or its branches have other
+        names (the one checked out is named, so the operator can enter it)."""
+        code, _, _ = await self.rt.git.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
+        if code != 0:
+            return ("저장소에 커밋이 하나도 없어 run을 시작할 수 없습니다. 프로젝트 폴더에서 첫 커밋을 만든 뒤 다시 "
+                    "시작하세요(git add -A 다음에 git commit -m \"첫 커밋\").")
+        _, current, _ = await self.rt.git.run("branch", "--show-current", check=False)
+        current = current.strip()  # empty on a detached HEAD
+        hint = f" 지금 사용 중인 브랜치는 {current}입니다." if current else ""
+        return (f"기준 브랜치를 찾을 수 없습니다({base_branch}). 저장소에 이 이름의 브랜치가 없습니다.{hint} "
+                "'기준 브랜치' 칸에 저장소에 있는 브랜치 이름을 입력하세요.")
+
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
         if budget_usd is not None and not (math.isfinite(budget_usd) and budget_usd > 0):
-            raise ValueError(f"budget_usd must be a positive amount, not {budget_usd!r}")
+            raise ValueError("추가 예산은 0보다 큰 금액이어야 합니다.")
         runs = [run] if run else await self.rt.messenger.list_runs()  # the Discord messenger lists run threads only
         for i, candidate in enumerate(reversed(runs)):
             # Only the named or newest run is fetched from the server; older runs are checked in the
