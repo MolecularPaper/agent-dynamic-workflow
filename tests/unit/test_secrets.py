@@ -56,7 +56,7 @@ def test_deleting_a_saved_value_restores_the_inherited_environment_value(tmp_pat
     assert store.delete("OPENAI_API_KEY", environ=env) is True
     assert env["OPENAI_API_KEY"] == "sk-shell-0123456789"
     rows = {r["name"]: r for r in store.status(cfg, environ=env)}
-    assert rows["OPENAI_API_KEY"] == {"name": "OPENAI_API_KEY", "used_by": ["models.providers.openai"], "set": True,
+    assert rows["OPENAI_API_KEY"] == {"name": "OPENAI_API_KEY", "used_by": ["프로바이더 openai"], "set": True,
                                       "source": "environment", "hint": "…6789"}
     # set() over a shell value, then delete: the same fallback
     store.set("OPENAI_API_KEY", "sk-new-0123456789", environ=env)
@@ -76,21 +76,21 @@ def test_store_rejects_bad_names_and_values(tmp_path):
     # Well-formed names that are not secrets: the configuration (editable from the dashboard) may name them
     # in api_key_env, and they would reach every child process since scrubbed_env keeps them.
     for name in ("PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "HOME", "GIT_SSH_COMMAND"):
-        with pytest.raises(ValueError, match="not a secret variable name"):
+        with pytest.raises(ValueError, match="KEY, TOKEN, SECRET, PASSWORD 가운데 하나"):
             store.set(name, "/tmp/evil.so", environ={})
     cfg = AdwConfig(project="p")
     cfg.models.providers["x"] = ProviderConfig(kind="openai_compat", api_key_env="LD_PRELOAD", base_url="http://h")
     assert "LD_PRELOAD" not in secret_names(cfg)
-    with pytest.raises(ValueError, match="empty"):
+    with pytest.raises(ValueError, match="값이 비어 있습니다"):
         store.set("KEY", "   ", environ={})
-    with pytest.raises(ValueError, match="control"):
+    with pytest.raises(ValueError, match="제어 문자"):
         store.set("KEY", "a\nb", environ={})
     assert not store.path.exists()
     store.path.write_text("- not a mapping\n")
-    with pytest.raises(SetupError, match="mapping"):
+    with pytest.raises(SetupError, match="'이름: 값' 형식"):
         store.load()
     store.path.write_text("KEY: [\n")
-    with pytest.raises(SetupError, match="cannot read the saved secrets"):  # one line, not a traceback
+    with pytest.raises(SetupError, match="YAML 문법이 올바르지 않습니다"):  # one line, not a traceback
         store.export({})
 
 
@@ -122,7 +122,7 @@ def test_the_store_ignores_entries_whose_name_it_would_refuse(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="src.secrets"):
         assert store.export(env) == ["OPENAI_API_KEY"]
     assert env == {"PATH": "/usr/bin", "OPENAI_API_KEY": "sk-openai-0123456789"}
-    assert "LD_PRELOAD" in caplog.text and "not a secret variable name" in caplog.text
+    assert "LD_PRELOAD" in caplog.text and "not a name the store accepts" in caplog.text
     assert store.load() == {"OPENAI_API_KEY": "sk-openai-0123456789"}
     store.set("GITHUB_TOKEN", "ghp-0123456789ab", environ=env)  # the next write drops the refused entries
     assert yaml.safe_load(store.path.read_text()) == {"GITHUB_TOKEN": "ghp-0123456789ab",
@@ -137,8 +137,9 @@ def test_status_names_only_the_variables_the_configuration_uses_and_never_values
     cfg.models.providers["anthropic"] = ProviderConfig(kind="claude_code", api_key_env="ANTHROPIC_API_KEY")
     names = secret_names(cfg)
     assert "ANTHROPIC_API_KEY" not in names  # claude_code needs no key
-    assert names["DEEPSEEK_API_KEY"] == ["models.providers.deepseek"]
-    assert names["DISCORD_BOT_TOKEN"] == ["messenger.discord"]
+    assert names["DEEPSEEK_API_KEY"] == ["프로바이더 deepseek"]
+    assert names["DISCORD_BOT_TOKEN"] == ["Discord 봇"]
+    assert (names["GITHUB_TOKEN"], names["GITLAB_TOKEN"]) == (["PR 생성(GitHub)"], ["MR 생성(GitLab)"])
     assert set(names) >= {"GITHUB_TOKEN", "GITLAB_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"}
     cfg.git.hosting = "github"
     assert "GITLAB_TOKEN" not in secret_names(cfg)
@@ -147,11 +148,11 @@ def test_status_names_only_the_variables_the_configuration_uses_and_never_values
     env = {"OPENAI_API_KEY": "sk-openai-0123456789", "GITHUB_TOKEN": "short"}
     store.set("DEEPSEEK_API_KEY", "sk-deepseek-0123456789", environ=env)
     rows = {r["name"]: r for r in store.status(cfg, environ=env)}
-    assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["models.providers.deepseek"],
+    assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["프로바이더 deepseek"],
                                         "set": True, "source": "store", "hint": "…6789"}
     assert rows["OPENAI_API_KEY"]["source"] == "environment" and rows["OPENAI_API_KEY"]["hint"] == "…6789"
     assert rows["GITHUB_TOKEN"]["hint"] is None  # too short for a hint to be safe
-    assert rows["DISCORD_BOT_TOKEN"] == {"name": "DISCORD_BOT_TOKEN", "used_by": ["messenger.discord"], "set": False,
+    assert rows["DISCORD_BOT_TOKEN"] == {"name": "DISCORD_BOT_TOKEN", "used_by": ["Discord 봇"], "set": False,
                                         "source": None, "hint": None}
     text = str(store.status(cfg, environ=env))
     assert "sk-deepseek-0123456789" not in text and "sk-openai-0123456789" not in text

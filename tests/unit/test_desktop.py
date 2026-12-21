@@ -202,7 +202,7 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
         assert res.status_code == 200, res.text
         assert "sk-deepseek-0123456789" not in res.text
         rows = {r["name"]: r for r in res.json()["secrets"]}
-        assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["models.providers.deepseek"],
+        assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["프로바이더 deepseek"],
                                             "set": True, "source": "store", "hint": "…6789"}
         assert os.environ["DEEPSEEK_API_KEY"] == "sk-deepseek-0123456789"
         monkeypatch.delenv("DEEPSEEK_API_KEY")  # keep the test's environment clean afterwards
@@ -339,7 +339,7 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
 
     store_path = tmp_path / "home/secrets.yaml"
     store_path.parent.mkdir()
-    store_path.write_text("DISCORD_BOT_TOKEN: [\n")
+    store_path.write_text("DISCORD_BOT_TOKEN: [bot-token-0123456789\n")  # the parser's message quotes this line
     ctl = AppController(state_path=tmp_path / "home/desktop.json", secrets=SecretStore(store_path))
     ctl.project = repo
     ctl.auto_start = False
@@ -347,10 +347,12 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
     try:
         async with httpx.AsyncClient(base_url=url) as client:
             status = (await client.get("/api/app/status")).json()
-            assert "secrets.yaml" in status["secrets_error"]
+            assert "secrets.yaml" in status["secrets_error"] and "YAML 문법이 올바르지 않습니다" in status["secrets_error"]
+            assert "bot-token" not in status["secrets_error"]
             assert (await client.get("/api/settings")).status_code == 200  # repairable from the page
             res = await client.get("/api/secrets")
             assert res.status_code == 200 and "secrets.yaml" in res.json()["error"] and res.json()["secrets"] == []
+            assert "bot-token" not in res.text
             res = await client.post("/api/secrets", json={"reset": True})  # the page's "move the broken file aside"
             assert res.status_code == 200 and "broken-" in res.json()["result"], res.text
             assert not store_path.exists() and list(store_path.parent.glob("secrets.yaml.broken-*"))
