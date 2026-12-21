@@ -236,7 +236,7 @@ async def test_the_pr_base_must_be_a_branch_when_a_pr_is_opened(repo):
     run = await rt.start_run("HEAD", "x")  # HEAD on the checked-out branch is that branch
     assert RunView(await messenger.history(run)).directive.payload["pr_base"] == "main"
     sh("git", "checkout", "-q", "--detach", cwd=repo)
-    with pytest.raises(GitError, match="not a branch"):
+    with pytest.raises(GitError, match="브랜치가 아닙니다"):
         await rt.start_run("HEAD", "x")
     rt.cfg.git.create_pr = False
     assert await rt.start_run("HEAD", "x")  # a local experiment without a PR may start on any revision

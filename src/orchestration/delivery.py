@@ -85,8 +85,8 @@ class Delivery:
         if branch is not None:
             return branch
         if self.cfg.git.push and self.cfg.git.create_pr:
-            raise GitError(f"base {base!r} is not a branch: the PR base must be a branch (set git.create_pr to "
-                           "false to run on a commit or tag without a PR)")
+            raise GitError(f"'기준 브랜치' 칸의 값({base})이 브랜치가 아닙니다. PR의 대상은 브랜치여야 합니다. 브랜치 이름을 "
+                           "입력하거나, 커밋이나 태그를 기준으로 실행하려면 설정의 '완료 시 PR/MR 생성'을 끄세요.")
         return base
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:

@@ -200,7 +200,7 @@ async def test_the_pr_base_and_the_checks_are_resolved_without_a_runtime(repo):
     delivery = Delivery(config=cfg, git=GitService(repo, repo.parent / "worktrees"), pr_creator=None)
     assert await delivery.pr_base("main") == "main" and await delivery.pr_base("HEAD") == "main"
     commit = sh("git", "rev-parse", "HEAD", cwd=repo)
-    with pytest.raises(GitError, match="the PR base must be a branch"):
+    with pytest.raises(GitError, match="PR의 대상은 브랜치여야 합니다"):
         await delivery.pr_base(commit)
     cfg.git.create_pr = False
     assert await delivery.pr_base(commit) == commit  # a run on a commit, without a PR
