@@ -8,7 +8,7 @@
 | Team | `adw/<run>/<dept>.<w>/<team>/_team` | Department 브랜치 |
 | Worker | `adw/<run>/<dept>.<w>/<team>/<worker>.<k>` | Team 브랜치 |
 
-- git은 ref를 파일로 저장하므로 `a/b`와 `a/b/c` 브랜치는 공존할 수 없다(출처 R8).
+- git은 ref를 파일로 저장하므로 `a/b`와 `a/b/c` 브랜치는 공존할 수 없다(출처: [gitrepository-layout 문서](https://git-scm.com/docs/gitrepository-layout)).
   - 통합 브랜치의 리프 이름을 `_base`/`_dept`/`_team`으로 두어 어떤 브랜치 이름도 다른 브랜치의 디렉터리 접두어가 되지 않게 했다.
   - 이 성질은 `tests/unit/test_tools_and_git.py::test_branch_names_never_collide`와 `test_branches_can_coexist_in_git`로 검증한다.
 - 구성 요소는 `[a-z0-9][a-z0-9.-]*`만 허용하고, `..`, `.lock` 접미어, `.`로 끝나는 이름은 거부한다.
@@ -21,12 +21,12 @@
   3. Department → 작업용: Division 승인 시
   4. 작업용 → 사용자 브랜치: PR
 - 통합 브랜치는 worktree 없이 병합한다.
-  1. `git merge-tree --write-tree --name-only`로 병합 트리를 계산하고 충돌을 판정한다(출처 R7). 이 옵션은 git 2.38에서 추가되었으며(출처 R18), 개발 환경은 2.43이다.
+  1. `git merge-tree --write-tree --name-only`로 병합 트리를 계산하고 충돌을 판정한다(출처: [git-merge-tree 문서](https://git-scm.com/docs/git-merge-tree)). 이 옵션은 git 2.38에서 추가되었으며(출처: [git 2.38 릴리스 노트](https://github.com/git/git/blob/master/Documentation/RelNotes/2.38.0.txt)), 개발 환경은 2.43이다.
   2. `git commit-tree <tree> -p <target> -p <source>`로 두 부모를 가진 병합 커밋을 만든다.
   3. `git update-ref refs/heads/<target> <new> <old>`로 반영한다. `<old>` 값을 비교해 동시 갱신을 방지한다(CAS).
 - 이미 포함된 브랜치는 병합하지 않는다(`is_ancestor`).
 - ref를 바꾸는 모든 작업은 단일 asyncio 락(ref 락)으로 직렬화한다. worktree의 생성·삭제·정리(`worktree add|remove|prune`)와 목록 조회(`worktree list`)는 별도의 worktree 락으로 서로 배제한다(git이 새 항목의 파일을 차례로 쓰는 동안 조회하면 `failed to read .git/worktrees/<id>/commondir`로 실패한다). worktree 락은 항상 ref 락보다 먼저 잡고 ref 락을 쥔 채로는 기다리지 않으므로, 수 초가 걸리는 체크아웃을 기다리는 동안에도 다른 브랜치의 커밋·병합은 진행된다. 대시보드의 브랜치 표처럼 정합성보다 응답성이 중요한 읽기 전용 조회는 `worktrees_snapshot()`으로 락 없이 조회하고, 항목을 쓰는 중에 나는 일시 오류(`failed to read .git/worktrees/<id>/commondir`)만 재시도한다(`tests/integration/test_review_followups.py`의 worktree 회귀 테스트).
-- worktree는 Worker 브랜치에만 만든다(출처 R9). 경로는 `~/.adw/worktrees/<project>/<branch 치환>`이다.
+- worktree는 Worker 브랜치에만 만든다(출처: [git-worktree 문서](https://git-scm.com/docs/git-worktree)). 경로는 `~/.adw/worktrees/<project>/<branch 치환>`이다.
 - run이 끝나거나(`DirectorAgent.finalize`) 취소되면(`/adw cancel` → CANCEL) `Runtime.cleanup_run`이 그 run의 worktree를 모두 제거한다. 오류로 멈춘 run은 취소하여 정리한다. `git.keep_branches: false`이면 작업용 브랜치에 이미 병합된 중간 브랜치(Department·Team·Worker)만 삭제한다(`merge-base --is-ancestor`로 확인). 취소된 run처럼 병합되지 않은 브랜치는 커밋 유실을 막기 위해 남긴다. 작업용 브랜치(`adw/<run>/_base`)는 PR의 head이므로 항상 남긴다.
 
 ## 3. 충돌 해결(자식 브랜치 쪽에서 해결)
@@ -55,8 +55,8 @@
   - 원격 URL이 `github.com`이면 GitHub를 쓴다.
   - 호스트 이름에 `gitlab`이 있거나 `git.gitlab_url`의 호스트와 같으면 GitLab을 쓴다.
   - `github`/`gitlab`으로 고정할 수도 있다.
-- GitHub: REST `POST /repos/{owner}/{repo}/pulls`로 PR(head=작업용, base=사용자 브랜치)을 생성한다(출처 R10). 토큰은 `GITHUB_TOKEN`이다. 같은 head/base의 PR이 이미 있으면(422) 그 PR의 URL을 반환한다.
-- GitLab(2026-09-25 사용자 결정으로 추가): REST `POST /api/v4/projects/:id/merge_requests`로 MR(source=작업용, target=사용자 브랜치)을 생성한다(출처 R13).
+- GitHub: REST `POST /repos/{owner}/{repo}/pulls`로 PR(head=작업용, base=사용자 브랜치)을 생성한다(출처: [GitHub REST API 문서](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)). 토큰은 `GITHUB_TOKEN`이다. 같은 head/base의 PR이 이미 있으면(422) 그 PR의 URL을 반환한다.
+- GitLab(2026-09-25 사용자 결정으로 추가): REST `POST /api/v4/projects/:id/merge_requests`로 MR(source=작업용, target=사용자 브랜치)을 생성한다(출처: [GitLab Merge requests API 문서](https://docs.gitlab.com/api/merge_requests/)).
   - `:id`에는 URL 인코딩한 프로젝트 경로를 넣는다. 중첩 그룹 `group/sub/project`도 지원한다.
   - 토큰은 `GITLAB_TOKEN`이고 `PRIVATE-TOKEN` 헤더로 보낸다.
   - 같은 브랜치의 열린 MR이 이미 있으면(409) `state=opened`로 조회해 그 MR의 URL을 반환한다.
