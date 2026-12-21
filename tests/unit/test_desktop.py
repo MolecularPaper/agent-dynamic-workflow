@@ -81,7 +81,7 @@ async def test_without_a_runtime_only_the_app_and_settings_endpoints_work(tmp_pa
 
         # A directory that is not a repository is refused; a repository is opened and initialised.
         res = await d.client.post("/api/app/project", json={"path": str(tmp_path)})
-        assert res.status_code == 400 and "git repository" in res.json()["error"]
+        assert res.status_code == 400 and "git 저장소가 아닌 폴더" in res.json()["error"]
         res = await d.client.post("/api/app/project", json={"path": str(repo)})
         assert res.status_code == 200, res.text
         assert res.json()["created"] == [".adw/config.yaml", ".adw/org/registry.yaml"]
@@ -410,11 +410,11 @@ async def test_a_typed_path_below_a_folder_the_user_may_not_enter_is_a_request_e
 
     monkeypatch.setattr(Path, "is_dir", guarded_is_dir)
     typed = tmp_path / "locked" / "project"
-    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+    with pytest.raises(ValueError, match="폴더를 확인할 수 없습니다.*권한이 없습니다"):
         AppController.browse(str(typed))
-    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+    with pytest.raises(ValueError, match="폴더를 확인할 수 없습니다.*권한이 없습니다"):
         await AppController(state_path=tmp_path / "desktop.json").open_project(str(typed))
-    with pytest.raises(ValueError, match="is not a directory"):
+    with pytest.raises(ValueError, match="폴더가 없거나 폴더가 아닌 경로"):
         AppController.browse(str(tmp_path / "missing"))
 
 
