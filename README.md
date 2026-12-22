@@ -24,6 +24,8 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   run 시작·질문 답변·취소는 slash command와 같은 메신저 메시지로 게시된다.
   지시사항과 답변은 Markdown으로 작성하며, 입력란의 '미리보기' 탭과 run 상세의 '지시사항' 탭에서 서식이 적용된 모양을 확인한다.
   모델 화면에서는 모델 배정 점검과 프로바이더 모델 동기화를 실행한다.
+  원인이 ADW 밖에 있는 문제(Claude Code의 버전과 로그인, Discord 설정, 커밋이 없는 저장소)로 런타임이 시작하지 못하거나 run이 멈추면 화면에 원인과 조치 버튼을 표시한다.
+  운영자가 조치를 선택하면 프로그램이 `claude update` 실행, Discord 봇의 권한 켜기, 첫 커밋 생성, 멈춘 작업의 재시도를 대신 수행한다([운영 문서 7절](docs/design/09-operations.md), [복구 문서 6절](docs/design/06-recovery.md)).
   설정(`.adw/config.yaml`)과 API 키·토큰도 같은 화면에서 관리한다.
   설정 화면은 왼쪽 메뉴로 항목을 나누어 표시하며, 검색란에서 레이블이나 설정 경로로 항목을 찾을 수 있다.
   실행, 조직, 모델 메뉴는 런타임이 실행 중일 때만 표시한다([운영 문서 7절](docs/design/09-operations.md)).
@@ -50,6 +52,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 5. **런타임 시작과 run 시작**: 화면 상단 막대에서 실행 방식을 선택하고 '시작'을 눌러 런타임을 시작한다.
    모델 화면의 '모델 배정 점검'으로 모델 배정과 성능 서열을 확인한다.
    run은 Discord에서 프로젝트 카테고리의 `#adw-control`에 입력하는 `/adw run base:main instruction:"..."` 또는 실행 화면의 '새 run'으로 시작한다.
+   '새 run' 팝업에서는 기준 브랜치를 저장소의 브랜치 목록에서 선택한다.
 6. **재개·취소·예산**: [운영 문서 4절·7절](docs/design/09-operations.md).
 
 ### 실행 옵션과 단일 실행 파일
