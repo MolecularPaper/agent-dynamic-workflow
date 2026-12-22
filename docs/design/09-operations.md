@@ -32,8 +32,28 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
    - scope: `bot`, `applications.commands`
    - 권한: Manage Channels, Manage Webhooks, Create Public Threads, Send Messages in Threads, Read Message History, Add Reactions, Attach Files
 4. `DISCORD_BOT_TOKEN`을 설정하고(환경 변수 또는 대시보드의 'API 키·토큰'), 서버 id를 `.adw/config.yaml`의 `messenger.discord.guild_id`에 기록한다. 서버 id는 Discord 클라이언트의 '개발자 모드'를 켠 뒤 서버 이름을 우클릭 → 'ID 복사'로 얻는다(출처: [Discord 지원 문서](https://support.discord.com/hc/en-us/articles/206346498)).
-5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절). 시작할 때 `/adw` 슬래시 명령을 그 서버에 등록하고(관찰 전용 방식의 런타임은 등록하지 않는다), 채널(`adw-control`, `adw-org`, `adw-runs` 포럼, `adw-dept-*`; 이름은 `messenger.discord.*` 설정, 08 문서 2절)이 없으면 만든다. 명령이 Discord에 보이지 않으면 봇 초대 시 `applications.commands` scope가 빠졌는지와 `guild_id`가 맞는지 확인한다.
-6. Discord 서버(길드) 하나에는 ADW 프로젝트 하나만 둔다. 봉투에 프로젝트 식별자가 없으므로 두 런타임이 같은 서버를 쓰면 서로의 run을 처리한다.
+5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절).
+   시작할 때 `/adw` 슬래시 명령을 그 서버에 등록한다(관찰 전용 방식의 런타임은 등록하지 않는다).
+   프로젝트의 카테고리(이름은 `messenger.discord.category`, 비어 있으면 프로젝트 이름)가 없으면 만들고, 채널(`adw-control`, `adw-org`, `adw-runs` 포럼, `adw-dept-*`; 이름은 `messenger.discord.*` 설정, 08 문서 2절)을 그 카테고리 안에 만든다.
+   `adw-control`은 에이전트 실행 방식의 런타임을 시작할 때, 나머지 채널은 처음 사용할 때 만든다.
+   명령이 Discord에 보이지 않으면 봇 초대 시 `applications.commands` scope가 빠졌는지와 `guild_id`가 맞는지 확인한다.
+6. Discord 서버(길드) 하나에서 여러 프로젝트를 실행할 수 있다(사용자 결정, 2026-12-22).
+   데스크톱 프로그램 하나는 프로젝트 하나를 열므로 프로젝트마다 프로그램을 하나씩 실행하고, 각 프로젝트의 설정에 같은 `guild_id`를 입력한다.
+   각 프로세스는 자기 프로젝트의 카테고리에 있는 채널의 메시지와 명령만 처리한다(02 문서 5절).
+   - `/adw` 명령은 대상 프로젝트의 카테고리에 있는 채널이나 스레드에서 입력한다.
+     어느 프로젝트의 카테고리에도 속하지 않는 채널에서 입력한 명령에는 어느 프로세스도 응답하지 않는다.
+     Discord는 3초 안에 첫 응답을 받지 못한 명령의 토큰을 무효로 처리한다(출처: [Discord Receiving and Responding 문서](https://docs.discord.com/developers/interactions/receiving-and-responding), 2026-12-22 확인).
+   - 카테고리 하나에는 채널을 50개까지, 서버 하나에는 카테고리를 50개까지 둘 수 있다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인, [Discord Account Caps, Server Caps, and More](https://support.discord.com/hc/en-us/articles/33694251638295), 2026-12-22 확인).
+     `adw-control`, `adw-org`, `adw-runs`가 3개를 차지하므로 프로젝트 하나의 Department 채널은 47개까지 만들 수 있다.
+   - 이름이 같은 프로젝트를 한 서버에서 실행하면 같은 카테고리를 사용하므로 `messenger.discord.category`에 서로 다른 이름을 지정한다.
+     카테고리는 이름의 대소문자와 공백의 차이를 구분하지 않고 찾는다.
+   - Discord에서 카테고리의 이름을 변경하면 `messenger.discord.category`도 같은 이름으로 변경한다.
+     변경하지 않으면 다음에 시작할 때 설정에 있는 이름의 카테고리를 새로 만들고, 이름을 변경한 카테고리에 있는 run은 조회하지 못한다.
+   - 런타임이 실행 중일 때 채널을 카테고리 밖으로 옮기거나 카테고리를 삭제하면 그 채널의 메시지를 처리하지 않는다.
+     카테고리를 삭제해도 Discord는 그 안의 채널을 삭제하지 않고 채널의 `parent_id`만 제거한다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인).
+   - 0.5.2 이하 버전이 만든 채널은 카테고리에 속해 있지 않다.
+     새 버전의 런타임을 시작하기 전에 Discord에서 프로젝트 이름의 카테고리를 만들고 기존 채널을 그 카테고리로 옮긴다.
+     옮기지 않으면 카테고리에 채널을 새로 만들며, 이전 채널에 있는 run은 조회하거나 재개하지 못한다.
 
 ## 3. 대상 프로젝트 준비
 1. 데스크톱 프로그램을 실행하고(4절) 열기 화면에서 대상 프로젝트의 git 저장소 폴더를 연다.
@@ -60,7 +80,7 @@ ADW는 데스크톱 프로그램으로만 실행한다.
 |---|---|
 | 프로그램 실행 | `uv run adw-desktop [--project <repo>] [--port 8765] [--browser] [--no-open] [--verbose]` 또는 단일 실행 파일(8절). 마지막으로 연 프로젝트가 있으면 저장된 실행 방식으로 런타임을 자동으로 시작하고, 런타임을 중지한 상태로 종료했다면 다음 실행에서는 시작하지 않는다(`$ADW_HOME/desktop.json`) |
 | 실행 방식 | 런타임이 정지한 동안 상단 막대의 실행 방식 선택 상자에서 선택한다. '에이전트 실행'은 이 프로세스가 run을 처리하고, '관찰 전용'은 에이전트 실행 방식의 다른 프로세스가 run을 처리할 때 메신저 이력과 git만 읽는다(7절) |
-| run 시작 | Discord `#adw-control`에서 `/adw run base:main instruction:<지시>` 또는 실행 화면의 '새 run'(`POST /api/runs`) |
+| run 시작 | Discord에서 프로젝트 카테고리의 `#adw-control`에 입력하는 `/adw run base:main instruction:<지시>` 또는 실행 화면의 '새 run'(`POST /api/runs`) |
 | 질문 응답 | `/adw answer text:<답변> [run:<run id>] [budget_usd:<추가 예산>]` (인자는 이름으로 지정하므로 순서는 무관하다. run을 생략하면 가장 최근 run의 열린 질문에 답한다. 재기동 후 이전 run에 답하려면 run을 지정한다.) 또는 실행 화면의 답변 폼 |
 | 예산 도달 | Director가 `QUESTION(kind=budget)`을 게시하고 run이 멈춘다. `/adw answer text:<답변> budget_usd:<추가액>` 또는 답변 폼의 '추가 예산'으로 예산을 늘리면 이어진다(07 문서 2절) |
 | 현황 | `/adw status` 또는 실행 화면. 상태 문서는 실행 화면의 '문서' 탭과 `GET /api/runs/{run}`의 `status_markdown`에 있다 |
@@ -119,6 +139,8 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 ## 6. 이 환경에서 검증하지 못한 항목
 - 실제 LLM 호출: 이 개발 환경에는 LLM API 키가 없다. Anthropic 어댑터는 요청 형태(fallbacks 베타, effort, 강제 tool_choice 미사용, refusal 처리)를 모의 클라이언트로 검증했다.
 - 실제 Discord 연동: 이 개발 환경에서는 discord.com으로 나가는 연결이 차단되어 있다. 채널 라우팅 규칙과 봉투 인코딩은 단위 테스트로 검증했다. 실연동은 위 2~4절 절차로 확인해야 한다.
+  프로젝트별 카테고리 구분(2절 6항)은 Discord 객체를 대신하는 테스트용 객체로만 검증했다.
+  같은 봇 토큰으로 접속한 여러 프로세스가 서버의 메시지와 slash command를 모두 수신한다는 전제와, Discord가 카테고리 이름의 대소문자와 공백 외에는 변경하지 않고 저장한다는 전제는 실제 서버에서 확인하지 않았다.
 - Gemini 어댑터: 실 API로 검증하지 않았다.
 - Windows 런타임: Worker 명령의 인자 분리(`shlex.split`, POSIX 규칙)와 타임아웃 시 프로세스 그룹 종료(`os.killpg`, POSIX 전용)는 Windows에서 검증하지 않았다. 데스크톱 창·빌드의 미검증 항목은 8절에 있다.
 
