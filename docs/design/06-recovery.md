@@ -1,4 +1,4 @@
-# 06. 상태 도출·멱등성·재개
+# 06. 상태 도출·멱등성·재개·실패 처리
 
 ## 1. 상태 도출(`src/domain/work.py`의 `RunView`)
 워크플로우 상태는 저장하지 않고, 메신저 이력에서 매번 계산한다.
@@ -58,3 +58,58 @@
 - 절차(기기 교체): 새 기기에서 저장소를 clone하고 같은 설정으로 데스크톱 프로그램을 에이전트 실행 방식으로 실행한다(09 문서 9절). 시작 시 복원 → 자동 재개(3절)가 이어진다. 운영자가 할 일은 없다.
 - 한계: 마지막 동기화 이후 `interval_seconds` 이내의 게시는 잃을 수 있다(그 메시지의 핸들러가 재실행된다, 4절). Worker worktree는 미러하지 않으므로 커밋되지 않은 작업은 사라지고, 해당 TASK가 마지막 커밋 상태에서 다시 실행된다. 이력 파일은 압축·정리하지 않는다(run당 파일 하나, 메시지 수에 비례).
 - 검증: `tests/unit/test_ledger_mirror.py`, `tests/integration/test_unattended.py::test_the_mirror_restores_a_run_on_a_fresh_clone`.
+
+## 6. 핸들러 실패 처리와 진단(`src/orchestration/failures.py`, `src/diagnosis.py`)
+핸들러가 실패한 메시지는 실패했다는 이유만으로 ack하지 않는다.
+보낸 에이전트가 답을 기다리고 있으므로, 실패한 메시지를 ack하면 처리할 메시지가 없는 상태로 run이 멈추기 때문이다.
+`FailurePolicy.on_failure`는 실패의 원인을 아래 표의 순서로 판정하여 처리하고, 결과를 `ERROR` 메시지로 사용자에게 게시한다.
+
+| 순서 | 실패의 원인 | 처리 |
+|---|---|---|
+| 1 | 계정이 프로바이더나 모델을 사용할 수 없다(`ProviderExhausted`) | 그 프로바이더나 모델을 라우팅에서 제외하고 에이전트를 다른 모델로 옮긴 뒤 메시지를 바로 다시 처리한다. 옮길 모델이 없는 에이전트(Management 에이전트, 조건에 맞는 다른 모델이 없는 에이전트)의 메시지는 2번으로 처리한다 |
+| 2 | 운영자가 조치해야 해결된다(`Diagnosis.needs_operator`) | 첫 실패에서 자동 재시도를 중단하고 메시지를 배달 실패로 남긴다. `ERROR`의 `payload.diagnosis`에 문제 코드와 값(설치된 버전, 필요한 버전, 모델, 프로바이더)을 기록한다 |
+| 3 | 프로바이더의 일시 오류가 재시도 횟수를 넘겼다(`ProviderUnavailable`, `TransientLLMError`) | 프로바이더가 `workflow.failover_after_minutes` 이상의 대기를 요구하면 그 모델(모델을 알 수 없으면 프로바이더)을 그 시각까지 라우팅에서 제외하고 에이전트를 다른 모델로 옮긴다. 대기가 그보다 짧거나 옮길 모델이 없으면 프로바이더를 쿨다운한 뒤 메시지를 자동으로 다시 처리한다(3절) |
+| 4 | 그 밖의 원인(턴 한도, 도구 호출 반복, 거부 응답, git 명령 실패, 버그) | `workflow.handler_retry_seconds` 뒤에 다시 시도하며, 시도 횟수는 처음을 포함해 `workflow.max_handler_attempts`회다. 모두 실패하면 Worker는 완료하지 못한 작업을 Leader에게 제출하고(`submit_partial`), 그 밖의 메시지는 배달 실패로 남긴다 |
+
+- 배달 실패(dead letter)는 ack되지 않은 채 남아 있지만 런타임이 스스로 다시 시도하지 않는 메시지다(`RunView.dead_letters`).
+  대기 중인 메시지가 배달 실패뿐인 run의 상태는 `blocked`다.
+  운영자는 대시보드의 조치 버튼(09 문서 7절의 '문제 진단과 조치'), run 상세의 '재전달', Discord의 `/adw resume`으로 다시 시도한다.
+- 2번을 첫 실패에서 중단하는 이유는 운영자가 조치하기 전에는 같은 호출이 같은 오류로 끝나기 때문이다.
+  Claude Code 버전이 낮아 모든 호출이 `API Error: 400`으로 끝나는 run이 그 예이며, 이 경우 `max_handler_attempts`회까지 시도해도 결과는 달라지지 않는다.
+- 진단된 실패의 `ERROR` 요약은 운영자가 읽는 한국어 문장이다(문제의 제목, 원인, 런타임이 메시지를 처리한 방법).
+  Discord와 run의 타임라인에 이 요약이 표시된다.
+  진단되지 않은 실패의 요약은 오류 원문을 그대로 포함하며, 원문은 두 경우 모두 `payload.error`에 있다.
+
+### 진단
+`diagnose`는 예외와 그 원인(`__cause__`, 8단계까지)을 읽어 문제 코드(`src/problems.py`)를 정한다.
+명령을 실행하거나 파일을 읽거나 외부 서비스를 호출하지 않는다.
+
+- `SetupError`는 예외를 발생시킨 코드가 지정한 코드(`SetupError.problem`)를 그대로 사용한다.
+- 모델 호출의 오류는 프로바이더가 보고한 오류(`LLMError`)의 문구만 Claude Code 오류 참조의 문구와 대조한다(출처: [Claude Code 오류 참조](https://code.claude.com/docs/en/errors), 2026-12-22 확인).
+  에이전트가 작업하면서 출력한 문자열은 대조하지 않으므로, 저장소의 파일이나 명령의 출력에 같은 문구가 있어도 문제로 판정하지 않는다.
+- 어느 규칙에도 해당하지 않는 실패는 진단하지 않고 표의 4번으로 처리한다.
+
+| 문제 코드 | 판별 근거 | 발생 시점 | 화면의 조치(09 문서 7절) |
+|---|---|---|---|
+| `claude_code_outdated` | `Claude Code <버전> does not support this model; version <버전> or newer is required`, `claude_code_version_too_old` | 모델 호출 | Claude Code 업데이트, 모델 변경 |
+| `claude_code_below_policy` | `Claude Code <버전> or later is required for your organization`, 조직 정책의 최소 버전 미달 문구 | 모델 호출 | Claude Code 업데이트 |
+| `claude_code_missing` | `claude-agent-sdk`의 `CLINotFoundError`, 시작할 때 Management 에이전트가 사용할 `claude` 프로그램이 없다 | 모델 호출, 런타임 시작 | 설치 안내 열기, 모델 설정 열기 |
+| `claude_code_login` | `Not logged in`, `Login expired`, `OAuth token revoked`처럼 로그인을 요구하는 문구, 런타임이 시작한 뒤의 로그인 점검(09 문서 7절) | 모델 호출, 런타임이 시작한 뒤의 점검 | 없음(원인 문장이 `claude auth login` 실행을 안내한다) |
+| `model_unavailable` | `There's an issue with the selected model`, `model_not_found`, 모델 범위의 `ProviderExhausted` | 모델 호출 | 모델 변경 |
+| `provider_rejected` | `Credit balance is too low`, `Invalid API key`, 프로바이더 범위의 `ProviderExhausted` | 모델 호출 | API 키·토큰 설정 열기 |
+| `provider_busy` | `ProviderUnavailable`, `TransientLLMError` | 모델 호출 | 없음(운영자 조치가 필요하지 않으며 표의 3번으로 자동 재시도한다) |
+| `discord_token_missing` | 저장된 봇 토큰이 없다 | 런타임 시작 | API 키·토큰 설정 열기 |
+| `discord_token_rejected` | `discord.LoginFailure` | 런타임 시작 | API 키·토큰 설정 열기, Discord 개발자 포털 열기 |
+| `discord_intent_disabled` | `discord.PrivilegedIntentsRequired` | 런타임 시작 | 권한 켜기, Discord 개발자 포털 열기 |
+| `discord_guild_unreachable` | 서버 id가 없다, `discord.NotFound`, `discord.Forbidden` | 런타임 시작 | 메신저 설정 열기 |
+| `management_model_invalid` | Management 모델이 카탈로그에 없거나, Claude 모델이 아니거나, 성능 점수가 없다 | 런타임 시작 | 모델 설정 열기 |
+| `claude_unavailable` | Management 에이전트가 사용할 Claude 프로바이더가 없다(API 키가 없고 Claude Code 로그인 방식도 아니다) | 런타임 시작 | API 키·토큰 설정 열기, 모델 설정 열기 |
+| `docker_missing` | `tools.sandbox.kind: docker`인데 `docker` 프로그램이 없다 | 런타임 시작 | 도구 설정 열기 |
+| `git_missing` | `git`이 없거나 필요한 버전보다 낮다 | 런타임 시작 | Git 설치 페이지 열기 |
+| `repo_without_commit` | 저장소에 커밋이 없다 | run 시작 | 첫 커밋 만들기 |
+
+- 문제마다 조치 목록의 마지막에는 표시 위치에 맞는 버튼이 하나 더 있다.
+  run의 배달 실패에는 '다시 시도', 런타임 시작 실패에는 '다시 시작', 시작한 뒤의 점검에는 '다시 확인'이다(`Diagnosis.describe`의 `stage`).
+- 문제의 제목, 원인 문장, 조치 목록은 `src/diagnosis.py`의 `_RULES`에 있고, 이력에는 코드와 값만 기록한다(`Diagnosis.record`).
+  화면은 이력의 기록에서 문장을 다시 만들며(`describe_record`), 이 버전이 모르는 코드의 기록은 진단되지 않은 실패로 표시한다.
+- 검증: `tests/unit/test_diagnosis.py`, `tests/unit/test_failure_policy.py`.
