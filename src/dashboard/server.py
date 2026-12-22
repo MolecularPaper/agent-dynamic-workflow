@@ -3,8 +3,8 @@
 This module holds the server's lifecycle (``start``, ``stop``), the runtime it serves (``attach``, ``detach``)
 and the route table. The handlers are in the route groups:
 
-- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org`` and
-  ``POST /api/markdown`` (the preview of a Markdown text)
+- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/new-run`` (what the
+  dialog of a new run offers), ``/api/org`` and ``POST /api/markdown`` (the preview of a Markdown text)
 - ``routes_models.py``: ``/api/models`` (the catalog), ``/api/models/check`` and the action
   ``POST /api/models/sync``
 - ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
@@ -38,7 +38,7 @@ from src.errors import SetupError
 from src.secrets import SecretStore
 
 # Path prefixes of the routes that call the runtime: the guard answers them 409 while none is attached.
-_NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/org", "/api/models")
+_NEEDS_RUNTIME = ("/api/overview", "/api/runs", "/api/new-run", "/api/org", "/api/models")
 
 
 class _ContextAttribute:
@@ -89,6 +89,7 @@ class DashboardServer:
             web.get("/", self._pages.index),
             web.get("/api/overview", self._pages.overview),
             web.get("/api/runs/{run}", self._pages.run),
+            web.get("/api/new-run", self._pages.new_run),
             web.get("/api/org", self._pages.org),
             web.get("/api/models", models.models),
             web.get("/api/models/check", models.check),
