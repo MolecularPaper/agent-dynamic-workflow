@@ -1,7 +1,9 @@
 """Which environment variables hold credentials, judged by their names.
 
-The secret store accepts a name only when it contains one of ``SECRET_HINTS``; every command ADW runs gets an
-environment without the variables ``is_scrubbed`` names, so a stored value never reaches a Worker command.
+The secret store accepts a name only when it contains one of ``SECRET_HINTS``; every command ADW runs for an
+agent gets an environment without the variables ``is_scrubbed`` names, so a stored value never reaches a Worker
+command. (A program the operator has ADW run, the ``claude`` CLI, gets the whole environment, like the CLI the
+provider itself starts: ``src.tools.shell.run_program``.)
 """
 
 from __future__ import annotations
