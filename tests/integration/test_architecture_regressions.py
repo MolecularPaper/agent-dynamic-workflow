@@ -35,6 +35,9 @@ def test_messenger_factory_follows_the_configured_type():
     observing = build_messenger(cfg, observe_only=True)
     assert type(serving).__name__ == "DiscordMessenger" and serving.register_commands is True
     assert observing.register_commands is False and observing.tree.get_commands() == []
+    assert serving.category == observing.category == "demo"  # the project name unless a category is configured
+    cfg.messenger.discord.category = "team-a"
+    assert build_messenger(cfg).category == "team-a"
     cfg.messenger.type = "carrier-pigeon"  # type: ignore[assignment] - a hand-edited config
     with pytest.raises(SetupError, match="'메신저 종류'에 알 수 없는 값"):
         build_messenger(cfg)
