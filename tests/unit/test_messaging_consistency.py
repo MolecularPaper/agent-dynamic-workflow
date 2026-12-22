@@ -272,8 +272,8 @@ def test_a_thread_name_is_parsed_back_to_the_run_it_was_built_from():
 
 # ---------------------------------------------------------------------- discord: the category of a project
 async def test_the_category_of_a_project_is_found_by_its_name_or_created():
-    """Several categories may carry the name (two processes of a project that started together): every process
-    settles on the oldest. Capitals and spacing do not tell two names apart, and only a category counts."""
+    """Of several categories with the name the oldest is the project's. Capitals and spacing do not tell two
+    names apart, and only a category counts."""
     m = discord_messenger()
     m.category = "My Project"
     m._guild = guild = Guild([Category(30, "my  project"), Category(20, "MY PROJECT"), Category(5, "other"),
@@ -282,6 +282,30 @@ async def test_the_category_of_a_project_is_found_by_its_name_or_created():
     m._guild = empty = Guild([Category(5, "other"), Channel(4, [], "my project", None)])
     created = await m._own_category()
     assert empty.made == [("category", "My Project", None)] and isinstance(created, Category)
+
+
+async def test_two_processes_that_create_the_category_together_settle_on_the_same_one():
+    """Neither process of a project finds the category, so each creates one: both must end up in the one
+    created first, or each would read and post in a category the other ignores."""
+
+    class RacingGuild(Guild):
+        """Another process creates its category, with ``rival_id``, while this one creates its own."""
+
+        def __init__(self, rival_id: int) -> None:
+            super().__init__()
+            self.rival_id = rival_id
+
+        async def create_category(self, name: str) -> Category:
+            own = await super().create_category(name)
+            self.channels.append(Category(self.rival_id, name))
+            return own
+
+    m = discord_messenger()
+    m._guild = created_second = RacingGuild(rival_id=50)  # the other process was first: ids grow with time
+    assert (await m._own_category()).id == 50 and len(created_second.made) == 1
+    m._guild = created_first = RacingGuild(rival_id=900)
+    own = await m._own_category()
+    assert own.id < 900 and created_first.made == [("category", "demo", None)]  # its own is the older one
 
 
 async def test_start_prepares_the_category_and_only_a_serving_process_makes_the_command_channel(monkeypatch):
