@@ -201,9 +201,14 @@ class RulesConfig(BaseModel):
     paths: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".adw/rules"])
 
 
+_DISCORD_NAME_LIMIT = 100  # characters Discord accepts in the name of a channel or a category
+
+
 class DiscordConfig(BaseModel):
     guild_id: int | None = None
     token_env: str = "DISCORD_BOT_TOKEN"
+    # the category that holds this project's channels; None: the project name (``AdwConfig.discord_category``)
+    category: str | None = Field(default=None, max_length=_DISCORD_NAME_LIMIT)
     control_channel: str = "adw-control"
     org_channel: str = "adw-org"
     runs_forum: str = "adw-runs"
@@ -342,6 +347,12 @@ class AdwConfig(BaseModel):
         if self.messenger.file.dir:
             return self._operator_path(self.messenger.file.dir, project_root, "messenger.file.dir", "ledger files")
         return adw_home() / "ledger" / project_root.name
+
+    def discord_category(self) -> str:
+        """Name of the Discord category that holds this project's channels and keeps them apart from those of
+        another project on the same server (default: the project name)."""
+        name = (self.messenger.discord.category or "").strip() or self.project.strip()
+        return name[:_DISCORD_NAME_LIMIT]
 
     def trace_dir(self, project_root: Path) -> Path | None:
         if not self.logging.trace_dir:

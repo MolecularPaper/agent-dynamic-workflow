@@ -25,12 +25,13 @@ from src.secrets import SecretStore
 # the item: one or two short, plain sentences that say what it is and, where it matters, what to enter, with
 # technical terms spelled out. Every item and every section has one.
 _LABELS: dict[str, tuple[str, str]] = {
-    "project": ("프로젝트 이름", "화면에 표시하는 이름이다."),
+    "project": ("프로젝트 이름", "화면에 표시하는 이름이다. Discord 카테고리를 따로 정하지 않으면 이 이름의 카테고리에 채널을 만든다."),
     "messenger": ("메신저", "사용자와 에이전트가 메시지를 주고받는 방법을 정한다."),
     "messenger.type": ("메신저 종류", "discord는 Discord 서버에서 주고받는다. file은 Discord 없이 이 PC의 파일에 기록하고 이 화면에서 주고받는다. memory는 테스트 전용이다."),
     "messenger.discord": ("Discord", "메신저 종류가 discord일 때 사용하는 설정이다."),
     "messenger.discord.guild_id": ("서버(길드) id", "ADW가 사용할 Discord 서버의 고유 번호다. Discord에서 개발자 모드를 켜고 서버 이름을 우클릭하면 나오는 메뉴에서 ID를 복사한다."),
     "messenger.discord.token_env": ("봇 토큰 환경 변수 이름", "봇 토큰을 보관하는 항목의 이름이다. 토큰은 이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다. 보통 변경하지 않는다."),
+    "messenger.discord.category": ("카테고리", "이 프로젝트의 채널을 묶어 둘 Discord 카테고리 이름이다. 비워 두면 프로젝트 이름을 사용한다. 카테고리가 없으면 봇이 만든다."),
     "messenger.discord.control_channel": ("명령 채널", "사용자가 /adw 명령을 입력하는 채널의 이름이다. 채널이 없으면 봇이 만든다."),
     "messenger.discord.org_channel": ("조직 채널", "에이전트 조직의 변경을 논의하는 채널의 이름이다. 채널이 없으면 봇이 만든다."),
     "messenger.discord.runs_forum": ("run 포럼", "작업 한 건(run)마다 게시글이 하나씩 생기는 포럼 채널의 이름이다. 채널이 없으면 봇이 만든다."),
