@@ -201,9 +201,11 @@ async def test_a_thread_archived_after_the_scan_is_still_found():
 async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     from src.errors import SetupError
     from src.messaging.discord_transport import DiscordMessenger
+    from src.problems import DISCORD_GUILD_UNREACHABLE, DISCORD_TOKEN_MISSING
 
-    with pytest.raises(SetupError, match="Discord 서버 id가 없습니다"):
+    with pytest.raises(SetupError, match="Discord 서버 id가 없습니다") as no_guild:
         DiscordMessenger(DiscordConfig(), category="demo")
+    assert no_guild.value.problem == DISCORD_GUILD_UNREACHABLE
     with pytest.raises(SetupError, match="Discord 카테고리 이름이 없습니다"):  # a project whose name is blank
         DiscordMessenger(DiscordConfig(guild_id=1), category="")
     monkeypatch.delenv("ADW_TEST_TOKEN", raising=False)
@@ -212,23 +214,31 @@ async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     async def handler(stored):
         return None
 
-    with pytest.raises(SetupError, match="Discord 봇 토큰이 없습니다"):
+    with pytest.raises(SetupError, match="Discord 봇 토큰이 없습니다") as no_token:
         await messenger.start(handler)
+    assert no_token.value.problem == DISCORD_TOKEN_MISSING
 
 
 def test_discord_startup_failures_say_what_the_operator_does_about_them():
-    """The failures an operator meets while setting the bot up are explained by their kind; any other keeps the
-    exception, which is what the log needs."""
+    """The failures an operator meets while setting the bot up are explained by their kind and name the problem
+    the dashboard offers remedies for; any other keeps the exception, which is what the log needs."""
     import discord
 
-    from src.messaging.discord_transport import _explain_startup
+    from src.messaging.discord_transport import _startup_error
+    from src.problems import DISCORD_GUILD_UNREACHABLE, DISCORD_INTENT_DISABLED, DISCORD_TOKEN_REJECTED
 
     response = SimpleNamespace(status=403, reason="Forbidden")
-    assert "봇 토큰을 거부했습니다" in _explain_startup(discord.LoginFailure("Improper token has been passed."))
-    assert "Message Content Intent를 켜세요" in _explain_startup(discord.PrivilegedIntentsRequired(None))
-    assert "'서버(길드) id'가 맞는지 확인하세요" in _explain_startup(discord.NotFound(response, "Unknown Guild"))
-    assert "applications.commands" in _explain_startup(discord.Forbidden(response, "Missing Access"))
-    assert _explain_startup(RuntimeError("boom")) == "Discord 연결을 준비하지 못했습니다(RuntimeError('boom'))."
+    cases = [
+        (discord.LoginFailure("Improper token has been passed."), "봇 토큰을 거부했습니다", DISCORD_TOKEN_REJECTED),
+        (discord.PrivilegedIntentsRequired(None), "Message Content Intent를 켜세요", DISCORD_INTENT_DISABLED),
+        (discord.NotFound(response, "Unknown Guild"), "'서버(길드) id'가 맞는지 확인하세요", DISCORD_GUILD_UNREACHABLE),
+        (discord.Forbidden(response, "Missing Access"), "applications.commands", DISCORD_GUILD_UNREACHABLE),
+    ]
+    for exc, text, problem in cases:
+        error = _startup_error(exc)
+        assert text in str(error) and error.problem == problem
+    other = _startup_error(RuntimeError("boom"))
+    assert str(other) == "Discord 연결을 준비하지 못했습니다(RuntimeError('boom'))." and other.problem is None
 
 
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
