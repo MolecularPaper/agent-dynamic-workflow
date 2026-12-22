@@ -95,6 +95,23 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
   Linux에서 실행한 결과는 PR의 리뷰 워크플로(`claude-code-review.yml`)에서 확인한다.
   리뷰어가 `ubuntu-latest`에서 `ruff`와 `pytest`를 실행하여 요약의 Verification에 결과를 적는다.
 
+### 브랜치
+
+- `dev`와 `main`에 직접 커밋하거나 push하지 않고, `dev`에서 분기한 작업 브랜치에서 작업한다(사용자 결정, 2026-12-22).
+- 작업 브랜치의 이름은 `<type>/<subject>` 형식으로 적는다.
+  `feat/prompt-form`과 `docs/branch-rule`이 그 예다.
+- type에는 '커밋'의 type 표에서 작업의 목적에 해당하는 값을 적는다.
+  새 기능을 추가하는 작업은 테스트와 문서의 커밋이 함께 있어도 `feat`으로 적는다.
+- subject에는 작업 대상을 영어 소문자와 숫자로 적고, 단어 사이는 하이픈(`-`)으로 잇는다.
+  버전 번호의 마침표는 그대로 적는다(`build/version-0.6.0`).
+- 작업 하나에 브랜치 하나를 사용하며, 관련이 없는 작업의 변경을 한 브랜치에 함께 커밋하지 않는다.
+- 분기하기 직전에 원격의 `dev`를 가져와 `origin/dev`에서 분기한다.
+
+```bash
+git fetch origin dev
+git switch -c feat/prompt-form origin/dev
+```
+
 ### 커밋
 
 - 코드나 문서를 변경했으면 별도 지시를 기다리지 않고 커밋한다.
@@ -133,16 +150,18 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 ### push와 PR
 
-- 작업 브랜치는 `dev`이며, `main`에 직접 커밋하거나 push하지 않는다.
 - 작업의 완료 지점은 커밋이 아니라 PR이다.
-  커밋을 마치면 push 승인을 요청하고, push한 뒤에는 `dev` → `main` PR의 생성 승인을 요청하는 데까지 진행한다.
+  커밋을 마치면 작업 브랜치의 push 승인을 요청하고, push한 뒤에는 작업 브랜치 → `dev` PR의 생성 승인을 요청하는 데까지 진행한다.
+- 작업 브랜치를 처음 push하기 전에 `git fetch origin dev`를 실행하고, 분기한 뒤 `origin/dev`에 커밋이 추가되었으면 작업 브랜치를 `origin/dev` 위로 rebase한다.
 - 여러 커밋은 한 번의 push로 올린다.
   PR이 열려 있는 동안에는 push마다 리뷰 워크플로가 실행된다(`.github/workflows/claude-code-review.yml`의 `pull_request` 트리거).
+- `dev` → `main` PR은 사용자가 요청할 때 생성한다.
 
 ### 버전 번호
 
 - 버전은 `pyproject.toml`의 `[project]` 테이블에 있는 `version`이다.
 - `dev` → `main` PR을 올리기 전에 지난 병합 이후의 커밋 기록을 확인하고 유의적 버전에 따라 버전을 올린다.
+  버전 올림도 `dev`에서 분기한 작업 브랜치(`build/version-0.6.0`처럼 올릴 버전을 적은 이름)에서 커밋하고 PR로 `dev`에 병합한다.
 
 | 커밋 기록                                 | 올릴 자리 |
 | ----------------------------------------- | --------- |
