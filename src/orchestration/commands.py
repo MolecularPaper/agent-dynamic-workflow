@@ -48,12 +48,10 @@ class UserCommands:
     async def _explain_unknown_base(self, base_branch: str) -> str:
         """Why ``base_branch`` names no commit: the repository has no commit at all, or its branches have other
         names (the one checked out is named, so the operator can enter it)."""
-        code, _, _ = await self.rt.git.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
-        if code != 0:
+        if not await self.rt.git.has_commits():
             return ("저장소에 커밋이 하나도 없어 run을 시작할 수 없습니다. 프로젝트 폴더에서 첫 커밋을 만든 뒤 다시 "
                     "시작하세요(git add -A 다음에 git commit -m \"첫 커밋\").")
-        _, current, _ = await self.rt.git.run("branch", "--show-current", check=False)
-        current = current.strip()  # empty on a detached HEAD
+        current = await self.rt.git.current_branch()
         hint = f" 지금 사용 중인 브랜치는 {current}입니다." if current else ""
         return (f"기준 브랜치를 찾을 수 없습니다({base_branch}). 저장소에 이 이름의 브랜치가 없습니다.{hint} "
                 "'기준 브랜치' 칸에 저장소에 있는 브랜치 이름을 입력하세요.")
