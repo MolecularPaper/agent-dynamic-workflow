@@ -10,7 +10,6 @@ import logging
 import math
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Final, Literal
 
@@ -29,7 +28,7 @@ from src.llm.base import (
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from src.paths import CLAUDE_COMMAND, adw_home, bundled_claude_cli
+from src.paths import adw_home, claude_cli
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +57,7 @@ class ProviderConfig(BaseModel):
         if self.kind == KIND_FAKE:
             return True
         if self.kind == KIND_CLAUDE_CODE:
-            # claude-agent-sdk runs the CLI it ships before one on PATH (a service's PATH often lacks ~/.local/bin)
-            return bool(self.cli_path or bundled_claude_cli() or shutil.which(CLAUDE_COMMAND))
+            return claude_cli(self.cli_path) is not None
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())

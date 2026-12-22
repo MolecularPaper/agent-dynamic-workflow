@@ -811,11 +811,12 @@ async def test_claude_code_names_the_turn_limit():
 def test_the_claude_code_provider_is_available_through_the_cli_bundled_in_the_sdk(monkeypatch):
     """A systemd service runs with a PATH that lacks ~/.local/bin, where the Claude Code installer puts `claude`.
     The runtime calls Claude through the CLI that claude-agent-sdk ships, so that one makes the provider usable."""
-    import src.config as config
+    import src.paths as paths
 
-    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(paths.shutil, "which", lambda name: None)
     provider = ProviderConfig(kind="claude_code")
-    monkeypatch.setattr(config, "bundled_claude_cli", lambda: None)
-    assert not provider.available()
-    monkeypatch.setattr(config, "bundled_claude_cli", lambda: "/sdk/_bundled/claude")
-    assert provider.available()
+    monkeypatch.setattr(paths, "bundled_claude_cli", lambda: None)
+    assert not provider.available() and paths.claude_cli() is None
+    assert paths.claude_cli("/opt/claude") == "/opt/claude"  # the configured path is not looked up
+    monkeypatch.setattr(paths, "bundled_claude_cli", lambda: "/sdk/_bundled/claude")
+    assert provider.available() and paths.claude_cli() == "/sdk/_bundled/claude"

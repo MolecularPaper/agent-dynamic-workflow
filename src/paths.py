@@ -1,9 +1,10 @@
-"""Locations outside the project: the operator's ADW directory and the Claude Code CLI its SDK ships."""
+"""Locations outside the project: the operator's ADW directory and the Claude Code CLI the provider runs."""
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 
 CLAUDE_COMMAND = "claude"  # the Claude Code CLI as found on PATH
@@ -33,3 +34,10 @@ def bundled_claude_cli() -> str | None:
             if path.is_file():
                 return str(path)
     return None
+
+
+def claude_cli(configured: str | None = None) -> str | None:
+    """The Claude Code CLI the ``claude_code`` provider runs, or None when this machine has none: the
+    ``configured`` path, else the copy claude-agent-sdk ships (the SDK runs it before one on PATH; a service's
+    PATH often lacks ~/.local/bin), else ``claude`` on PATH."""
+    return configured or bundled_claude_cli() or shutil.which(CLAUDE_COMMAND)
