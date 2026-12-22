@@ -18,6 +18,7 @@ import webbrowser
 from pathlib import Path
 
 from src.config import DASHBOARD_PORT
+from src.desktop.console import hide_child_consoles
 from src.desktop.controller import AppController
 from src.errors import SetupError
 from src.logging_setup import configure_stderr
@@ -146,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args(argv)
     configure_stderr(args.verbose)
+    hide_child_consoles()  # Windows: git, the claude CLI and a Worker's commands open no console window
 
     controller = AppController()
     controller.load_state()
