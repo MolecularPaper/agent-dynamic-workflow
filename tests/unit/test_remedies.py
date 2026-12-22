@@ -187,7 +187,7 @@ async def test_retry_dispatches_only_the_work_stopped_for_that_problem(repo):
     # a runtime that only observes dispatches nothing
     with pytest.raises(RemedyFailed, match="런타임이 에이전트 실행 방식으로 실행 중일 때만"):
         await Remedies(_App(rt, serve=False)).apply(RETRY, "r1", problems.CLAUDE_CODE_OUTDATED)
-    with pytest.raises(RemedyFailed, match="런타임이 에이전트 실행 방식으로 실행 중일 때만"):
+    with pytest.raises(RemedyFailed, match="런타임이 실행 중일 때만"):
         await Remedies(_App(None)).apply(RETRY, "r1", problems.CLAUDE_CODE_OUTDATED)
     assert director.calls == 1
     await rt.stop()
@@ -257,6 +257,19 @@ async def test_the_first_commit_is_empty_and_leaves_the_files_of_the_folder_alon
     with pytest.raises(RemedyFailed, match="첫 커밋을 만들지 못했습니다"):
         await remedies.apply(GIT_FIRST_COMMIT)
     assert sh("git", "rev-list", "--count", "HEAD", cwd=root).strip() == "1"
+
+
+async def test_the_first_commit_needs_a_runtime_but_not_one_that_runs_the_agents(tmp_path):
+    """A run can be started on a dashboard that only observes, so the remedy of its repository works there."""
+    root = tmp_path / "fresh"
+    root.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=root)
+    git = GitService(root, tmp_path / "worktrees")
+    observing = _App(SimpleNamespace(git=git, cfg=AdwConfig(project="fresh")), serve=False)
+    assert (await Remedies(observing).apply(GIT_FIRST_COMMIT)).startswith("빈 커밋을 만들었습니다.")
+    assert await git.has_commits()
+    with pytest.raises(RemedyFailed, match="런타임이 실행 중일 때만"):
+        await Remedies(_App(None)).apply(GIT_FIRST_COMMIT)
 
 
 # ---------------------------------------------------------------------------- pages, restart, recheck

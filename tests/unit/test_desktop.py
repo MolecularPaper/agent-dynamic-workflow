@@ -388,7 +388,7 @@ async def test_the_fix_route_takes_the_id_of_a_remedy_and_nothing_to_run(tmp_pat
         res = await d.client.post("/api/app/fix", json={"id": "claude update && rm -rf /", "command": "rm -rf /"})
         assert res.status_code == 400 and "알 수 없는 조치입니다" in res.json()["error"]
         res = await d.client.post("/api/app/fix", json={"id": RETRY, "run": "r1", "code": CLAUDE_CODE_LOGIN})
-        assert res.status_code == 400 and "런타임이 에이전트 실행 방식으로 실행 중일 때만" in res.json()["error"]
+        assert res.status_code == 400 and "런타임이 실행 중일 때만" in res.json()["error"]
     # a dashboard without the desktop application (around a runtime) has no remedies
     server = DashboardServer(None, port=0, live=False)
     async with httpx.AsyncClient(base_url=await server.start()) as client:

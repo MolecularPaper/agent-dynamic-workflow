@@ -125,10 +125,13 @@ class Remedies:
             return await remedy(run, code)
 
     # ------------------------------------------------------------------ the stopped messages of a run
-    def _runtime(self) -> Any:
-        if self._app.runtime is None or not self._app.serving():
-            raise RemedyFailed("런타임이 에이전트 실행 방식으로 실행 중일 때만 할 수 있는 조치입니다. 런타임을 시작한 뒤 "
-                               "다시 선택하세요.")
+    def _runtime(self, *, serving: bool = True) -> Any:
+        """The running runtime; with ``serving``, only one whose agents run in this application."""
+        if self._app.runtime is None:
+            raise RemedyFailed("런타임이 실행 중일 때만 할 수 있는 조치입니다. 런타임을 시작한 뒤 다시 선택하세요.")
+        if serving and not self._app.serving():
+            raise RemedyFailed("런타임이 에이전트 실행 방식으로 실행 중일 때만 할 수 있는 조치입니다. 실행 방식을 "
+                               "'에이전트 실행'으로 선택해 런타임을 시작한 뒤 다시 선택하세요.")
         return self._app.runtime
 
     async def _stopped(self, run: str | None, codes: Iterable[str | None]) -> list[tuple[str, dict[str, Any]]]:
@@ -234,7 +237,7 @@ class Remedies:
     # ------------------------------------------------------------------ the repository, the runtime, pages
     async def _first_commit(self, run: str | None, code: str | None) -> str:
         try:
-            await self._runtime().git.create_first_commit()
+            await self._runtime(serving=False).git.create_first_commit()  # a run can be started while observing
         except GitError as exc:
             raise RemedyFailed(f"첫 커밋을 만들지 못했습니다. git의 응답: {exc.said[:_OUTPUT_CHARS]}") from exc
         return "빈 커밋을 만들었습니다. 이제 run을 시작할 수 있습니다."
