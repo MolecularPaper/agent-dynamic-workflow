@@ -21,11 +21,12 @@
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
-| `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`)와 대시보드 표시에 쓴다 |
+| `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`), 대시보드 표시, Discord 카테고리의 기본 이름에 쓴다 |
 | `messenger.type` | `discord` | 전송 계층. `discord`, `file`(run별 JSONL 이력 파일, 무인 운영·컨테이너용, 02 문서 7절), `memory`(테스트 전용, `messaging/factory.py`) |
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
-| `messenger.discord.control_channel` / `org_channel` / `runs_forum` / `dept_channel_prefix` | `adw-control` / `adw-org` / `adw-runs` / `adw-dept-` | 슬래시 명령 채널, HR↔Director 채널, run 포럼, Department 채널 접두어(02 문서 5절). 없으면 봇이 만든다 |
+| `messenger.discord.category` | 없음(프로젝트 이름) | 이 프로젝트의 채널을 묶는 Discord 카테고리의 이름(02 문서 5절). 100자까지 입력하며, 카테고리가 없으면 봇이 만든다. 한 서버에서 이름이 같은 프로젝트를 여러 개 실행할 때 서로 다른 이름을 지정한다(09 문서 2절) |
+| `messenger.discord.control_channel` / `org_channel` / `runs_forum` / `dept_channel_prefix` | `adw-control` / `adw-org` / `adw-runs` / `adw-dept-` | 슬래시 명령 채널, HR↔Director 채널, run 포럼, Department 채널 접두어(02 문서 5절). 없으면 봇이 프로젝트의 카테고리 안에 만든다 |
 | `messenger.discord.avatar_base_url` | 없음 | 에이전트 아바타 이미지의 기준 URL(webhook `avatar_url`) |
 | `messenger.file.dir` | 없음(`$ADW_HOME/ledger/<project>`) | 이력 디렉터리. 상대 경로는 프로젝트 기준이며 저장소 안이면 경고한다 |
 | `messenger.file.fsync` | true | 레코드마다 fsync. 끄면 빠르지만 정전 시 마지막 레코드를 잃을 수 있다 |
