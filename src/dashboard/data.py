@@ -23,9 +23,10 @@ from src.domain.work import (
 )
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter, NoEligibleModel
+from src.markdown import render_html, title_of
 from src.orchestration.status import render_status
 
-SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
+SUMMARY_CHARS = 500  # characters of a summary or a run's title shown in a row
 _PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
 _STATUS_NOTES = 20  # newest STATUS records listed on a run's page
 _MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
@@ -119,6 +120,12 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
 
 
+def _instruction(view: RunView) -> str:
+    """What the operator asked of the run, as written (Markdown); ``""`` for a run without a DIRECTIVE."""
+    directive = view.directive
+    return str(directive.payload.get("instruction", "")) if directive is not None else ""
+
+
 def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
                 paused_kind: str = USAGE_LIMIT_PAUSE, items: list[dict[str, Any]] | None = None,
                 paused_until: str | None = None) -> dict[str, Any]:
@@ -143,7 +150,7 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
         "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
         "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
-        "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
+        "title": title_of(_instruction(view))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
         "requested_by": directive.payload.get("requested_by"),
         "started_at": directive.ts, "updated_at": view.envelopes[-1].ts,
@@ -175,6 +182,7 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
     failures = view.failures()
     answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
     detail.update({
+        "instruction_html": render_html(_instruction(view)),
         "work_item_rows": items,
         "usage_by_agent": usage_by_agent(view),
         "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", CLARIFICATION_QUESTION)}

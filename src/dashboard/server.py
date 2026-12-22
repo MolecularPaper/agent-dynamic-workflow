@@ -3,7 +3,8 @@
 This module holds the server's lifecycle (``start``, ``stop``), the runtime it serves (``attach``, ``detach``)
 and the route table. The handlers are in the route groups:
 
-- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org``
+- ``routes_pages.py``: ``/`` (the page), ``/api/overview``, ``/api/runs/{run}``, ``/api/org`` and
+  ``POST /api/markdown`` (the preview of a Markdown text)
 - ``routes_models.py``: ``/api/models`` (the catalog), ``/api/models/check`` and the action
   ``POST /api/models/sync``
 - ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
@@ -92,6 +93,7 @@ class DashboardServer:
             web.get("/api/models", models.models),
             web.get("/api/models/check", models.check),
             web.post("/api/models/sync", models.sync),
+            web.post("/api/markdown", self._pages.markdown),
             web.post("/api/runs", actions.start_run),
             web.post("/api/runs/refresh", actions.refresh_runs),
             web.post("/api/runs/{run}/answer", actions.answer),
