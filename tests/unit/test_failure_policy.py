@@ -37,6 +37,7 @@ from src.llm.base import (
     AgentLoopProvider,
     ChatMessage,
     CompletionRequest,
+    LLMError,
     ProviderExhaustedError,
     TokenUsage,
     TransientLLMError,
@@ -48,6 +49,7 @@ from src.llm.fake_provider import FakeProvider
 from src.llm.gemini_provider import classify_api_error
 from src.llm.openai_compat_provider import OpenAICompatProvider
 from src.orchestration.context import BudgetPaused
+from src.problems import CLAUDE_CODE_LOGIN, CLAUDE_CODE_OUTDATED, PROVIDER_REJECTED
 from src.tools.base import ToolBox
 from src.tools.fs import fs_tools
 from tests.conftest import build_runtime
@@ -140,6 +142,9 @@ async def test_a_failed_handler_is_retried_and_then_kept_as_a_dead_letter(repo):
     assert director.calls == 3 and [e.payload["attempt"] for e in errors] == [1, 2, 3]
     assert [e.payload["retryable"] for e in errors] == [True, True, False] and errors[-1].payload["dead_letter"]
     assert all(e.reply_to == directive.id and e.payload["kind"] == "handler" for e in errors)
+    # a failure no rule names keeps the error as it was raised
+    assert errors[0].summary.startswith("director failed while handling DIRECTIVE: boom 1")
+    assert all("diagnosis" not in e.payload for e in errors) and view.failures()[directive.id]["diagnosis"] is None
     # the message was never acked: it is pending as a dead letter, and no resume picks it up on its own
     assert [m.envelope.id for m in view.dead_letters()] == [directive.id] and view.pending() == []
     assert await rt.resume_pending("r1") == 0
@@ -326,18 +331,110 @@ async def test_an_exhausted_model_blocks_only_that_model(repo):
     await rt.stop()
 
 
-async def test_an_agent_with_nowhere_to_go_waits_for_its_provider_instead_of_losing_the_message(repo):
+async def test_an_agent_with_nowhere_to_go_is_stopped_with_a_diagnosis_instead_of_losing_the_message(repo):
+    """A refused key does not come back on its own: the message is not retried on a cooldown schedule (each
+    step would repeat the refused call) but kept as a dead letter that names the problem and its remedies."""
     rt, messenger, _, _ = build_runtime(repo, lambda *_: None, retry_backoff=[5.0])
     director = rt.handlers["director"] = Failing(
         ProviderExhausted("director: 401 invalid key", "fake", "claude-opus-5-5", "provider"))
     await rt.start()
     directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
                               payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    error = view.of_type(MsgType.ERROR)[0]
+    assert director.calls == 1 and [m.envelope.id for m in view.dead_letters()] == [directive.id]
+    assert "fake" not in rt._pauses and math.isinf(rt.router.blocked["provider:fake"])
+    assert error.payload["diagnosis"] == {"code": PROVIDER_REJECTED,
+                                          "values": {"model": "claude-opus-5-5", "provider": "fake"}}
+    assert error.payload["error"] == "director: 401 invalid key" and error.payload["retryable"] is False
+    assert "모델 서비스(fake)가 요청을 거부했습니다" in error.summary and "자동 재시도를 중단했습니다" in error.summary
+    # the operator saved a working key and picked "retry": a new attempt, and this time it works
+    assert await rt.redeliver("r1", directive.id) == 1
+    await rt.idle()
+    view = await view_of(messenger)
+    assert director.calls == 2 and view.dead_letters() == [] and view.unacked_actionable() == []
+    await rt.stop()
+
+
+def caused(exc: Exception, cause: Exception) -> Exception:
+    """``exc`` as the executor raises it: ``from`` the provider's error."""
+    exc.__cause__ = cause
+    return exc
+
+
+_OUTDATED = ("claude code error_during_execution: ['API Error: 400 Claude Code 2.1.251 does not support this model; "
+             "version 2.1.290 or newer is required. Run 'claude update', or update the Claude desktop app, then try again.']")
+
+
+async def test_a_failure_only_the_operator_can_resolve_stops_the_message_on_the_first_attempt(repo):
+    """The failure this policy branch was written for: an outdated Claude Code was retried three times, 30 s
+    apart, and then left as an English error. No retry can succeed before the update, so the first failure is
+    the dead letter, and its record carries what the dashboard offers remedies for."""
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    director = rt.handlers["director"] = Failing(caused(AgentError(f"director failed: {_OUTDATED}"), LLMError(_OUTDATED)))
+    await rt.start()
+    directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
+                              payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    errors = view.of_type(MsgType.ERROR)
+    assert director.calls == 1 and len(errors) == 1 and errors[0].reply_to == directive.id
+    payload = errors[0].payload
+    assert payload["kind"] == "handler" and payload["dead_letter"] is True and payload["retryable"] is False
+    assert payload["diagnosis"] == {"code": CLAUDE_CODE_OUTDATED, "values": {"installed": "2.1.251", "required": "2.1.290"}}
+    assert payload["error"] == f"director failed: {_OUTDATED}"  # the error as raised stays in the record
+    assert errors[0].summary == (
+        "director에서 DIRECTIVE 메시지를 처리하지 못했습니다. Claude Code 버전이 낮습니다. 이 PC에 설치된 Claude Code는 "
+        "2.1.251입니다. 이 모델을 사용하려면 2.1.290 이상이 필요합니다. 다시 시도해도 결과가 같으므로 자동 재시도를 "
+        "중단했습니다. 대시보드의 '조치 필요'에서 조치를 선택하세요.")
+    assert [m.envelope.id for m in view.dead_letters()] == [directive.id] and view.pending() == []
+    assert view.failures()[directive.id]["diagnosis"]["code"] == CLAUDE_CODE_OUTDATED
+    assert await rt.resume_pending("r1") == 0  # a restart or a provider's return does not repeat it
+    # after the remedy (the update) the operator has the message dispatched again
+    assert await rt.redeliver("r1", directive.id) == 1
+    await rt.idle()
+    view = await view_of(messenger)
+    assert director.calls == 2 and view.dead_letters() == [] and view.failures() == {}
+    await rt.stop()
+
+
+async def test_a_rejected_claude_code_login_is_stopped_instead_of_cooling_down(repo):
+    """Claude Code reports a rejected login as a retryable failure; once the turn's own retries are spent the
+    provider is not parked on a schedule that cannot help, the message waits for the operator to log in."""
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None, retry_backoff=[5.0])
+    login = TransientLLMError("claude code error_during_execution: ['Not logged in · Please run /login']")
+    director = rt.handlers["director"] = Failing(
+        caused(ProviderUnavailable(f"provider fake kept failing: {login}", "fake", model="claude-opus-5-5"), login))
+    await rt.start()
+    directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
+                              payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    error = view.of_type(MsgType.ERROR)[0]
+    assert director.calls == 1 and "fake" not in rt._pauses
+    assert [m.envelope.id for m in view.dead_letters()] == [directive.id]
+    assert error.payload["diagnosis"]["code"] == CLAUDE_CODE_LOGIN and "claude auth login" in error.summary
+    await rt.stop()
+
+
+async def test_a_provider_that_keeps_failing_still_cools_down_and_is_reported_in_the_operators_words(repo):
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None, retry_backoff=[5.0])
+    busy = TransientLLMError("503 overloaded")
+    director = rt.handlers["director"] = Failing(
+        caused(ProviderUnavailable(f"provider fake kept failing: {busy}", "fake", model="claude-opus-5-5"), busy))
+    await rt.start()
+    directive = await rt.send("r1", MsgType.DIRECTIVE, "user", "director",
+                              payload={"instruction": "x", "base_branch": "main"})
     pause = await until(lambda: rt._pauses.get("fake"))
     view = await view_of(messenger)
-    assert director.calls == 1 and [m.envelope.id for m in view.unacked_actionable()] == [directive.id]
-    assert pause.kind == "retry" and 250 < pause.until - time.time() <= 300  # the first cooldown step
-    assert "no other eligible model" in view.of_type(MsgType.ERROR)[0].summary
+    error = view.of_type(MsgType.ERROR)[0]
+    assert director.calls == 1 and pause.kind == "retry" and view.dead_letters() == []
+    assert [m.envelope.id for m in view.pending()] == [directive.id]
+    assert error.payload["kind"] == "provider" and error.payload["retryable"] is True and "diagnosis" not in error.payload
+    assert error.summary == ("director에서 DIRECTIVE 메시지를 처리하지 못했습니다. 모델 서비스가 응답하지 않습니다. 서버 "
+                             "과부하나 네트워크 문제로 모델 호출이 여러 번 실패했습니다. 메시지는 대기 상태로 남아 있으며 "
+                             "잠시 뒤 자동으로 다시 시도합니다.")
     await rt.stop()
 
 
