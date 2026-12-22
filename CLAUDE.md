@@ -156,6 +156,10 @@ git switch -c feat/prompt-form origin/dev
 - 여러 커밋은 한 번의 push로 올린다.
   PR이 열려 있는 동안에는 push마다 리뷰 워크플로가 실행된다(`.github/workflows/claude-code-review.yml`의 `pull_request` 트리거).
 - `dev` → `main` PR은 사용자가 요청할 때 생성한다.
+- PR 제목은 `<type>: <subject>` 형식으로 적는다(사용자 결정, 2026-12-22).
+  `feat: 프롬프트 입력란에 Markdown 서식 추가`가 그 예다.
+- PR 제목의 type에는 '커밋'의 type 표의 값을 적으며, 작업 브랜치의 PR에는 브랜치 이름의 type과 같은 값을 적는다.
+  subject에는 변경 내용을 요약하여 한국어로 적고 끝에 마침표를 적지 않는다.
 
 ### 버전 번호
 
