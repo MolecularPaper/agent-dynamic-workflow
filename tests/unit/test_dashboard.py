@@ -662,3 +662,95 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         page = (await s.client.get("/")).text
         assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
         s.rt._pauses["fake"].timer.cancel()
+
+
+# ---------------------------------------------------------------------------- diagnosed problems
+_OUTDATED = ("director failed: claude code success: API Error: 400 Claude Code 2.1.251 does not support this model; "
+             "version 2.1.290 or newer is required")
+
+
+def _stopped(directive: Envelope, to: str, record: object, error: str = _OUTDATED) -> tuple[Envelope, Envelope]:
+    """A message to ``to`` and the ERROR that left it undeliverable with the diagnosis ``record``."""
+    message = Envelope(run=directive.run, type=MsgType.WORK_ORDER, sender="director", to=to, summary="do it")
+    failed = Envelope(run=directive.run, type=MsgType.ERROR, sender="runtime", to="user", reply_to=message.id,
+                      payload={"kind": "handler", "attempt": 1, "dead_letter": True, "error": error, "diagnosis": record})
+    return message, failed
+
+
+def test_stopped_messages_with_a_diagnosis_are_shown_by_problem_with_their_remedies():
+    """One entry for the messages that stopped for the same reason: its remedies apply to all of them."""
+    d = _directive()
+    outdated = {"code": "claude_code_outdated", "values": {"installed": "2.1.251", "required": "2.1.290"}}
+    first, second = _stopped(d, "div:engineering", outdated), _stopped(d, "div:research", outdated)
+    done = Envelope(run="r1", type=MsgType.ERROR, sender="runtime", to="user", reply_to=d.id,
+                    payload={"kind": "handler", "attempt": 1, "dead_letter": True, "error": _OUTDATED, "diagnosis": outdated})
+    view = _view(d, done, *first, *second)
+    detail = data.run_detail("r1", view, branches=[], org_summary=None)
+    assert detail["state"] == "blocked" and detail["action_needed"] is True and detail["dead_letters"] == 3
+    assert detail["dead_letter_rows"] == []  # nothing is left for the list of unexplained failures
+    [problem] = detail["problems"]
+    assert problem["title"] == "Claude Code 버전이 낮습니다" and problem["detail"] == _OUTDATED
+    assert problem["cause"] == "이 PC에 설치된 Claude Code는 2.1.251입니다. 이 모델을 사용하려면 2.1.290 이상이 필요합니다."
+    assert [a["id"] for a in problem["actions"]] == ["claude_update", "settings_models", "retry"]
+    assert [(m["to"], m["attempts"]) for m in problem["messages"]] == [("director", 1), ("div:engineering", 1), ("div:research", 1)]
+    assert data.run_summary("r1", view)["action_needed"] is True
+
+
+def test_problems_with_different_causes_are_separate_and_an_unexplained_failure_keeps_the_run_blocked():
+    d = _directive()
+    opus = _stopped(d, "div:engineering", {"code": "model_unavailable", "values": {"model": "claude-opus-9"}}, "no such model")
+    haiku = _stopped(d, "div:research", {"code": "model_unavailable", "values": {"model": "claude-haiku-9"}}, "no such model")
+    done = Envelope(run="r1", type=MsgType.STATUS, sender="director", to="user", reply_to=d.id, summary="planned")
+    view = RunView([StoredMessage(envelope=d, message_id="0", acked=True),
+                    *(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate((done, *opus, *haiku), 1))])
+    detail = data.run_detail("r1", view, branches=[], org_summary=None)
+    assert [p["cause"].split("(")[1].split(")")[0] for p in detail["problems"]] == ["claude-opus-9", "claude-haiku-9"]
+    assert detail["action_needed"] is True
+    # a record this version has no rule for (written by a newer one) and a failure without a record are listed as
+    # before, and the run is then shown as blocked: its cause is not known
+    unknown = _stopped(d, "hr", {"code": "from_a_newer_version", "values": {}}, "strange")
+    plain = _stopped(d, "div:design", None, "boom")
+    mixed = RunView([*view.messages, *(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate((*unknown, *plain), 10))])
+    detail = data.run_detail("r1", mixed, branches=[], org_summary=None)
+    assert len(detail["problems"]) == 2 and [(r["to"], r["error"]) for r in detail["dead_letter_rows"]] == [("hr", "strange"), ("div:design", "boom")]
+    assert detail["action_needed"] is False and detail["state"] == "blocked"
+
+
+def test_a_run_that_waits_for_an_answer_or_has_ended_is_not_marked_as_needing_a_remedy():
+    d = _directive()
+    stopped = _stopped(d, "div:engineering", {"code": "claude_code_login", "values": {}}, "Not logged in")
+    question = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="which db?",
+                        payload={"kind": "clarification"})
+    waiting = data.run_summary("r1", _view(d, *stopped, question))
+    assert waiting["state"] == "waiting_answer" and waiting["action_needed"] is False
+    cancel = Envelope(run="r1", type=MsgType.CANCEL, sender="user", to="director")
+    assert data.run_summary("r1", _view(d, *stopped, cancel))["action_needed"] is False
+    # other work of the run goes on: the stopped part still needs the operator
+    working = data.run_summary("r1", _view(d, *stopped))
+    assert working["state"] == "in_progress" and working["action_needed"] is True
+
+
+def test_the_new_run_dialog_offers_the_branches_of_the_repository_and_names_one_without_a_commit():
+    offered = data.new_run(["adw/r1/_base", "dev", "main"], "dev", has_commits=True)
+    assert offered == {"branches": ["dev", "main"], "base_branch": "dev", "problem": None}  # the runtime's own are left out
+    assert data.new_run(["dev", "main"], None, has_commits=True)["base_branch"] == "dev"  # a detached HEAD: the first one
+    assert data.new_run(["dev", "main"], "adw/r1/_base", has_commits=True)["base_branch"] == "dev"
+    empty = data.new_run([], "main", has_commits=False)
+    assert empty["branches"] == [] and empty["base_branch"] is None
+    assert empty["problem"]["title"] == "이 저장소에는 아직 커밋이 없습니다"
+    assert [a["id"] for a in empty["problem"]["actions"]] == ["git_first_commit"]  # no "try again": the dialog stays open
+
+
+async def test_the_new_run_route_reads_the_branches_and_the_missing_first_commit_from_the_repository(repo, tmp_path):
+    sh("git", "branch", "adw/r1/_base", cwd=repo)
+    sh("git", "switch", "-q", "-c", "dev", cwd=repo)
+    async with _Server(repo) as s:
+        assert (await s.client.get("/api/new-run")).json() == {"branches": ["dev", "main"], "base_branch": "dev", "problem": None}
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=fresh)
+    async with _Server(fresh) as s:
+        body = (await s.client.get("/api/new-run")).json()
+        assert body["branches"] == [] and body["base_branch"] is None and body["problem"]["code"] == "repo_without_commit"
+        s.server.detach()  # without a runtime there is no repository to read
+        assert (await s.client.get("/api/new-run")).status_code == 409
