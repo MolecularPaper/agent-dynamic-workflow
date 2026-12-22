@@ -400,15 +400,25 @@ class DiscordMessenger(Messenger):
             await self._ingest(m, deliver=False)
 
     # ------------------------------------------------------------------ helpers
-    async def _own_category(self) -> discord.CategoryChannel:
-        """The category named ``self.category``, created when the guild has none."""
+    async def _named_categories(self) -> list[discord.CategoryChannel]:
+        """The guild's categories named ``self.category``."""
         assert self._guild is not None
         wanted = _name_key(self.category)
-        named = [ch for ch in await self._guild.fetch_channels()
-                 if isinstance(ch, discord.CategoryChannel) and _name_key(ch.name) == wanted]
-        if named:
-            return min(named, key=lambda ch: ch.id)  # of several, the oldest: every process picks the same one
-        return await self._guild.create_category(name=self.category)
+        return [ch for ch in await self._guild.fetch_channels()
+                if isinstance(ch, discord.CategoryChannel) and _name_key(ch.name) == wanted]
+
+    async def _own_category(self) -> discord.CategoryChannel:
+        """The category named ``self.category``, created when the guild has none. Of several, the oldest.
+
+        Two processes of a project that start together on a guild without the category each create one. The
+        guild is read again after the creation, so both settle on the one created first; the other stays empty.
+        """
+        assert self._guild is not None
+        named = await self._named_categories()
+        if not named:
+            created = await self._guild.create_category(name=self.category)
+            named = [created, *await self._named_categories()]
+        return min(named, key=lambda ch: ch.id)  # snowflake ids are time ordered
 
     async def _channel(self, name: str, forum: bool = False) -> discord.abc.GuildChannel:
         """The channel named ``name`` in this project's category, created there when it has none."""
