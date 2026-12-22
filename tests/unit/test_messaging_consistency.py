@@ -6,6 +6,7 @@ import asyncio
 import inspect
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 from src.config import DiscordConfig
@@ -17,6 +18,8 @@ from src.messaging.file_transport import FileMessenger
 from src.messaging.ratelimit import RateLimiter
 
 BOT_ID = 42
+CATEGORY_ID = 7  # the category of the project under test
+OTHER_CATEGORY_ID = 8  # the category of another project on the same server
 
 
 def env(**kw) -> Envelope:
@@ -36,10 +39,13 @@ class Hook(SimpleNamespace):
 
 
 class Channel:
-    """A text channel as far as the messenger uses one: its webhooks and its threads."""
+    """A text channel as far as the messenger uses one: its category, its webhooks and its threads."""
 
-    def __init__(self, channel_id: int, hooks: list[Hook]) -> None:
+    def __init__(self, channel_id: int, hooks: list[Hook], name: str = "",
+                 category_id: int | None = CATEGORY_ID) -> None:
         self.id = channel_id
+        self.name = name
+        self.category_id = category_id
         self.hooks = hooks
         self.threads: list = []
         self.created: list[Hook] = []
@@ -61,15 +67,105 @@ class Channel:
         return SimpleNamespace(id=77, name=kwargs["name"], parent=self)
 
 
+class Category(discord.CategoryChannel):
+    """A category: the messenger tells one from the other channels by its class."""
+
+    def __init__(self, category_id: int, name: str) -> None:
+        self.id, self.name, self.category_id = category_id, name, None
+
+
+class TextChannel(discord.TextChannel):
+    """A text channel for ``load_run``, which reads the threads of text and forum channels only."""
+
+    def __init__(self, channel_id: int, name: str, category_id: int | None) -> None:
+        self.id, self.name, self.category_id = channel_id, name, category_id
+        self.listed: list = []
+        self.scanned = False  # its threads were read
+
+    @property
+    def threads(self) -> list:
+        self.scanned = True
+        return self.listed
+
+    async def archived_threads(self, limit=None):
+        for thread in ():
+            yield thread
+
+
+class Uncached(discord.PartialMessageable):
+    """The channel of a message when the gateway cache does not hold it: an id and nothing else."""
+
+    def __init__(self, channel_id: int) -> None:
+        self.id = channel_id
+
+
+class Guild:
+    """The server: its channels and threads, what the messenger created there and what it had to fetch."""
+
+    id = 1
+
+    def __init__(self, channels: list | None = None, threads: list | None = None, cached: bool = True) -> None:
+        self.channels = list(channels or [])
+        self.threads = list(threads or [])
+        self.cached = cached  # False: the gateway cache holds no channel, each one is fetched
+        self.made: list[tuple[str, str, int | None]] = []  # (kind, name, id of its category)
+        self.fetched: list[int] = []
+
+    async def fetch_channels(self) -> list:
+        return list(self.channels)
+
+    def get_channel(self, channel_id: int):
+        return next((c for c in self.channels if c.id == channel_id), None) if self.cached else None
+
+    async def fetch_channel(self, channel_id: int):
+        self.fetched.append(channel_id)
+        return next(c for c in [*self.channels, *self.threads] if c.id == channel_id)
+
+    async def webhooks(self) -> list:
+        return []
+
+    def _add(self, kind: str, channel):
+        self.channels.append(channel)
+        self.made.append((kind, channel.name, channel.category_id))
+        return channel
+
+    async def create_category(self, name: str) -> Category:
+        return self._add("category", Category(100 + len(self.channels), name))
+
+    async def create_forum(self, name: str, category: Category) -> Channel:
+        return self._add("forum", Channel(100 + len(self.channels), [], name, category.id))
+
+    async def create_text_channel(self, name: str, category: Category) -> Channel:
+        return self._add("text", Channel(100 + len(self.channels), [], name, category.id))
+
+
+def thread_of(parent, thread_id: int, name: str = "", messages: list | None = None) -> SimpleNamespace:
+    """A thread of ``parent`` with the posts ``history`` returns."""
+
+    async def history(limit=None, oldest_first=False):
+        for message in messages or []:
+            yield message
+
+    return SimpleNamespace(id=thread_id, name=name, parent_id=parent.id, history=history)
+
+
+def posted(e: Envelope, message_id: int, channel) -> SimpleNamespace:
+    """``e`` as the gateway delivers it: posted in ``channel`` through the webhook ``1`` of this bot."""
+    return SimpleNamespace(guild=SimpleNamespace(id=1), webhook_id=1, id=message_id, content=encode(e).content,
+                           reactions=[], channel=channel, attachments=[])
+
+
 def foreign_hooks() -> list[Hook]:
     """Webhooks that are not this bot's ``adw`` webhook: another creator, another name, no creator."""
     return [Hook(2, owner=99), Hook(3, name="other"), Hook(4, owner=None)]
 
 
 def discord_messenger(bot_id: int | None = BOT_ID) -> DiscordMessenger:
-    m = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
+    """A messenger that is ready in the guild ``1``, with ``CATEGORY_ID`` as the category of its project."""
+    m = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=False)
     m.client = SimpleNamespace(user=None if bot_id is None else SimpleNamespace(id=bot_id))
     m._guild = SimpleNamespace(id=1)
+    m._category_channel = SimpleNamespace(id=CATEGORY_ID)
     m._ready.set()
     return m
 
@@ -131,7 +227,7 @@ async def test_only_the_envelope_attachment_of_a_post_is_read():
 
     message = SimpleNamespace(
         guild=SimpleNamespace(id=1), webhook_id=1, id=500, content=wire.content, reactions=[],
-        channel=SimpleNamespace(id=9),
+        channel=SimpleNamespace(id=9, category_id=CATEGORY_ID),
         attachments=[attachment("notes.txt", b"x"), attachment(ATTACHMENT_NAME, wire.attachments[ATTACHMENT_NAME])],
     )
     stored = await m._ingest(message, deliver=False)
@@ -154,28 +250,13 @@ async def test_a_department_post_opens_its_thread_and_speaks_through_the_adw_web
 
 
 async def test_only_the_run_destination_is_created_as_a_forum():
-    made: list[tuple[str, str]] = []
-
-    class Guild:
-        id = 1
-
-        async def fetch_channels(self) -> list:
-            return []
-
-        async def create_forum(self, name: str) -> Channel:
-            made.append(("forum", name))
-            return Channel(len(made), [])
-
-        async def create_text_channel(self, name: str) -> Channel:
-            made.append(("text", name))
-            return Channel(len(made), [])
-
     m = discord_messenger()
-    m._guild = Guild()
+    m._guild = guild = Guild()
     for e in (env(work_item="W1"), env(type=MsgType.ORG_PROPOSAL, sender="hr", to="director"),
               env(work_item="W1/develop/core/K1")):
         await m._thread_for(e.run, resolve_destination(e, m.cfg))
-    assert made == [("forum", "adw-runs"), ("text", "adw-org"), ("text", "adw-dept-develop")]
+    assert guild.made == [("forum", "adw-runs", CATEGORY_ID), ("text", "adw-org", CATEGORY_ID),
+                          ("text", "adw-dept-develop", CATEGORY_ID)]
 
 
 def test_a_thread_name_is_parsed_back_to_the_run_it_was_built_from():
@@ -187,6 +268,115 @@ def test_a_thread_name_is_parsed_back_to_the_run_it_was_built_from():
     assert [d.thread_name for d in (org, run, dept)] == ["r1 · org", "r1", "r1 · W1/develop"]
     assert [run_of_thread(d.thread_name) for d in (org, run, dept)] == ["r1", "r1", "r1"]
     assert run_of_thread("r1 · a · b") == "r1" and run_of_thread(" r1 ") == "r1"
+
+
+# ---------------------------------------------------------------------- discord: the category of a project
+async def test_the_category_of_a_project_is_found_by_its_name_or_created():
+    """Several categories may carry the name (two processes of a project that started together): every process
+    settles on the oldest. Capitals and spacing do not tell two names apart, and only a category counts."""
+    m = discord_messenger()
+    m.category = "My Project"
+    m._guild = guild = Guild([Category(30, "my  project"), Category(20, "MY PROJECT"), Category(5, "other"),
+                              Channel(4, [], "my project", None)])
+    assert (await m._own_category()).id == 20 and guild.made == []
+    m._guild = empty = Guild([Category(5, "other"), Channel(4, [], "my project", None)])
+    created = await m._own_category()
+    assert empty.made == [("category", "My Project", None)] and isinstance(created, Category)
+
+
+async def test_start_prepares_the_category_and_only_a_serving_process_makes_the_command_channel(monkeypatch):
+    async def start(guild: Guild, register_commands: bool) -> tuple[DiscordMessenger, list[int]]:
+        m = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=register_commands)
+        synced: list[int] = []
+
+        async def sync(guild=None) -> None:
+            synced.append(guild.id)
+
+        monkeypatch.setattr(m.client, "get_guild", lambda guild_id: guild)
+        monkeypatch.setattr(m.tree, "sync", sync)
+        await m.client.on_ready()
+        assert m._startup_error is None and m._ready.is_set()
+        return m, synced
+
+    serving_guild = Guild()
+    serving, synced = await start(serving_guild, register_commands=True)
+    (category,) = [c for c in serving_guild.channels if isinstance(c, Category)]
+    assert serving._category_channel is category and synced == [1]
+    assert serving_guild.made == [("category", "demo", None), ("text", "adw-control", category.id)]
+    observing_guild = Guild()
+    observing, synced = await start(observing_guild, register_commands=False)
+    assert observing_guild.made == [("category", "demo", None)] and synced == []  # the commands are not its own
+    again, _ = await start(serving_guild, register_commands=True)  # a restart: nothing is made twice
+    assert again._category_channel is category and len(serving_guild.made) == 2
+
+
+async def test_a_channel_is_looked_up_and_created_in_the_category_of_the_project_only():
+    """A channel with the same name in the category of another project, or in none, is not this project's."""
+    m = discord_messenger()
+    runs = Channel(10, [], "adw-runs")
+    m._guild = guild = Guild([Channel(11, [], "adw-org", OTHER_CATEGORY_ID), Channel(12, [], "adw-org", None), runs])
+    assert await m._channel("adw-runs", forum=True) is runs and guild.made == []
+    org = await m._channel("adw-org")
+    assert guild.made == [("text", "adw-org", CATEGORY_ID)] and org.category_id == CATEGORY_ID
+    assert await m._channel("adw-org") is org and len(guild.made) == 1  # kept by name
+
+
+async def test_a_post_outside_the_category_of_the_project_is_not_read():
+    """Every process on the server receives every post: one in another category belongs to another project."""
+    m = discord_messenger()
+    m._trusted_webhooks.add(1)
+    own, other, loose = Channel(10, []), Channel(11, [], category_id=OTHER_CATEGORY_ID), Channel(12, [], category_id=None)
+    m._guild = Guild([own, other, loose])
+    in_thread = await m._ingest(posted(env(summary="a"), 1, thread_of(own, 100)), deliver=False)
+    in_channel = await m._ingest(posted(env(summary="b"), 2, own), deliver=False)
+    assert in_thread is not None and in_channel is not None
+    assert await m._ingest(posted(env(summary="c"), 3, thread_of(other, 110)), deliver=False) is None
+    assert await m._ingest(posted(env(summary="d"), 4, thread_of(loose, 120)), deliver=False) is None
+    assert [s.message_id for s in await m.history("r1")] == ["1", "2"]
+
+
+async def test_the_category_of_a_post_is_asked_from_discord_when_its_channel_is_not_cached():
+    m = discord_messenger()
+    m._trusted_webhooks.add(1)
+    own, other = Channel(10, []), Channel(11, [], category_id=OTHER_CATEGORY_ID)
+    threads = [thread_of(own, 100), thread_of(other, 110)]
+    m._guild = guild = Guild([own, other], threads, cached=False)
+    assert await m._ingest(posted(env(summary="a"), 1, Uncached(100)), deliver=False) is not None
+    assert await m._ingest(posted(env(summary="b"), 2, Uncached(110)), deliver=False) is None
+    assert guild.fetched == [100, 10, 110, 11]  # the thread, then its parent channel
+
+
+async def test_a_slash_command_is_run_only_where_the_category_of_the_project_is():
+    """The serving processes of all projects receive the command: the others must stay silent."""
+    m = DiscordMessenger(DiscordConfig(guild_id=1), category="demo")
+    own, other = Channel(10, [], "adw-control"), Channel(11, [], "adw-control", OTHER_CATEGORY_ID)
+
+    async def typed_in(channel) -> bool:
+        return await m.tree.interaction_check(SimpleNamespace(channel=channel))
+
+    assert await typed_in(own) is False  # before the guild is ready the category is not known
+    m._guild, m._category_channel = Guild([own, other]), SimpleNamespace(id=CATEGORY_ID)
+    assert await typed_in(own) is True and await typed_in(thread_of(own, 100)) is True  # e.g. in the post of a run
+    assert await typed_in(other) is False and await typed_in(thread_of(other, 110)) is False
+    assert await typed_in(None) is False  # Discord sent no channel with the interaction
+
+
+async def test_a_run_is_reloaded_from_the_threads_of_the_category_of_the_project_only():
+    m = discord_messenger()
+    m._trusted_webhooks.add(1)
+    own = TextChannel(10, "adw-dept-develop", CATEGORY_ID)
+    other = TextChannel(11, "adw-dept-develop", OTHER_CATEGORY_ID)
+    posts: list = []
+    of_the_run = thread_of(own, 100, "r1 · W1/develop", posts)
+    posts += [posted(env(summary="second"), 2, of_the_run), posted(env(summary="first"), 1, of_the_run)]
+    of_another_run = thread_of(own, 101, "r2 · W1/develop", [posted(env(run="r2"), 3, own)])
+    own.listed = [of_the_run, of_another_run]
+    other.listed = [thread_of(other, 110, "r1 · W1/develop")]
+    m._guild = Guild([Category(CATEGORY_ID, "demo"), own, other])
+    await m.load_run("r1")
+    assert [s.envelope.summary for s in await m.history("r1")] == ["first", "second"]  # in the order of the ids
+    assert await m.history("r2") == []
+    assert own.scanned is True and other.scanned is False  # the channels of another project are not scanned
 
 
 # ---------------------------------------------------------------------- discord: limits
@@ -203,7 +393,7 @@ async def test_a_long_status_reply_is_cut_below_the_discord_content_limit():
     async def send(text: str) -> None:
         sent.append(text)
 
-    m = DiscordMessenger(DiscordConfig(guild_id=1), Sink())
+    m = DiscordMessenger(DiscordConfig(guild_id=1), Sink(), category="demo")
     interaction = SimpleNamespace(response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
     await m.tree.get_command("adw").get_command("status").callback(interaction)
     assert sent == ["x" * 1990]
@@ -211,7 +401,8 @@ async def test_a_long_status_reply_is_cut_below_the_discord_content_limit():
 
 async def test_discord_start_gives_up_when_the_gateway_is_not_ready_in_time(monkeypatch):
     monkeypatch.setenv("ADW_TEST_TOKEN", "t")
-    m = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"), register_commands=False)
+    m = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"), category="demo",
+                         register_commands=False)
 
     async def never_ready(token):
         await asyncio.Event().wait()

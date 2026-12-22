@@ -203,9 +203,11 @@ async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     from src.messaging.discord_transport import DiscordMessenger
 
     with pytest.raises(SetupError, match="Discord 서버 id가 없습니다"):
-        DiscordMessenger(DiscordConfig())
+        DiscordMessenger(DiscordConfig(), category="demo")
+    with pytest.raises(SetupError, match="Discord 카테고리 이름이 없습니다"):  # a project whose name is blank
+        DiscordMessenger(DiscordConfig(guild_id=1), category="")
     monkeypatch.delenv("ADW_TEST_TOKEN", raising=False)
-    messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"))
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"), category="demo")
 
     async def handler(stored):
         return None
@@ -239,7 +241,7 @@ async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     async def handler(stored):
         return None
 
-    login_failed = DiscordMessenger(cfg)
+    login_failed = DiscordMessenger(cfg, category="demo")
 
     async def bad_login(token):
         raise RuntimeError("401 Unauthorized")
@@ -248,7 +250,7 @@ async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     with pytest.raises(RuntimeError, match="401 Unauthorized"):
         await asyncio.wait_for(login_failed.start(handler), timeout=5)  # fails fast, not after 60s
 
-    setup_failed = DiscordMessenger(cfg)
+    setup_failed = DiscordMessenger(cfg, category="demo")
 
     async def missing_guild(guild_id):
         raise RuntimeError("Missing Access")
@@ -302,7 +304,7 @@ def test_the_command_tree_reports_errors():
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
 
-    messenger = DiscordMessenger(DiscordConfig(guild_id=1))
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1), category="demo")
     assert messenger.tree.on_error.__name__ == "on_command_error"
 
 
@@ -312,8 +314,8 @@ def test_an_observe_only_messenger_registers_no_slash_commands():
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
 
-    serving = DiscordMessenger(DiscordConfig(guild_id=1))
+    serving = DiscordMessenger(DiscordConfig(guild_id=1), category="demo")
     assert [c.name for c in serving.tree.get_commands()] == ["adw"]
-    observer = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
+    observer = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=False)
     assert observer.tree.get_commands() == [] and observer.register_commands is False
 

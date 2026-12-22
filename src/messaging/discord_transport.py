@@ -1,10 +1,14 @@
 """Discord transport: the production messenger.
 
-Layout (all names configurable in ``DiscordConfig``):
-    #adw-control          slash commands (/adw run|answer|cancel|status|resume)
-    #adw-org              one thread per run for HR ↔ Director organization messages
-    adw-runs (forum)      one post per run for Director ↔ Division messages
-    #adw-dept-<dept>      one thread per department work order for everything below a Division
+Layout (all names configurable in ``DiscordConfig``), inside one category per project:
+    <category>            named by ``category`` (default: the project name)
+      #adw-control        slash commands (/adw run|answer|cancel|status|resume)
+      #adw-org            one thread per run for HR ↔ Director organization messages
+      adw-runs (forum)    one post per run for Director ↔ Division messages
+      #adw-dept-<dept>    one thread per department work order for everything below a Division
+
+Several projects share a server and a bot: each process creates, reads and answers only inside the
+category of its project, so a post or a slash command in another category belongs to another process.
 
 Agents speak through channel webhooks with ``username``/``avatar_url`` overrides, so
 dynamically created agents do not need their own bot accounts. Every protocol
@@ -21,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,26 +120,53 @@ def run_of_thread(thread_name: str) -> str:
     return thread_name.split(_THREAD_SEPARATOR, 1)[0].strip()
 
 
+def _name_key(name: str) -> str:
+    """A category name without regard to case and spacing: a category the operator created by hand with other
+    capitals or spaces is used instead of creating a second one."""
+    return " ".join(name.split()).casefold()
+
+
+class _CategoryCommandTree(app_commands.CommandTree):
+    """Runs a slash command only when it was typed where ``in_category`` says this project's channels are.
+
+    The processes of several projects share the bot, and Discord delivers an interaction to each of them:
+    the others stay silent, so the process whose category the command was typed in answers alone.
+    """
+
+    def __init__(self, client: discord.Client, in_category: Callable[[Any], Awaitable[bool]]):
+        super().__init__(client)
+        self._in_category = in_category
+
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        return await self._in_category(interaction.channel)
+
+
 class DiscordMessenger(Messenger):
-    def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None, *, register_commands: bool = True):
-        """``register_commands=False`` for a process that only observes and posts (the desktop application
+    def __init__(self, cfg: DiscordConfig, commands: CommandSink | None = None, *, category: str,
+                 register_commands: bool = True):
+        """``category`` names the Discord category that holds this project's channels.
+        ``register_commands=False`` for a process that only observes and posts (the desktop application
         in observe mode): it registers no ``/adw`` commands, so the interactions Discord also delivers
         to this gateway session are ignored here and answered by the serving process alone."""
         if cfg.guild_id is None:
             raise SetupError("Discord 서버 id가 없습니다. 설정의 메신저 메뉴에서 '서버(길드) id'를 입력하세요.")
+        if not category:
+            raise SetupError("Discord 카테고리 이름이 없습니다. 설정의 메신저 메뉴에서 '카테고리'를 입력하세요.")
         self.cfg = cfg
         self.commands = commands
+        self.category = category
         self.register_commands = register_commands
         intents = discord.Intents.default()
         intents.message_content = True
         intents.guild_messages = True
         self.client = discord.Client(intents=intents)
-        self.tree = app_commands.CommandTree(self.client)
+        self.tree = _CategoryCommandTree(self.client, self._in_category)
         self._handler: MessageHandler | None = None
         self._ready = asyncio.Event()
         self._startup_error: BaseException | None = None
         self._client_task: asyncio.Task | None = None
         self._guild: discord.Guild | None = None
+        self._category_channel: discord.CategoryChannel | None = None
         self._webhooks: dict[int, discord.Webhook] = {}
         self._trusted_webhooks: set[int] = set()
         self._threads: dict[tuple[str, str], discord.Thread] = {}
@@ -183,10 +215,12 @@ class DiscordMessenger(Messenger):
                 guild_id = self.cfg.guild_id
                 assert guild_id is not None  # checked in __init__
                 self._guild = self.client.get_guild(guild_id) or await self.client.fetch_guild(guild_id)
+                self._category_channel = await self._own_category()
                 if self.register_commands:
                     guild_obj = discord.Object(id=guild_id)
                     self.tree.copy_global_to(guild=guild_obj)
                     await self.tree.sync(guild=guild_obj)
+                    await self._channel(self.cfg.control_channel)  # where the user types the commands
                 await self._load_trusted_webhooks()
             except Exception as exc:  # noqa: BLE001 - surfaced by start() instead of a silent timeout
                 self._startup_error = exc
@@ -248,9 +282,22 @@ class DiscordMessenger(Messenger):
             if _is_own_webhook(hook, me):
                 self._trusted_webhooks.add(hook.id)
 
+    async def _in_category(self, channel: Any) -> bool:
+        """``channel`` is in this project's category; a thread is where its parent channel is."""
+        if self._guild is None or self._category_channel is None:  # an event that arrived before on_ready finished
+            return False
+        if isinstance(channel, discord.PartialMessageable):  # not in the gateway cache: ask Discord what it is
+            channel = await self._guild.fetch_channel(channel.id)
+        parent_id = getattr(channel, "parent_id", None)  # only a thread has one
+        if parent_id is not None:
+            channel = self._guild.get_channel(parent_id) or await self._guild.fetch_channel(parent_id)
+        return getattr(channel, "category_id", None) == self._category_channel.id
+
     async def _ingest(self, message: discord.Message, deliver: bool) -> StoredMessage | None:
         guild_id = message.guild.id if message.guild is not None else None
         if not is_trusted_origin(guild_id, message.webhook_id, self.cfg.guild_id, self._trusted_webhooks):
+            return None
+        if not await self._in_category(message.channel):  # a post of another project on this server
             return None
         attachments: dict[str, bytes] = {}
         for att in message.attachments:
@@ -328,11 +375,13 @@ class DiscordMessenger(Messenger):
         return sorted({run for run in (run_of_thread(n) for n in names) if is_run_id(run)})
 
     async def load_run(self, run: str) -> None:
-        """Rebuild the run cache from every thread that belongs to the run (resume)."""
+        """Rebuild the run cache from every thread of this project's category that belongs to the run (resume)."""
         await self._ready.wait()
-        assert self._guild is not None
+        assert self._guild is not None and self._category_channel is not None
         threads: list[discord.Thread] = []
         for channel in await self._guild.fetch_channels():
+            if channel.category_id != self._category_channel.id:
+                continue
             if not isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
                 continue
             candidates = list(channel.threads)
@@ -351,15 +400,27 @@ class DiscordMessenger(Messenger):
             await self._ingest(m, deliver=False)
 
     # ------------------------------------------------------------------ helpers
-    async def _channel(self, name: str, forum: bool = False) -> discord.abc.GuildChannel:
+    async def _own_category(self) -> discord.CategoryChannel:
+        """The category named ``self.category``, created when the guild has none."""
         assert self._guild is not None
+        wanted = _name_key(self.category)
+        named = [ch for ch in await self._guild.fetch_channels()
+                 if isinstance(ch, discord.CategoryChannel) and _name_key(ch.name) == wanted]
+        if named:
+            return min(named, key=lambda ch: ch.id)  # of several, the oldest: every process picks the same one
+        return await self._guild.create_category(name=self.category)
+
+    async def _channel(self, name: str, forum: bool = False) -> discord.abc.GuildChannel:
+        """The channel named ``name`` in this project's category, created there when it has none."""
         if name in self._channels:
             return self._channels[name]
+        assert self._guild is not None and self._category_channel is not None
         for ch in await self._guild.fetch_channels():
-            self._channels.setdefault(ch.name, ch)
+            if ch.category_id == self._category_channel.id:
+                self._channels.setdefault(ch.name, ch)
         if name not in self._channels:
-            created = await (self._guild.create_forum(name=name) if forum else self._guild.create_text_channel(name=name))
-            self._channels[name] = created
+            create = self._guild.create_forum if forum else self._guild.create_text_channel
+            self._channels[name] = await create(name=name, category=self._category_channel)
         return self._channels[name]
 
     async def _thread_for(self, run: str, dest: Destination) -> discord.Thread:
