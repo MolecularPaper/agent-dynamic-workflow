@@ -15,6 +15,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from src.agents.executor import ProviderExhausted, ProviderUnavailable
 from src.errors import SetupError
 from src.llm.base import SCOPE_MODEL, LLMError, ProviderExhaustedError, TransientLLMError
 from src.problems import (
@@ -143,9 +144,9 @@ def diagnose(exc: BaseException) -> Diagnosis | None:
             if found := pattern.search(message):
                 return Diagnosis(code, named | {k: v for k, v in found.groupdict().items() if v}, text)
     for error in chain:
-        if isinstance(error, ProviderExhaustedError):
+        if isinstance(error, (ProviderExhausted, ProviderExhaustedError)):
             return Diagnosis(MODEL_UNAVAILABLE if error.scope == SCOPE_MODEL else PROVIDER_REJECTED, named, text)
-    if any(isinstance(error, TransientLLMError) for error in chain):
+    if any(isinstance(error, (ProviderUnavailable, TransientLLMError)) for error in chain):
         return Diagnosis(PROVIDER_BUSY, named, text)
     return None
 
