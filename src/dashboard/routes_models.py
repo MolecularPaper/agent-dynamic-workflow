@@ -24,8 +24,8 @@ from src.secrets import redact
 
 _CHECKED_REF = "HEAD"  # the registry the check staffs: the one the organization screen shows by default
 _LIST_MODELS_TIMEOUT = 30.0  # seconds a provider has to answer its model listing
-_RUNTIME_CHANGED = ("the runtime was stopped or replaced while the providers were asked: "
-                    "nothing was written, synchronize again")
+_RUNTIME_CHANGED = ("프로바이더의 응답을 기다리는 동안 런타임이 중지되었거나 다시 시작되었습니다. 저장한 내용이 없으므로 "
+                    "동기화를 다시 실행하세요.")
 
 
 class ModelRoutes:
@@ -65,7 +65,7 @@ class ModelRoutes:
         errors: dict[str, str] = {}
         for name, answer in zip(providers, answers, strict=True):
             if isinstance(answer, TimeoutError):
-                errors[name] = f"no answer within {_LIST_MODELS_TIMEOUT:g} seconds"
+                errors[name] = f"{_LIST_MODELS_TIMEOUT:g}초 안에 응답하지 않았습니다"
             elif isinstance(answer, Exception):
                 errors[name] = redact(str(answer)) or type(answer).__name__
             elif isinstance(answer, BaseException):  # a cancelled request

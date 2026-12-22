@@ -187,10 +187,32 @@ async def test_budget_answers_must_be_positive_finite_amounts(repo):
     await messenger.post(Envelope(run=run, type=MsgType.QUESTION, sender="director", to="user", summary="?",
                                   payload={"kind": "budget"}))
     for bad in (-5.0, 0.0, float("inf"), float("nan")):
-        with pytest.raises(ValueError, match="positive amount"):
+        with pytest.raises(ValueError, match="0보다 큰 금액"):
             await rt.answer(run, "ok", bad)
     assert RunView(await messenger.history(run)).of_type(MsgType.ANSWER) == []
     assert "answer recorded" in await rt.answer(run, "ok", 5.0)
+
+
+async def test_an_unknown_base_branch_is_explained_with_the_branch_the_repository_has(repo, tmp_path):
+    """git answers `fatal: Needed a single revision` both for a repository without a commit and for a branch name
+    it does not have. The operator is told which of the two it is and, for the latter, the branch checked out."""
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    await messenger.observe()
+    sh("git", "branch", "-m", "main", "trunk", cwd=repo)
+    with pytest.raises(GitError) as refused:
+        await rt.start_run("main", "x")
+    message = str(refused.value)
+    assert message.startswith("기준 브랜치를 찾을 수 없습니다(main).") and "지금 사용 중인 브랜치는 trunk입니다." in message
+    assert "rev-parse" not in message and "Needed a single revision" in refused.value.said  # git's words stay in `said`
+    assert await messenger.list_runs() == []  # refused before the DIRECTIVE is posted
+    assert await rt.start_run("trunk", "x")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=empty)
+    rt, _, _, _ = build_runtime(empty, lambda *_: None)
+    with pytest.raises(GitError, match="저장소에 커밋이 하나도 없어 run을 시작할 수 없습니다"):
+        await rt.start_run("main", "x")
 
 
 async def test_the_pr_base_must_be_a_branch_when_a_pr_is_opened(repo):
@@ -214,7 +236,7 @@ async def test_the_pr_base_must_be_a_branch_when_a_pr_is_opened(repo):
     run = await rt.start_run("HEAD", "x")  # HEAD on the checked-out branch is that branch
     assert RunView(await messenger.history(run)).directive.payload["pr_base"] == "main"
     sh("git", "checkout", "-q", "--detach", cwd=repo)
-    with pytest.raises(GitError, match="not a branch"):
+    with pytest.raises(GitError, match="브랜치가 아닙니다"):
         await rt.start_run("HEAD", "x")
     rt.cfg.git.create_pr = False
     assert await rt.start_run("HEAD", "x")  # a local experiment without a PR may start on any revision

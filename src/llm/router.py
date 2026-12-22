@@ -34,6 +34,7 @@ _QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 _BALANCED_EXPONENT = {"high": 2.0}
 _CHAIN_LENGTH = 3  # models a selection keeps: the chosen one and its fallbacks
 _PROVIDER_BLOCK = "provider:"  # prefix of the ``blocked`` key that takes a whole provider out of the routing
+_EXTRA_CATALOG = "설정의 '추가 카탈로그 경로'에 있는 파일"  # the operator's catalog file, as the settings screen names it
 
 
 class NoEligibleModel(ValueError):
@@ -60,19 +61,28 @@ class ModelRouter:
         # (math.inf: until the process restarts): a spent quota, rejected credentials, a model the account
         # may not use. Selection skips them; `reassign_blocked` moves the agents that sit on one.
         self.blocked: dict[str, float] = {}
+        def kind_of(provider: str) -> str | None:
+            if provider_kinds is not None:
+                return provider_kinds.get(provider)
+            return KIND_ANTHROPIC if provider == ANTHROPIC_PROVIDER else None
+
+        # the models the setting accepts, named in the message so the operator can pick one
+        choices = ", ".join(m.id for m in catalog.all()
+                            if kind_of(m.provider) in _CLAUDE_KINDS and m.performance_score is not None)
+        named = f"설정의 'Management 모델'에 적은 모델({management_model})"
+        pick = f"다음 가운데 하나를 적으세요: {choices}." if choices else "모델 목록에 Claude 모델이 없습니다."
         try:
             info = catalog.get(management_model)
         except KeyError as exc:
-            raise SetupError(f"models.management_model: {exc.args[0]}") from exc
-        kind = provider_kinds.get(info.provider) if provider_kinds is not None else (
-            KIND_ANTHROPIC if info.provider == ANTHROPIC_PROVIDER else None)
+            raise SetupError(f"{named}이 모델 목록에 없습니다. {pick} 목록에 없는 모델은 {_EXTRA_CATALOG}에 등록해야 "
+                             "사용할 수 있습니다.") from exc
+        kind = kind_of(info.provider)
         if kind not in _CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
-            raise SetupError(f"models.management_model: {management_model} is served by provider {info.provider!r} "
-                             f"(kind {kind or 'unknown'}), not by Claude; the Management agents run on Claude only "
-                             "(a provider of kind anthropic or claude_code)")
+            raise SetupError(f"{named}은 Claude 모델이 아닙니다(프로바이더 {info.provider}, 종류 {kind or '알 수 없음'}). "
+                             f"관리 역할 에이전트(Director, Division, HR)는 Claude 모델만 사용합니다. {pick}")
         if info.performance_score is None:
-            raise SetupError(f"models.management_model: {management_model} has no performance_score in the catalog "
-                             "(set it in .adw/models.yaml); the score bounds the models of the lower tiers")
+            raise SetupError(f"{named}에 성능 점수(performance_score)가 없습니다. 하위 계층에는 이 점수보다 낮은 모델만 "
+                             f"배정하므로 점수가 필요합니다. {_EXTRA_CATALOG}에 이 모델의 performance_score를 적으세요.")
 
     # ------------------------------------------------------------------ blocks
     def block(self, *, model: str | None = None, provider: str | None = None, until: float = math.inf) -> None:

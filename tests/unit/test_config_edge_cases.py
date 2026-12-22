@@ -53,7 +53,7 @@ def test_operator_catalog_entries_refine_packaged_models_instead_of_replacing_th
     assert opus.performance_score == 97 and opus.price_in == 4.0 and opus.price_out == 20.0 and opus.supports_effort
     assert catalog.get("gpt-9").price_in == 0 and "gpt-9" in caplog.text and "no prices" in caplog.text
     extra.write_text("models: [not-a-mapping]\n")
-    with pytest.raises(SetupError, match="mappings"):
+    with pytest.raises(SetupError, match="models: 아래에 모델을 하나씩 나열한 목록"):
         ModelCatalog.load(extra)
 
 
@@ -134,6 +134,27 @@ def test_a_configuration_file_that_cannot_be_used_is_one_setup_error_naming_the_
         path.write_text(text, encoding="utf-8")
         with pytest.raises(SetupError, match=r"^\.adw/config\.yaml: "):
             AdwConfig.load(tmp_path)
+
+
+def test_a_section_of_the_wrong_shape_is_reported_by_the_path_of_the_item(tmp_path):
+    """The providers used to be read out of the file before it was validated: a `models` section that is not a
+    mapping raised an AttributeError there, and the operator was told neither which item nor what to enter."""
+    (tmp_path / ".adw").mkdir()
+    path = tmp_path / ".adw/config.yaml"
+    for text, item in (("models: 5\n", "models"),
+                       ("models:\n  providers: 5\n", "models.providers"),
+                       ("models:\n  providers:\n    - anthropic\n", "models.providers"),
+                       ("models:\n  providers:\n    deepseek: 5\n", "models.providers.deepseek")):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(SetupError) as refused:
+            AdwConfig.load(tmp_path)
+        assert str(refused.value) == f".adw/config.yaml: {item}: 이름과 값을 짝지은 형식으로 입력하세요."
+    # a well-formed section still has its providers merged over the defaults, the defaults first
+    path.write_text("models:\n  providers:\n    deepseek:\n      kind: openai_compat\n    anthropic:\n"
+                    "      kind: claude_code\n", encoding="utf-8")
+    providers = AdwConfig.load(tmp_path).models.providers
+    assert list(providers) == ["anthropic", "openai", "gemini", "deepseek"]
+    assert providers["anthropic"].kind == "claude_code" and providers["anthropic"].api_key_env is None
 
 
 def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):

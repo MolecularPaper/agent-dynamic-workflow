@@ -35,6 +35,7 @@ from src.config import (
     AdwConfig,
 )
 from src.errors import SetupError
+from src.explain import explain_read_failure
 from src.llm.base import KIND_CLAUDE_CODE
 from src.paths import adw_home
 from src.secret_names import SECRET_HINTS, is_scrubbed
@@ -49,6 +50,7 @@ _SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
 # them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
 _MAX_VALUE_CHARS = 4096
+_REPAIR = "파일을 수정하거나 삭제한 뒤 다시 시도하세요."  # what to do about a secrets file that cannot be read
 _HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 
 
@@ -75,22 +77,29 @@ def redact(text: str, environ: MutableMapping[str, str] | None = None) -> str:
     return text
 
 
+# What reads a secret, as the secrets screen names it in the tooltip of the variable
+_USED_BY_PROVIDER = "프로바이더 {name}"
+_USED_BY_DISCORD = "Discord 봇"
+_USED_BY_GITHUB = "PR 생성(GitHub)"
+_USED_BY_GITLAB = "MR 생성(GitLab)"
+
+
 def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
-    """Environment variable name -> the configuration items that read it. Only these names can be set
+    """Environment variable name -> what reads it, in the operator's words. Only these names can be set
     through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
     uses: dict[str, list[str]] = {}
     for name, provider in cfg.models.providers.items():
         if provider.api_key_env and provider.kind != KIND_CLAUDE_CODE:
-            uses.setdefault(provider.api_key_env, []).append(f"models.providers.{name}")
+            uses.setdefault(provider.api_key_env, []).append(_USED_BY_PROVIDER.format(name=name))
     if cfg.messenger.type == MESSENGER_DISCORD:
-        uses.setdefault(cfg.messenger.discord.token_env, []).append("messenger.discord")
+        uses.setdefault(cfg.messenger.discord.token_env, []).append(_USED_BY_DISCORD)
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if _SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
         if cfg.git.hosting in ("auto", "github"):
-            uses.setdefault(GITHUB_TOKEN_ENV, []).append("git.create_pr (GitHub)")
+            uses.setdefault(GITHUB_TOKEN_ENV, []).append(_USED_BY_GITHUB)
         if cfg.git.hosting in ("auto", "gitlab"):
-            uses.setdefault(GITLAB_TOKEN_ENV, []).append("git.create_pr (GitLab)")
+            uses.setdefault(GITLAB_TOKEN_ENV, []).append(_USED_BY_GITLAB)
     return uses
 
 
@@ -130,9 +139,10 @@ class SecretStore:
             # safe_load turned into something else (``0123`` -> 83, ``12:34`` -> 754).
             raw = yaml.load(text, Loader=yaml.BaseLoader) or {}  # noqa: S506 - BaseLoader builds no objects
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
-            raise SetupError(f"{self.path}: cannot read the saved secrets ({exc}); fix or delete the file") from exc
+            # the reason without the parser's excerpt of the file: the excerpt is a line of secrets
+            raise SetupError(f"{self.path}: {explain_read_failure(exc)} {_REPAIR}") from exc
         if not isinstance(data, dict):
-            raise SetupError(f"{self.path}: the top level must be a mapping of variable names to values")
+            raise SetupError(f"{self.path}: 파일의 내용이 '이름: 값' 형식의 목록이 아닙니다. {_REPAIR}")
         values: dict[str, str] = {}
         kept: dict[str, Any] = {}
         problems: list[str] = []
@@ -141,13 +151,16 @@ class SecretStore:
                 continue
             try:
                 self.check_name(str(key))
-            except ValueError as exc:
-                log.warning("%s: ignoring %r (%s); the entry is dropped when the file is next written", self.path, key, exc)
+            except ValueError:
+                log.warning("%s: ignoring %r (not a name the store accepts); the entry is dropped when the file is "
+                            "next written", self.path, key)
                 continue
             if not isinstance(value, str):
-                problem = (f"{key}: the value must be quoted in {self.path} (YAML read it as {type(value).__name__}); "
-                           "it is kept in the file but not exported until it is quoted or saved again from here")
-                log.warning("%s", problem)
+                problem = (f"{key}: 값이 따옴표로 감싸여 있지 않아 글자가 아닌 형식({type(value).__name__})으로 읽혔습니다. "
+                           f"이 값은 파일에 남아 있지만 사용하지 않습니다. 이 화면에서 값을 다시 저장하거나 {self.path}에서 "
+                           "값을 따옴표로 감싸세요.")
+                log.warning("%s: the value of %s must be quoted (YAML read it as %s); it is kept in the file but not "
+                            "exported", self.path, key, type(value).__name__)
                 source = raw.get(key) if isinstance(raw, dict) else None
                 kept[str(key)] = source if isinstance(source, str) else value  # the typed text when it is a scalar
                 problems.append(problem)
@@ -204,11 +217,13 @@ class SecretStore:
     # ------------------------------------------------------------------ changes
     @staticmethod
     def check_name(name: str) -> str:
+        """``name`` when the store accepts it as the name of a secret (ValueError otherwise). The message does not
+        repeat ``name``: what is refused here is often a key or token typed where its name belongs."""
         if not _SECRET_NAME.fullmatch(name or ""):
-            raise ValueError(f"invalid variable name {name!r} (upper-case letters, digits and _ only)")
+            raise ValueError("변수 이름은 영문 대문자로 시작하고 영문 대문자, 숫자, 밑줄(_)만 사용할 수 있습니다.")
         if not any(h in name for h in SECRET_HINTS):
-            raise ValueError(f"{name!r} is not a secret variable name: it must contain one of {'/'.join(SECRET_HINTS)} "
-                             "(the words removed from the environment of every command ADW runs)")
+            raise ValueError(f"변수 이름에 {', '.join(SECRET_HINTS)} 가운데 하나가 포함되어야 합니다. ADW는 이 단어가 있는 "
+                             "변수만 비밀값으로 보호합니다.")
         return name
 
     def set(self, name: str, value: str, environ: dict[str, str] | None = None) -> None:
@@ -216,9 +231,10 @@ class SecretStore:
         self.check_name(name)
         value = value.strip()
         if not value:
-            raise ValueError("the value is empty")
+            raise ValueError("값이 비어 있습니다. 값을 입력한 뒤 저장하세요.")
         if len(value) > _MAX_VALUE_CHARS or any(ch < " " for ch in value):
-            raise ValueError("the value contains control characters or is too long")
+            raise ValueError(f"값에 줄바꿈 같은 제어 문자가 있거나 값이 {_MAX_VALUE_CHARS}자보다 깁니다. 값을 다시 복사하여 "
+                             "입력하세요.")
         values, kept, _ = self.read()
         values[name] = value
         kept.pop(name, None)  # saving a proper value replaces an unquoted one of the same name

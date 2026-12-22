@@ -122,7 +122,8 @@ class PageRoutes:
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")
         if not _GIT_REF.fullmatch(ref):
-            return web.json_response({"error": f"invalid git ref {ref!r}"}, status=400)
+            return web.json_response({"error": "git 참조의 형식이 올바르지 않습니다. 브랜치 이름, 태그 이름 또는 커밋 "
+                                               "해시를 입력하세요."}, status=400)
         text = await self._context.rt.git.read_file(ref, REGISTRY_PATH)
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         return web.json_response({"ref": ref, "from_registry": text is not None,

@@ -324,9 +324,9 @@ def test_a_git_that_cannot_merge_is_refused_before_a_run_starts(repo: Path, monk
     assert git_version("git version 2.45.GIT") == (2, 45) and git_version("no version here") is None
     require_git((2, 38))
     require_git((2, 56, 1))
-    with pytest.raises(SetupError, match="git 2.34.1 is too old.*needs git 2.38"):
+    with pytest.raises(SetupError, match=r"버전\(2.34.1\)이 낮습니다.*git 2.38 이상이 필요합니다"):
         require_git((2, 34, 1))
-    with pytest.raises(SetupError, match="was not found"):
+    with pytest.raises(SetupError, match="git을 찾을 수 없거나"):
         require_git(None, probe=False)
 
     import src.agents.factory as factory
@@ -335,7 +335,7 @@ def test_a_git_that_cannot_merge_is_refused_before_a_run_starts(repo: Path, monk
 
     init_project(repo)
     monkeypatch.setattr(factory, "require_git", lambda: require_git((2, 34, 1)))
-    with pytest.raises(SetupError, match="too old"):
+    with pytest.raises(SetupError, match="낮습니다"):
         factory.build_runtime(repo, InMemoryMessenger())
     # a runtime that only reads and posts messages (the standalone dashboard) never merges: it still starts
     factory.build_runtime(repo, InMemoryMessenger(), require_providers=False)

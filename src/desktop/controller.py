@@ -20,6 +20,7 @@ from typing import Any
 
 from src.config import CONFIG_PATH, AdwConfig
 from src.errors import SetupError
+from src.explain import explain_read_failure
 from src.llm.optional import installed_sdks
 from src.paths import adw_home
 from src.project import init_project, is_git_root
@@ -34,6 +35,7 @@ _STARTING = "starting"
 RUNNING = "running"
 _STOPPING = "stopping"
 _ERROR = "error"
+_UNEXPECTED = "예상하지 못한 오류로 시작하지 못했습니다({kind}: {detail})."  # a start failure that is not a SetupError
 
 
 def _directory(path: Path) -> Path:
@@ -41,9 +43,9 @@ def _directory(path: Path) -> Path:
     try:
         found = path.is_dir()
     except OSError as exc:  # below a folder this user may not enter: only "not found" is answered False
-        raise ValueError(f"cannot read {path}: {exc}") from exc
+        raise ValueError(f"폴더를 확인할 수 없습니다({path}). {explain_read_failure(exc)}") from exc
     if not found:
-        raise ValueError(f"{path} is not a directory")
+        raise ValueError(f"폴더가 없거나 폴더가 아닌 경로입니다({path}). 경로를 확인하세요.")
     return path.resolve()
 
 
@@ -138,7 +140,8 @@ class AppController:
     async def open_project(self, path: str) -> dict[str, Any]:
         root = _directory(Path(path).expanduser())
         if not is_git_root(root):
-            raise ValueError(f"{root} is not a git repository root (no .git); run `git init` there first")
+            raise ValueError(f"git 저장소가 아닌 폴더입니다({root}). 이 폴더에 .git이 없습니다. 터미널에서 이 폴더로 "
+                             "이동하여 git init을 실행한 뒤 다시 여세요.")
         if self.runtime is not None or self.state == _STARTING:
             await self.stop_runtime()
         await self._drop_kept()
@@ -167,10 +170,10 @@ class AppController:
         failed (the Discord login alone can take many seconds)."""
         if mode is not None:
             if mode not in _MODES:
-                raise ValueError(f"mode must be one of {_MODES}")
+                raise ValueError(f"실행 방식은 {', '.join(_MODES)} 가운데 하나여야 합니다.")
             self.mode = mode
         if self.project is None:
-            raise ValueError("choose a project first")
+            raise ValueError("프로젝트를 먼저 여세요.")
         async with self._lock:
             if self.runtime is not None or self.state == _STARTING:
                 return self.status()
@@ -210,7 +213,8 @@ class AppController:
             await self._close_quietly(messenger)
             raise
         except Exception as exc:  # noqa: BLE001 - shown in the app panel; the app itself stays up
-            self.state, self.error = _ERROR, str(exc) if isinstance(exc, SetupError) else f"{type(exc).__name__}: {exc}"
+            self.state = _ERROR
+            self.error = str(exc) if isinstance(exc, SetupError) else _UNEXPECTED.format(kind=type(exc).__name__, detail=exc)
             log.warning("runtime start failed: %s", self.error)
             await self._close_quietly(messenger)
             return
@@ -281,7 +285,7 @@ class AppController:
         try:
             children = sorted(base.iterdir(), key=lambda p: p.name.lower())
         except OSError as exc:
-            raise ValueError(f"cannot list {base}: {exc}") from exc
+            raise ValueError(f"폴더의 내용을 읽을 수 없습니다({base}). {explain_read_failure(exc)}") from exc
         for child in children:
             try:
                 listed = not child.name.startswith(".") and child.is_dir()

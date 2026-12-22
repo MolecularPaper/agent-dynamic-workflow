@@ -1,5 +1,6 @@
 """JSON conventions of the dashboard's API, shared by every route group: the body of an action is a JSON
-object, and what a handler raises is answered as ``{"error": ...}`` with a status code.
+object, and what a handler raises is answered as ``{"error": ...}`` with a status code. The error text is shown
+on the page, so it is a Korean sentence for the operator: what is wrong and what to do about it.
 """
 
 from __future__ import annotations
@@ -16,6 +17,12 @@ from src.errors import SetupError
 from src.gitops.service import GitError
 
 log = logging.getLogger(__name__)
+_INTERNAL = "프로그램 내부에서 오류가 발생했습니다({kind}: {detail})."
+
+
+def error_text(message: str) -> str:
+    """The body of an error answer, for an ``HTTPException`` (``json_response`` builds the body of the others)."""
+    return json.dumps({"error": message})
 
 
 async def json_object(request: web.Request) -> dict[str, Any]:
@@ -24,10 +31,10 @@ async def json_object(request: web.Request) -> dict[str, Any]:
     try:
         body = await request.json()
     except ValueError as exc:
-        raise web.HTTPBadRequest(text=json.dumps({"error": f"invalid JSON body: {exc}"}),
+        raise web.HTTPBadRequest(text=error_text("요청 내용을 JSON으로 읽을 수 없습니다."),
                                  content_type="application/json") from exc
     if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text='{"error": "the JSON body must be an object"}', content_type="application/json")
+        raise web.HTTPBadRequest(text=error_text("요청 내용은 JSON 객체여야 합니다."), content_type="application/json")
     return body
 
 
@@ -48,4 +55,4 @@ async def errors_as_json(request: web.Request, handler: Callable[[web.Request], 
         return web.json_response({"error": str(exc)}, status=400)
     except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
         log.exception("dashboard request %s failed", request.path)
-        return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+        return web.json_response({"error": _INTERNAL.format(kind=type(exc).__name__, detail=exc)}, status=500)

@@ -44,7 +44,7 @@
 
 ## 5. 루프 한도와 에스컬레이션
 - 설정: `workflow.max_feedback_rounds`(기본 3), `workflow.max_rejects`(기본 2)
-- 한도를 0으로 지정하면 그 한도는 적용하지 않는다(사용자 결정, 2026-12-10, `open-questions.md` 2절 12번).
+- 한도를 0으로 지정하면 그 한도는 적용하지 않는다(사용자 결정, 2026-12-10).
   `max_feedback_rounds: 0`이면 FEEDBACK 횟수와 충돌 라운드 수(05 문서 3절)에 상한이 없고, `max_rejects: 0`이면 REJECT 횟수에 상한이 없다.
   이때 검토자의 판정이 그대로 전달되며 아래의 한도 처리(상위자의 결정, 남은 문제를 기록한 승인, ESCALATION)는 일어나지 않는다.
   판정은 `WorkflowConfig.feedback_rounds_spent`와 `rejects_spent`가 하며(`src/config.py`), 검토 루프를 멈추는 장치는 run 예산(`workflow.budget_usd`)만 남는다.
@@ -62,7 +62,7 @@
 
 ## 7. 최종 검증
 모든 Division 작업지시가 승인되면 Director가 작업용 브랜치에서 검증 명령을 실행한 뒤 최종 보고서를 작성한다.
-검증 명령은 운영자가 설정하지 않고 Director가 정한다(사용자 결정, 2026-12-10, `open-questions.md` 2절 11번).
+검증 명령은 운영자가 설정하지 않고 Director가 정한다(사용자 결정, 2026-12-10).
 
 - 명령 결정: Director는 작업 분배 턴(`director_dispatch`)에서 저장소의 CI 설정, 빌드 파일, README를 읽기 도구로 확인하여 테스트와 린트 명령을 `DispatchPlan.check_commands`에 적는다(`src/agents/schemas.py`, 프롬프트는 `director.py::check_rules`).
   저장소에 검증 명령이 없으면 목록을 비우며, 이 경우 검증 없이 최종 보고로 진행한다.

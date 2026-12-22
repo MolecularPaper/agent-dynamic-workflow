@@ -34,4 +34,5 @@ def build_messenger(cfg: AdwConfig, *, commands: CommandSink | None = None, obse
 
         root = project_root or Path(cfg.project)
         return FileMessenger(cfg.ledger_dir(root), fsync=cfg.messenger.file.fsync, exclusive=not observe_only)
-    raise SetupError(f"messenger.type: unknown messenger {kind!r}")
+    raise SetupError(f"설정의 '메신저 종류'에 알 수 없는 값이 있습니다({kind}). {MESSENGER_DISCORD}, {MESSENGER_FILE}, "
+                     f"{MESSENGER_MEMORY} 가운데 하나를 입력하세요.")

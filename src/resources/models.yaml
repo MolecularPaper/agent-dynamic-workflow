@@ -6,11 +6,23 @@
 # of the input price unless price_cache_write / price_cache_read are given.
 #
 # Anthropic entries (IDs, prices, context) follow the Claude API model table
-# (claude-api skill, cached 2026-06-24). Entries with performance_score: null are
+# (claude-api skill, cached 2026-06-24). claude-fable-5-2 follows the pricing page
+# https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21).
+# Entries with performance_score: null are
 # ignored by the router until an operator scores them. Non-Anthropic models are not
 # listed because their current line-up is not verified here; add them with the sync
 # button of the dashboard's model page (discovers IDs from each provider's models API) and score them.
 models:
+  - id: claude-fable-5-2
+    provider: anthropic
+    context: 1000000
+    price_in: 8.0
+    price_out: 40.0
+    price_cache_read: 0.20
+    performance_score: 100
+    supports_effort: true
+    server_fallbacks: true
+    domains: [code, docs, test, analysis, general]
   - id: claude-fable-5-1
     provider: anthropic
     context: 1000000

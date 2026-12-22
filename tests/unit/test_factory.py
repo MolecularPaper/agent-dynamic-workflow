@@ -54,7 +54,7 @@ def test_the_router_takes_the_management_model_and_the_provider_kinds_from_the_c
     assert router.available == {"anthropic"}
     assert (router.management_model, router.strategy) == (cfg.models.management_model, cfg.models.strategy)
     cfg.models.providers["anthropic"] = ProviderConfig(kind="openai_compat", base_url="http://localhost:1/v1")
-    with pytest.raises(SetupError, match="models.management_model"):  # the configured kind is not a Claude provider
+    with pytest.raises(SetupError, match="Claude 모델이 아닙니다"):  # the configured kind is not a Claude provider
         build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
 
 
@@ -62,7 +62,7 @@ def test_a_management_model_the_catalog_does_not_list_is_a_setup_error(tmp_path,
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     cfg = _config(tmp_path)
     cfg.models.management_model = "claude-typo"
-    message = "models.management_model: model claude-typo is not in the catalog"
+    message = r"'Management 모델'에 적은 모델\(claude-typo\)이 모델 목록에 없습니다"
     with pytest.raises(SetupError, match=message):
         build_router(cfg, load_catalog(cfg, tmp_path), {"anthropic"})
     for serve in (True, False):  # the observing runtime reads the same configuration
@@ -73,7 +73,7 @@ def test_a_management_model_the_catalog_does_not_list_is_a_setup_error(tmp_path,
 def test_the_claude_code_kind_without_its_sdk_is_a_setup_error_naming_the_extra(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # the optional extra is not installed
     cfg = _config(tmp_path, anthropic=ProviderConfig(kind="claude_code", cli_path="/opt/claude"))
-    with pytest.raises(SetupError, match="install the 'claude-code' extra"):
+    with pytest.raises(SetupError, match="'claude-code' 추가 구성 요소를 설치하세요"):
         build_providers(cfg, load_catalog(cfg, tmp_path))
 
 
@@ -127,5 +127,5 @@ def test_only_a_serving_runtime_receives_the_commands_of_its_messenger(tmp_path,
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     observer = build_app(tmp_path, messenger, cfg, serve=False)  # needs no key; the transport is reused
     assert messenger.commands is None and observer.messenger is messenger
-    with pytest.raises(SetupError, match="Management agents require Claude"):
+    with pytest.raises(SetupError, match="Claude가 준비되지 않았습니다"):
         build_app(tmp_path, messenger, cfg, serve=True)

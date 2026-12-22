@@ -94,6 +94,23 @@ def _is_own_webhook(hook: Any, bot_user: Any) -> bool:
             and hook.user.id == bot_user.id)
 
 
+def _explain_startup(exc: BaseException | None) -> str:
+    """Why the client could not log in or prepare the guild, with what the operator does about it."""
+    if isinstance(exc, discord.LoginFailure):
+        return ("Discord가 봇 토큰을 거부했습니다. Discord 개발자 포털의 Bot 메뉴에서 토큰을 다시 발급받아 설정의 "
+                "'API 키·토큰'에 저장하세요.")
+    if isinstance(exc, discord.PrivilegedIntentsRequired):
+        return ("봇이 메시지 내용을 읽도록 허용되어 있지 않습니다. Discord 개발자 포털의 Bot 메뉴에서 Message Content "
+                "Intent를 켜세요.")
+    if isinstance(exc, discord.NotFound):
+        return "설정한 Discord 서버를 찾을 수 없습니다. 설정의 '서버(길드) id'가 맞는지 확인하세요."
+    if isinstance(exc, discord.Forbidden):
+        return ("Discord가 봇의 요청을 거부했습니다. 봇을 '서버(길드) id'의 서버에 초대했는지와, 초대할 때 bot과 "
+                "applications.commands 범위, 채널 관리(Manage Channels)와 웹후크 관리(Manage Webhooks) 권한을 "
+                "선택했는지 확인하세요.")
+    return f"Discord 연결을 준비하지 못했습니다({exc!r})."
+
+
 def run_of_thread(thread_name: str) -> str:
     return thread_name.split(_THREAD_SEPARATOR, 1)[0].strip()
 
@@ -104,7 +121,7 @@ class DiscordMessenger(Messenger):
         in observe mode): it registers no ``/adw`` commands, so the interactions Discord also delivers
         to this gateway session are ignored here and answered by the serving process alone."""
         if cfg.guild_id is None:
-            raise SetupError("messenger.discord.guild_id must be configured in .adw/config.yaml")
+            raise SetupError("Discord 서버 id가 없습니다. 설정의 메신저 메뉴에서 '서버(길드) id'를 입력하세요.")
         self.cfg = cfg
         self.commands = commands
         self.register_commands = register_commands
@@ -137,7 +154,8 @@ class DiscordMessenger(Messenger):
         self._handler = on_message
         token = self.cfg.token()
         if not token:
-            raise SetupError(f"environment variable {self.cfg.token_env} is not set")
+            # without the variable name: a hand-edited file may hold the token itself there
+            raise SetupError("Discord 봇 토큰이 없습니다. 설정의 'API 키·토큰'에서 봇 토큰을 저장하세요.")
         # Keep a reference: an unreferenced task may be garbage-collected while it runs.
         self._client_task = asyncio.create_task(self.client.start(token))
         ready = asyncio.create_task(self._ready.wait())
@@ -147,10 +165,11 @@ class DiscordMessenger(Messenger):
             ready.cancel()
             if self._client_task.done():  # login failed or the gateway closed before on_ready
                 exc = None if self._client_task.cancelled() else self._client_task.exception()
-                raise SetupError(f"Discord client stopped before it was ready: {exc!r}") from exc
-            raise SetupError(f"Discord did not become ready within {_READY_TIMEOUT}s")
+                raise SetupError(_explain_startup(exc)) from exc
+            raise SetupError(f"Discord가 {_READY_TIMEOUT:g}초 안에 연결되지 않았습니다. 네트워크 연결을 확인한 뒤 다시 "
+                             "시작하세요.")
         if self._startup_error is not None:
-            raise SetupError(f"Discord setup failed: {self._startup_error!r}") from self._startup_error
+            raise SetupError(_explain_startup(self._startup_error)) from self._startup_error
 
     async def close(self) -> None:
         await self.client.close()

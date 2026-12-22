@@ -81,7 +81,7 @@ async def test_without_a_runtime_only_the_app_and_settings_endpoints_work(tmp_pa
 
         # A directory that is not a repository is refused; a repository is opened and initialised.
         res = await d.client.post("/api/app/project", json={"path": str(tmp_path)})
-        assert res.status_code == 400 and "git repository" in res.json()["error"]
+        assert res.status_code == 400 and "git 저장소가 아닌 폴더" in res.json()["error"]
         res = await d.client.post("/api/app/project", json={"path": str(repo)})
         assert res.status_code == 200, res.text
         assert res.json()["created"] == [".adw/config.yaml", ".adw/org/registry.yaml"]
@@ -178,7 +178,7 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         status = await d.client.get("/api/app/status")
         assert status.status_code == 200 and "config.yaml" in status.json()["config_error"]
         res = await d.client.get("/api/settings")
-        assert res.status_code == 200 and "codec" in res.json()["error"] and res.json()["config"]["project"] == repo.name
+        assert res.status_code == 200 and "UTF-8 형식이 아닌 글자" in res.json()["error"] and res.json()["config"]["project"] == repo.name
         assert (await d.client.get("/api/secrets")).status_code == 200
         # A YAML date in a file that fails validation is shown as text, not a 500.
         (repo / CONFIG_PATH).write_text("project: 2026-09-27\nworkflow:\n  budget_usd: abc\n")
@@ -202,7 +202,7 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
         assert res.status_code == 200, res.text
         assert "sk-deepseek-0123456789" not in res.text
         rows = {r["name"]: r for r in res.json()["secrets"]}
-        assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["models.providers.deepseek"],
+        assert rows["DEEPSEEK_API_KEY"] == {"name": "DEEPSEEK_API_KEY", "used_by": ["프로바이더 deepseek"],
                                             "set": True, "source": "store", "hint": "…6789"}
         assert os.environ["DEEPSEEK_API_KEY"] == "sk-deepseek-0123456789"
         monkeypatch.delenv("DEEPSEEK_API_KEY")  # keep the test's environment clean afterwards
@@ -210,7 +210,7 @@ async def test_secrets_endpoint_reports_status_only_and_restricts_names(tmp_path
         assert d.server.secrets is d.ctl.secrets and not Path.home().joinpath(".adw/secrets.yaml").exists()
 
         res = await d.client.post("/api/secrets", json={"name": "PATH", "value": "/tmp"})
-        assert res.status_code == 400 and "not a variable the configuration refers to" in res.json()["error"]
+        assert res.status_code == 400 and "설정에서 사용하지 않는 변수 이름" in res.json()["error"]
         # Widening the allow list through the settings API must not work either: the settings save refuses
         # the name, and a hand-edited file naming it still cannot store a value under it.
         cfg = (await d.client.get("/api/settings")).json()["config"]
@@ -282,7 +282,7 @@ async def test_a_start_failure_is_reported_in_the_status_and_the_app_stays_up(tm
         (repo / CONFIG_PATH).write_text(yaml.safe_dump({"project": "demo", "messenger": {"type": "memory"}}))
         await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
         status = await d.wait_runtime("error")
-        assert "Management agents require Claude" in status["runtime"]["error"]
+        assert "Claude가 준비되지 않았습니다" in status["runtime"]["error"]
         assert (await d.client.get("/api/settings")).status_code == 200
         # a second attempt after fixing the config works
         _fake_project(repo, monkeypatch)
@@ -339,7 +339,7 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
 
     store_path = tmp_path / "home/secrets.yaml"
     store_path.parent.mkdir()
-    store_path.write_text("DISCORD_BOT_TOKEN: [\n")
+    store_path.write_text("DISCORD_BOT_TOKEN: [bot-token-0123456789\n")  # the parser's message quotes this line
     ctl = AppController(state_path=tmp_path / "home/desktop.json", secrets=SecretStore(store_path))
     ctl.project = repo
     ctl.auto_start = False
@@ -347,10 +347,12 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
     try:
         async with httpx.AsyncClient(base_url=url) as client:
             status = (await client.get("/api/app/status")).json()
-            assert "secrets.yaml" in status["secrets_error"]
+            assert "secrets.yaml" in status["secrets_error"] and "YAML 문법이 올바르지 않습니다" in status["secrets_error"]
+            assert "bot-token" not in status["secrets_error"]
             assert (await client.get("/api/settings")).status_code == 200  # repairable from the page
             res = await client.get("/api/secrets")
             assert res.status_code == 200 and "secrets.yaml" in res.json()["error"] and res.json()["secrets"] == []
+            assert "bot-token" not in res.text
             res = await client.post("/api/secrets", json={"reset": True})  # the page's "move the broken file aside"
             assert res.status_code == 200 and "broken-" in res.json()["result"], res.text
             assert not store_path.exists() and list(store_path.parent.glob("secrets.yaml.broken-*"))
@@ -408,11 +410,11 @@ async def test_a_typed_path_below_a_folder_the_user_may_not_enter_is_a_request_e
 
     monkeypatch.setattr(Path, "is_dir", guarded_is_dir)
     typed = tmp_path / "locked" / "project"
-    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+    with pytest.raises(ValueError, match="폴더를 확인할 수 없습니다.*권한이 없습니다"):
         AppController.browse(str(typed))
-    with pytest.raises(ValueError, match="cannot read .*Permission denied"):
+    with pytest.raises(ValueError, match="폴더를 확인할 수 없습니다.*권한이 없습니다"):
         await AppController(state_path=tmp_path / "desktop.json").open_project(str(typed))
-    with pytest.raises(ValueError, match="is not a directory"):
+    with pytest.raises(ValueError, match="폴더가 없거나 폴더가 아닌 경로"):
         AppController.browse(str(tmp_path / "missing"))
 
 
@@ -460,3 +462,29 @@ async def test_browser_mode_stops_the_runtime_and_the_server_on_sigterm(monkeypa
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(serving, 5)
     assert stopped == ["runtime", "server"]
+
+
+async def test_a_token_typed_into_the_name_field_is_refused_without_being_shown(tmp_path, monkeypatch, repo):
+    """The field holds the *name* of the variable. A token pasted there is refused; the answer says in Korean
+    where the value goes and repeats the token neither in the message nor at the field."""
+    token = "not-a-real-token.pasted-into-the-name-field.0123456789"  # shaped like no real credential
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        cfg = (await d.client.get("/api/settings")).json()["config"]
+        before = (repo / CONFIG_PATH).read_text(encoding="utf-8")
+        cfg["messenger"]["discord"]["token_env"] = token
+        cfg["models"]["providers"]["anthropic"]["api_key_env"] = "sk-fake-0123456789abcdef"
+        res = await d.client.post("/api/settings", json={"config": cfg})
+        assert res.status_code == 400 and token not in res.text and "sk-fake" not in res.text
+        errors = {e["loc"]: e["msg"] for e in res.json()["errors"]}
+        assert set(errors) == {"messenger.discord.token_env", "models.providers.anthropic.api_key_env"}
+        for message in errors.values():
+            assert message.startswith("변수 이름은 영문 대문자로 시작하고")
+            assert message.endswith("키나 토큰의 값은 이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력하세요.")
+        # the notice names the items as the form labels them
+        assert "'봇 토큰 환경 변수 이름' 항목: " in res.json()["error"]
+        assert "프로바이더 anthropic의 'API 키 환경 변수' 항목: " in res.json()["error"]
+        assert (repo / CONFIG_PATH).read_text(encoding="utf-8") == before
+        # the same value sent as the name of a secret is not echoed either
+        res = await d.client.post("/api/secrets", json={"name": token, "value": "x"})
+        assert res.status_code == 400 and token not in res.text and "DISCORD_BOT_TOKEN" in res.json()["error"]

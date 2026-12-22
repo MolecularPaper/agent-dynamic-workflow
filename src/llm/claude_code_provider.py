@@ -105,8 +105,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             try:
                 import claude_agent_sdk as sdk
             except ImportError as exc:  # pragma: no cover - depends on optional extra
-                raise SetupError("provider kind claude_code needs claude-agent-sdk: install the 'claude-code' extra "
-                                 "(pip install 'agent-dynamic-workflow[claude-code]')") from exc
+                raise SetupError("프로바이더 종류 claude_code에는 claude-agent-sdk가 필요합니다. 'claude-code' 추가 구성 "
+                                 "요소를 설치하세요(pip install 'agent-dynamic-workflow[claude-code]').") from exc
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path

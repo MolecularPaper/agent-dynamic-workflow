@@ -1,6 +1,6 @@
 # Agent Dynamic Workflow (ADW)
 
-AI 에이전트 조직(Director → Division → Department → Team)이 대상 git 저장소에서 작업을 **동적으로 계획·수행·검증**하고, 결과를 Pull Request로 제출하는 시스템이다. 기획서는 [`docs/Agent_Workflow.md`](docs/Agent_Workflow.md)에 있다.
+AI 에이전트 조직(Director → Division → Department → Team)이 대상 git 저장소에서 작업을 **동적으로 계획·수행·검증**하고, 결과를 Pull Request로 제출하는 시스템이다. 기획서는 [`docs/spec/requirements.md`](docs/spec/requirements.md)에 있다.
 
 ## 특징
 - **메신저 단일 통신**: 모든 에이전트는 메신저 메시지(Discord 또는 메시지 이력 파일)로만 소통한다. 별도 DB 없이 메신저 이력과 git에서 상태를 도출하고, 중단된 run은 이력만으로 재개한다(재시작 시 자동).
@@ -62,8 +62,7 @@ Claude를 API 키 대신 Claude Code 로그인(Pro/Max 구독)으로 실행하�
 
 ## 문서
 - [설계 개요](docs/design/00-overview.md): 조직, 메신저 프로토콜, 워크플로우, 런타임, Git, 재개, 보안·비용, 설정, 운영
-- [기능 완성도 점검표](docs/design/10-completeness.md)(4절: 후속 과제), [출처](docs/design/references.md), [확인 필요 항목과 결정 기록](docs/design/open-questions.md)
-- `docs/ops/`는 개발 세션의 운영 기록(응답 가능 시간대, 예약 점검)이며 ADW 운영 문서가 아니다. 운영 절차는 [09-operations](docs/design/09-operations.md)에 있다.
+- [기획서](docs/spec/requirements.md): ADW의 최초 요구사항
 
 ## 개발
 ```bash

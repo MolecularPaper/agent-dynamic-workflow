@@ -10,7 +10,7 @@
   - 텍스트만 반환하면 `submit` 호출을 요청하는 메시지를 추가한다.
   - `max_agent_turns`를 초과하면 `AgentError`를 발생시킨다.
 - 강제 `tool_choice`를 사용하지 않는다.
-  - Claude Opus 5.5와 Fable 5.1은 `tool_choice` any/tool에 400을 반환한다(출처 R1).
+  - Claude Opus 5.5, Fable 5.1, Fable 5.2는 `tool_choice` any/tool에 400을 반환한다(출처: Claude Code의 `claude-api` 스킬 참고 자료).
   - 모든 프로바이더를 `auto` + 프롬프트 지시 + 클라이언트 검증 방식으로 통일한다.
 - 스키마의 `$ref`/`$defs`는 인라인으로 풀어 전달한다(`inline_refs`). 프로바이더별 JSON Schema 지원 차이를 없애기 위함이다.
 - 일시 오류(`TransientLLMError`: 429, 5xx, 연결 오류)는 2·4·8·16초 백오프로 재시도한다. 재시도를 모두 소진하면 `ProviderUnavailable`(프로바이더 이름 포함, `AgentError`의 하위)을 올리고, Runtime이 그 프로바이더를 `workflow.retry_backoff_minutes`만큼 쿨다운한 뒤 메시지를 다시 넣는다(06 문서 3절). 프로바이더별 세마포어로 동시 호출 수를 제한한다.
@@ -20,19 +20,19 @@
 ## 2. 프로바이더 어댑터(`src/llm/`)
 | 어댑터 | 대상 | 비고 |
 |---|---|---|
-| `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처 R1) |
-| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처 R12) |
+| `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처: Claude Code의 `claude-api` 스킬 참고 자료) |
+| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) |
 | `OpenAICompatProvider` | OpenAI 및 OpenAI Chat Completions 호환 서버(DeepSeek, xAI, Mistral, Groq, OpenRouter, Ollama, vLLM 등) | `base_url`, `max_tokens_param` 설정 |
 | `GeminiProvider` | Google Gemini | 선택 extra(`google-genai`). 실 API로는 검증하지 않았다. |
 | `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |
 
-- Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처 R1).
+- Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처: Claude Code의 `claude-api` 스킬 참고 자료).
 - **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 **그 프로바이더**의 에이전트만 멈춘다(`_pauses[provider]`; 수신 주소의 모델이 속한 프로바이더로 판정). 다른 프로바이더의 메일박스는 계속 처리되므로 Claude의 한도가 GPT·Gemini로 돌아가는 팀을 멈추지 않는다. 재설정 시각 + 30초에 보류된 run의 미처리 메시지를 자동으로 다시 넣는다(재설정 시각을 알 수 없거나 이미 지난 경우에는 5분 뒤). 정지는 `STATUS(kind=usage_limit, provider, resumes_at)`로 이력에 남아 재시작 후에도 복원되고(`_restore_pauses`), `health()`의 `pauses`(프로바이더·종류·해제 시각·대기 run)와 `paused_runs`(그 밖에 처리 중인 것이 없는 run)로 대시보드에 보인다. 한 run의 재전달이 실패하면 그 run은 오류 목록에 남고 `/adw resume`으로 이어간다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측 2026-09-26, Claude Code 로그인: 5시간 창 사용률 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다. 한도에 걸리기 전에 `submit`이 이미 검증을 통과했다면 그 결과를 유지하고 정상 반환한다. 한도는 다음 턴에서 다시 드러나 그때 멈춘다(같은 턴을 재실행하면 비용이 중복되고, 멱등하지 않은 핸들러는 과제를 중복 발행한다).
-- 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처 R1).
+- 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처: Claude Code의 `claude-api` 스킬 참고 자료).
 
 ## 3. 모델 카탈로그와 라우터
 - 카탈로그: `src/resources/models.yaml`(Anthropic 모델). 프로젝트의 `.adw/models.yaml`로 확장한다.
-  - 가격(USD/MTok): Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처 R1)
+  - 가격(USD/MTok): Fable 5.2 8/40, Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처: [Anthropic 가격 문서](https://platform.claude.com/docs/en/about-claude/pricing), 2026-12-21 조회)
   - **타사 모델의 현재 정확한 라인업은 모릅니다.** 따라서 기본 카탈로그에 포함하지 않는다. 대시보드 모델 화면의 '프로바이더 모델 동기화'(09 문서 7절)가 프로바이더의 models 목록 API에서 id를 가져오고, 점수·가격·컨텍스트는 운영자가 입력한다. 점수가 없는 모델은 선택에서 제외한다.
 - 선택 알고리즘(`ModelRouter.select`)
   1. API 키가 있는 프로바이더로 필터한다.
