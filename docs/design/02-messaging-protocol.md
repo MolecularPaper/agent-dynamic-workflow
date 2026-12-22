@@ -70,13 +70,25 @@ calc.py 구현
 - 처리 중 예외가 발생하면 `ERROR` 메시지를 사용자에게 게시하고 ack한다. 무한 재시도를 방지하기 위함이다. 예외: LLM 프로바이더의 일시 오류(429·5xx)가 재시도 횟수를 넘겨 실패한 경우(`payload.retryable: true`)에는 ack하지 않고 남겨 두고, 그 프로바이더를 `workflow.retry_backoff_minutes`의 n번째 값(회차마다 증가, 마지막 값 반복)만큼 쿨다운한 뒤 보류된 메시지를 자동으로 다시 넣는다(`STATUS(kind=retry)`로 기록, 06 문서 3절). 목록이 비어 있으면 `/adw resume`까지 기다린다. 쿨다운은 그 프로바이더의 에이전트에만 걸리고 다른 프로바이더의 메일박스는 계속 처리된다. run이 취소된 뒤에 끝난 핸들러의 실패는 취소의 결과이므로 ERROR를 게시하지 않는다.
 
 ## 5. Discord 채널 구조(`resolve_destination`)
+채널은 프로젝트마다 하나씩 두는 카테고리 안에 만든다(사용자 결정, 2026-12-22).
+카테고리 이름은 `messenger.discord.category`이며, 비어 있으면 프로젝트 이름(`project`)을 사용한다(`AdwConfig.discord_category`).
+런타임을 시작할 때 그 이름의 카테고리를 찾고, 없으면 만든다(`DiscordMessenger._own_category`).
+
 | 대상 | 채널 | 스레드 |
 |---|---|---|
 | HR ↔ Director, work item 없음 | `#adw-org` | `<run> · org` |
 | work item 없음 또는 Division 단위(`W1`) | `adw-runs` 포럼 | 게시글 `<run>` |
 | Department 이하(`W1/<dept>/…`) | `#adw-dept-<dept>` | `<run> · W1/<dept>` |
 
-- 명령: `#adw-control`의 slash command로 `/adw run base instruction`, `/adw answer text [run] [budget_usd]`, `/adw cancel run`, `/adw status [run]`, `/adw resume run`을 받는다(인자는 이름으로 지정한다). slash command에는 privileged intent가 필요 없다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055)).
+- 프로젝트 구분: 한 서버에서 여러 프로젝트를 같은 봇으로 실행하면 각 프로세스는 자기 프로젝트의 카테고리만 사용한다.
+  채널은 카테고리 안에서만 조회하고 생성한다(`_channel`).
+  카테고리 밖의 채널과 스레드에 게시된 메시지는 읽지 않고, 카테고리 밖에서 입력된 slash command는 실행하지 않는다(`_in_category`, `_CategoryCommandTree`).
+  스레드는 부모 채널이 속한 카테고리로 판정한다.
+  채널의 `parent_id`는 카테고리의 id이고, 스레드의 `parent_id`는 스레드를 만든 채널의 id다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인).
+  봉투의 형식은 변경하지 않았으며, 봉투에 프로젝트 식별자를 두지 않는다.
+- 명령: 프로젝트 카테고리 안의 채널과 스레드에서 입력한 slash command `/adw run base instruction`, `/adw answer text [run] [budget_usd]`, `/adw cancel run`, `/adw status [run]`, `/adw resume run`을 받는다(인자는 이름으로 지정한다).
+  명령을 입력할 채널로 `#adw-control`을 카테고리에 만든다.
+  slash command에는 privileged intent가 필요 없다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055)).
 - 화자 표시: 채널 webhook의 `username`/`avatar_url` 오버라이드로 에이전트별 이름을 표시한다(출처: 비공식 자료 [discord-webhook.com](https://discord-webhook.com/en/blog/discord-webhook-username-avatar/)). 에이전트가 동적으로 생성되므로 에이전트마다 봇 계정을 만들 수 없기 때문이다.
 - 본문 읽기: webhook 메시지와 사용자 메시지의 본문을 읽기 위해 MESSAGE_CONTENT privileged intent를 켠다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055), [discord.py Intents 문서](https://discordpy.readthedocs.io/en/latest/intents.html)). 사용자 수가 10,000명 미만인 앱은 Developer Portal에서 켤 수 있다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055)).
 - Discord 스레드는 중첩할 수 없다. 따라서 Team과 Worker의 대화는 Department 스레드 안에서 `to` 주소로 구분한다.

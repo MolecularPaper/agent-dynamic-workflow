@@ -11,7 +11,7 @@ import yaml
 from src.config import AdwConfig
 from src.dashboard import data, routes_models
 from src.dashboard.server import DashboardServer
-from src.dashboard.settings import form_sections
+from src.dashboard.settings import ConfigInvalid, form_sections, validate_config
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
@@ -602,6 +602,14 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
     # the name fields say where the value itself is entered
     for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
         assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다." in helps[path]
+
+
+def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
+    fields = {f["path"]: f for section in form_sections(AdwConfig()) for f in section["fields"]}
+    category = fields["messenger.discord.category"]
+    assert (category["label"], category["type"], category["nullable"], category["value"]) == ("카테고리", "string", True, None)
+    with pytest.raises(ConfigInvalid, match="'카테고리' 항목: 100자 이하로 입력하세요."):
+        validate_config({"messenger": {"discord": {"category": "c" * 101}}})
 
 
 async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_messages_is_stalled(repo):

@@ -37,7 +37,7 @@ class Messenger(ABC):
     #: transport, and its history, across runtime restarts). A Discord client cannot restart after closing.
     reusable: bool = False
     #: Whether ``load_run``/``history`` read a local store (a file, this process's memory): cheap enough for the
-    #: runtime to look at many runs at start. Discord's history is a scan of the whole guild per run.
+    #: runtime to look at many runs at start. Discord's history is a scan of the project's category per run.
     local_history: bool = False
 
     @abstractmethod

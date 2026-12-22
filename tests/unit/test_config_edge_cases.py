@@ -157,6 +157,20 @@ def test_a_section_of_the_wrong_shape_is_reported_by_the_path_of_the_item(tmp_pa
     assert providers["anthropic"].kind == "claude_code" and providers["anthropic"].api_key_env is None
 
 
+def test_the_discord_category_is_the_configured_name_or_the_project_name():
+    """The channels of a project are grouped in a category of the Discord server: without a configured name the
+    category carries the name of the project."""
+    cfg = AdwConfig(project="demo")
+    assert cfg.messenger.discord.category is None and cfg.discord_category() == "demo"
+    cfg.messenger.discord.category = "  Team A  "
+    assert cfg.discord_category() == "Team A"
+    cfg.messenger.discord.category = "   "  # blank: the default
+    assert cfg.discord_category() == "demo"
+    assert AdwConfig(project="p" * 150).discord_category() == "p" * 100  # the length Discord accepts in a name
+    with pytest.raises(ValidationError, match="at most 100 characters"):
+        AdwConfig.model_validate({"messenger": {"discord": {"category": "c" * 101}}})
+
+
 def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
     for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
         root = tmp_path / name

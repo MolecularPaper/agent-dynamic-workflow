@@ -37,7 +37,8 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 
 ## 빠른 시작
 1. **사전 요구사항**: Python 3.11 이상, git 2.38 이상, [uv](https://docs.astral.sh/uv/). 선택: Docker(샌드박스), `claude` CLI(Claude Code 로그인). 자세한 표는 [운영 문서 1절](docs/design/09-operations.md)에 있다.
-2. **Discord 봇 준비**: 애플리케이션·봇 생성, MESSAGE_CONTENT intent, 서버 초대, 서버 id 확인. 절차는 [운영 문서 2절](docs/design/09-operations.md)을 따른다. Discord 서버 하나에는 ADW 프로젝트 하나만 둔다.
+2. **Discord 봇 준비**: 애플리케이션·봇 생성, MESSAGE_CONTENT intent, 서버 초대, 서버 id 확인. 절차는 [운영 문서 2절](docs/design/09-operations.md)을 따른다.
+   Discord 서버 하나에서 여러 프로젝트를 실행할 수 있으며, 채널은 프로젝트마다 하나씩 두는 카테고리 안에 만든다.
 3. **설치와 실행**
    ```bash
    cd <adw-repo> && uv sync --extra desktop            # 창 표시(pywebview). 없으면 시스템 브라우저를 연다
@@ -48,7 +49,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 4. **API 키·토큰**: 환경 변수(`ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` 또는 `GITLAB_TOKEN`)로 두거나, 설정 화면의 'API 키·토큰'에 저장한다([설정 문서 3절·4절](docs/design/08-configuration.md)). 키는 채팅이나 설정 파일에 쓰지 않는다.
 5. **런타임 시작과 run 시작**: 화면 상단 막대에서 실행 방식을 선택하고 '시작'을 눌러 런타임을 시작한다.
    모델 화면의 '모델 배정 점검'으로 모델 배정과 성능 서열을 확인한다.
-   run은 Discord `#adw-control`의 `/adw run base:main instruction:"..."` 또는 실행 화면의 '새 run'으로 시작한다.
+   run은 Discord에서 프로젝트 카테고리의 `#adw-control`에 입력하는 `/adw run base:main instruction:"..."` 또는 실행 화면의 '새 run'으로 시작한다.
 6. **재개·취소·예산**: [운영 문서 4절·7절](docs/design/09-operations.md).
 
 ### 실행 옵션과 단일 실행 파일

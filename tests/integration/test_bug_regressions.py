@@ -164,7 +164,7 @@ async def test_merges_in_a_worktree_skip_the_projects_hooks(tmp_path):
 async def test_the_discord_run_list_contains_run_threads_only():
     from src.messaging.discord_transport import DiscordMessenger
 
-    m = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
+    m = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=False)
     m._ready.set()
 
     class Forum:
