@@ -18,8 +18,15 @@ from src.config import CONFIG_PATH, AdwConfig
 from src.dashboard.server import DashboardServer
 from src.dashboard.settings import form_sections, json_safe
 from src.desktop.controller import AppController
+from src.diagnosis import RECHECK, RESTART, RETRY
 from src.llm.fake_provider import FakeProvider
 from src.messaging.memory_transport import InMemoryMessenger
+from src.problems import (
+    CLAUDE_CODE_LOGIN,
+    CLAUDE_UNAVAILABLE,
+    DISCORD_GUILD_UNREACHABLE,
+    DISCORD_TOKEN_MISSING,
+)
 from src.secrets import SecretStore
 from tests.conftest import fake_catalog, sh
 
@@ -33,7 +40,7 @@ def _fake_project(repo: Path, monkeypatch) -> None:
 
 
 class _Desktop:
-    def __init__(self, tmp_path: Path, monkeypatch):
+    def __init__(self, tmp_path: Path, monkeypatch, **controller):
         self.messengers: list[InMemoryMessenger] = []
         self.modes: list[str] = []  # the mode each transport was built for
 
@@ -45,7 +52,7 @@ class _Desktop:
 
         monkeypatch.setattr("src.agents.factory.load_catalog", lambda cfg, root: fake_catalog())
         self.ctl = AppController(state_path=tmp_path / "home/desktop.json", secrets=SecretStore(tmp_path / "home/secrets.yaml"),
-                                 messenger_factory=factory)
+                                 messenger_factory=factory, **controller)
         self.server = DashboardServer(None, port=0, live=False, controller=self.ctl)
         self.ctl.server = self.server
 
@@ -288,6 +295,108 @@ async def test_a_start_failure_is_reported_in_the_status_and_the_app_stays_up(tm
         _fake_project(repo, monkeypatch)
         await d.client.post("/api/app/runtime/start", json={})
         assert (await d.wait_runtime("running"))["runtime"]["error"] is None
+
+
+async def test_a_start_failure_lists_every_problem_with_its_remedies(tmp_path, monkeypatch, repo):
+    """The start used to end at its first problem with one sentence. Every problem is listed with what the
+    operator can do about it, and the remedy "restart" starts the runtime again once they are resolved."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        (repo / CONFIG_PATH).write_text(yaml.safe_dump({"project": "demo", "messenger": {"type": "discord"}}))
+        await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
+        runtime = (await d.wait_runtime("error"))["runtime"]
+        found = {p["code"]: p for p in runtime["problems"]}
+        assert {CLAUDE_UNAVAILABLE, DISCORD_GUILD_UNREACHABLE, DISCORD_TOKEN_MISSING} <= set(found)
+        assert all(p["blocking"] and p["title"] and p["cause"] for p in runtime["problems"])
+        assert all(p["actions"][-1]["id"] == RESTART for p in runtime["problems"])
+        assert [a["href"] for a in found[DISCORD_TOKEN_MISSING]["actions"][:-1]] == ["#/settings/secrets"]
+        assert "Claude가 준비되지 않았습니다" in runtime["error"] and "Discord 봇 토큰이 없습니다" in runtime["error"]
+        assert d.messengers == []  # the start ended before a transport was built
+        # the remedy "restart" with the problems still there: the same list again
+        res = await d.client.post("/api/app/fix", json={"id": RESTART})
+        assert res.status_code == 200 and res.json()["result"] == "런타임을 다시 시작합니다."
+        assert len((await d.wait_runtime("error"))["runtime"]["problems"]) == len(runtime["problems"])
+        _fake_project(repo, monkeypatch)
+        assert (await d.client.post("/api/app/fix", json={"id": RESTART})).status_code == 200
+        runtime = (await d.wait_runtime("running"))["runtime"]
+        assert runtime["error"] is None and runtime["problems"] == []
+
+
+async def test_a_start_failure_no_rule_names_keeps_its_text_and_offers_the_restart(tmp_path, monkeypatch, repo):
+    _fake_project(repo, monkeypatch)
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        (repo / CONFIG_PATH).write_text("models: 5\n")
+        await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
+        runtime = (await d.wait_runtime("error"))["runtime"]
+        assert len(runtime["problems"]) == 1
+        problem = runtime["problems"][0]
+        assert problem["code"] is None and problem["title"] == runtime["error"] and problem["blocking"]
+        assert problem["title"].startswith(".adw/config.yaml: ") and [a["id"] for a in problem["actions"]] == [RESTART]
+
+
+async def test_a_claude_code_without_a_login_is_a_warning_of_the_running_runtime(tmp_path, monkeypatch, repo):
+    """The runtime starts without a login and the first model call of a run would fail: the operator is told
+    while nothing is running yet, and "check again" clears the warning once someone is logged in."""
+    answers = [(1, '{"loggedIn": false, "authMethod": "none"}')]
+    calls: list[list[str]] = []
+
+    async def claude(argv, timeout):
+        calls.append(argv)
+        return answers[-1]
+
+    _fake_project(repo, monkeypatch)
+    (repo / CONFIG_PATH).write_text(yaml.safe_dump({
+        "project": "demo", "messenger": {"type": "memory"},
+        "models": {"providers": {"anthropic": {"kind": "claude_code", "cli_path": "/opt/claude"}}}}))
+    async with _Desktop(tmp_path, monkeypatch, programs=claude) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
+        await d.wait_runtime("running")
+        for _ in range(200):
+            runtime = (await d.client.get("/api/app/status")).json()["runtime"]
+            if runtime["problems"]:
+                break
+            await asyncio.sleep(0.02)
+        assert runtime["state"] == "running" and runtime["error"] is None
+        assert [(p["code"], p["blocking"]) for p in runtime["problems"]] == [(CLAUDE_CODE_LOGIN, False)]
+        assert [a["id"] for a in runtime["problems"][0]["actions"]] == [RECHECK]
+        assert calls == [["/opt/claude", "auth", "status"]]
+        res = await d.client.post("/api/app/fix", json={"id": RECHECK})
+        assert res.json()["result"] == "문제가 아직 남아 있습니다." and len(res.json()["runtime"]["problems"]) == 1
+        answers.append((0, '{"loggedIn": true, "authMethod": "claude.ai"}'))
+        res = await d.client.post("/api/app/fix", json={"id": RECHECK})
+        assert res.json()["result"] == "문제가 해결되었습니다." and res.json()["runtime"]["problems"] == []
+        # a runtime that only observes calls no model: nothing is asked of the CLI
+        await d.client.post("/api/app/runtime/stop", json={})
+        asked = len(calls)
+        await d.client.post("/api/app/runtime/start", json={"mode": "observe"})
+        await d.wait_runtime("running")
+        assert (await d.client.post("/api/app/fix", json={"id": RECHECK})).json()["runtime"]["problems"] == []
+        assert len(calls) == asked
+
+
+async def test_the_fix_route_takes_the_id_of_a_remedy_and_nothing_to_run(tmp_path, monkeypatch, repo):
+    _fake_project(repo, monkeypatch)
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        for body in ({}, {"id": 5}, {"id": RETRY, "run": ["r1"]}, {"id": RETRY, "code": {"x": 1}}):
+            res = await d.client.post("/api/app/fix", json=body)
+            assert res.status_code == 400 and "조치 요청의 형식이 올바르지 않습니다" in res.json()["error"], body
+        res = await d.client.post("/api/app/fix", json={"id": "claude update && rm -rf /", "command": "rm -rf /"})
+        assert res.status_code == 400 and "알 수 없는 조치입니다" in res.json()["error"]
+        res = await d.client.post("/api/app/fix", json={"id": RETRY, "run": "r1", "code": CLAUDE_CODE_LOGIN})
+        assert res.status_code == 400 and "런타임이 에이전트 실행 방식으로 실행 중일 때만" in res.json()["error"]
+    # a dashboard without the desktop application (around a runtime) has no remedies
+    server = DashboardServer(None, port=0, live=False)
+    async with httpx.AsyncClient(base_url=await server.start()) as client:
+        try:
+            assert (await client.post("/api/app/fix", json={"id": RESTART})).status_code == 409
+            assert (await client.get("/api/app/status")).json()["runtime"]["problems"] == []
+        finally:
+            await server.stop()
 
 
 def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_path, repo):
