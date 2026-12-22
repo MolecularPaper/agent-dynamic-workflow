@@ -127,6 +127,12 @@ def describe_record(record: Any, text: str = "", *, stage: str = AT_RUN) -> dict
     return Diagnosis(str(record["code"]), kept, text).describe(stage)
 
 
+def describe_unnamed(text: str, stage: str) -> dict[str, Any]:
+    """What the page shows for a failure no rule names: its own text and the closing action of ``stage``."""
+    return {"code": None, "title": text, "cause": "", "detail": "",
+            "actions": [asdict(a) for a in _closing(_UNNAMED, stage)]}
+
+
 def diagnose(exc: BaseException) -> Diagnosis | None:
     """The problem behind ``exc`` (the exception or one of its causes), or None when no rule names it."""
     chain = list(_causes(exc))
@@ -220,6 +226,7 @@ _DISCORD_PORTAL = Action(
     "기본 브라우저에서 Discord 개발자 포털을 연다. 봇 토큰을 다시 발급받거나 Message Content Intent를 직접 켤 때 사용한다.")
 _GIT_DOWNLOAD = Action(OPEN_GIT_DOWNLOAD, "Git 설치 페이지 열기", "기본 브라우저에서 Git 설치 페이지를 연다.")
 
+_UNNAMED = _Rule("")  # stands for a failure no rule names: only the closing action of its stage
 _RULES: dict[str, _Rule] = {
     CLAUDE_CODE_OUTDATED: _Rule(
         "Claude Code 버전이 낮습니다",
