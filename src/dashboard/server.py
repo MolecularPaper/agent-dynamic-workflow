@@ -109,6 +109,7 @@ class DashboardServer:
             web.post("/api/app/runtime/start", panel.app_start),
             web.post("/api/app/runtime/stop", panel.app_stop),
             web.post("/api/app/runtime/restart", panel.app_restart),
+            web.post("/api/app/fix", panel.app_fix),
             web.get("/api/app/browse", panel.app_browse),
             web.post("/api/app/pick-folder", panel.app_pick_folder),
         ])

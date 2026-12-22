@@ -1,5 +1,6 @@
 """Panel of the desktop application: ``/api/app/*`` reports the state of the application and passes the
-operator's choices (project folder, runtime start, stop and restart, folder picker) to the ``AppController``.
+operator's choices (project folder, runtime start, stop and restart, folder picker, the remedy of a diagnosed
+problem) to the ``AppController``.
 
 A server built around a runtime (the tests) has no controller: the status is derived from what the server
 serves, and the other routes answer 409.
@@ -29,7 +30,7 @@ class AppRoutes:
                 "config_ok": True, "config_error": None, "created": [],
                 "runtime": {"state": RUNNING if self._context.rt is not None else STOPPED,
                             "mode": SERVE if self._context.live else OBSERVE, "running": self._context.rt is not None,
-                            "error": None},
+                            "error": None, "problems": []},
                 "native_dialog": False, "secrets_path": str(self._context.secrets.path)}
 
     async def app_status(self, request: web.Request) -> web.Response:
@@ -61,6 +62,15 @@ class AppRoutes:
 
     async def app_restart(self, request: web.Request) -> web.Response:
         return web.json_response({"result": "runtime restarting", **await self._controller().restart_runtime()})
+
+    async def app_fix(self, request: web.Request) -> web.Response:
+        """Carry out a remedy of a diagnosed problem: ``id`` names it, ``run`` and ``code`` the stopped work it
+        is for. Nothing else of the request reaches the remedy."""
+        body = await json_object(request)
+        action, run, code = (body.get(key) for key in ("id", "run", "code"))
+        if not isinstance(action, str) or not all(value is None or isinstance(value, str) for value in (run, code)):
+            raise ValueError("조치 요청의 형식이 올바르지 않습니다. 화면을 새로 연 뒤 다시 선택하세요.")
+        return web.json_response(await self._controller().fix(action, run, code))
 
     async def app_browse(self, request: web.Request) -> web.Response:
         return web.json_response(self._controller().browse(request.query.get("path")))
