@@ -26,6 +26,7 @@ from src.errors import SetupError
 from src.llm.base import ANTHROPIC_PROVIDER, KIND_ANTHROPIC, KIND_CLAUDE_CODE
 from src.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
 from src.llm.fake_provider import FAKE_PROVIDER
+from src.problems import MANAGEMENT_MODEL_INVALID
 
 _CLAUDE_KINDS = frozenset({KIND_ANTHROPIC, KIND_CLAUDE_CODE})
 _QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
@@ -75,14 +76,16 @@ class ModelRouter:
             info = catalog.get(management_model)
         except KeyError as exc:
             raise SetupError(f"{named}이 모델 목록에 없습니다. {pick} 목록에 없는 모델은 {_EXTRA_CATALOG}에 등록해야 "
-                             "사용할 수 있습니다.") from exc
+                             "사용할 수 있습니다.", problem=MANAGEMENT_MODEL_INVALID) from exc
         kind = kind_of(info.provider)
         if kind not in _CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
             raise SetupError(f"{named}은 Claude 모델이 아닙니다(프로바이더 {info.provider}, 종류 {kind or '알 수 없음'}). "
-                             f"관리 역할 에이전트(Director, Division, HR)는 Claude 모델만 사용합니다. {pick}")
+                             f"관리 역할 에이전트(Director, Division, HR)는 Claude 모델만 사용합니다. {pick}",
+                             problem=MANAGEMENT_MODEL_INVALID)
         if info.performance_score is None:
             raise SetupError(f"{named}에 성능 점수(performance_score)가 없습니다. 하위 계층에는 이 점수보다 낮은 모델만 "
-                             f"배정하므로 점수가 필요합니다. {_EXTRA_CATALOG}에 이 모델의 performance_score를 적으세요.")
+                             f"배정하므로 점수가 필요합니다. {_EXTRA_CATALOG}에 이 모델의 performance_score를 적으세요.",
+                             problem=MANAGEMENT_MODEL_INVALID)
 
     # ------------------------------------------------------------------ blocks
     def block(self, *, model: str | None = None, provider: str | None = None, until: float = math.inf) -> None:
