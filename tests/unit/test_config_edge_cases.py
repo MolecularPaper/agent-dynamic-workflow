@@ -136,6 +136,27 @@ def test_a_configuration_file_that_cannot_be_used_is_one_setup_error_naming_the_
             AdwConfig.load(tmp_path)
 
 
+def test_a_section_of_the_wrong_shape_is_reported_by_the_path_of_the_item(tmp_path):
+    """The providers used to be read out of the file before it was validated: a `models` section that is not a
+    mapping raised an AttributeError there, and the operator was told neither which item nor what to enter."""
+    (tmp_path / ".adw").mkdir()
+    path = tmp_path / ".adw/config.yaml"
+    for text, item in (("models: 5\n", "models"),
+                       ("models:\n  providers: 5\n", "models.providers"),
+                       ("models:\n  providers:\n    - anthropic\n", "models.providers"),
+                       ("models:\n  providers:\n    deepseek: 5\n", "models.providers.deepseek")):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(SetupError) as refused:
+            AdwConfig.load(tmp_path)
+        assert str(refused.value) == f".adw/config.yaml: {item}: 이름과 값을 짝지은 형식으로 입력하세요."
+    # a well-formed section still has its providers merged over the defaults, the defaults first
+    path.write_text("models:\n  providers:\n    deepseek:\n      kind: openai_compat\n    anthropic:\n"
+                    "      kind: claude_code\n", encoding="utf-8")
+    providers = AdwConfig.load(tmp_path).models.providers
+    assert list(providers) == ["anthropic", "openai", "gemini", "deepseek"]
+    assert providers["anthropic"].kind == "claude_code" and providers["anthropic"].api_key_env is None
+
+
 def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
     for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
         root = tmp_path / name

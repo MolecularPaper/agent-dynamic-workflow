@@ -309,17 +309,15 @@ class AdwConfig(BaseModel):
                 raise SetupError(f"{CONFIG_PATH}: 파일의 내용이 '항목: 값' 형식이 아닙니다. 설정 화면에서 다시 저장하거나 "
                                  "파일을 수정하세요.")
             data.setdefault("project", project_root.name)
-            # merge user providers over defaults
-            providers = default_providers()
-            for name, cfg in ((data.get("models") or {}).get("providers") or {}).items():
-                providers[name] = ProviderConfig.model_validate(cfg)
+            # Validated before anything is read out of a section: a section of the wrong shape (``models: 5``)
+            # is then refused with the path of the item, not with the AttributeError of reading into it.
             cfg = cls.model_validate(data)
             for key in unknown_keys(cls, data):
                 log.warning("%s: unknown setting %s is ignored (a typo? the dashboard drops it on save)", CONFIG_PATH, key)
-        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError, AttributeError) as exc:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError) as exc:
             # unreadable, not UTF-8 (a hand-edited file saved as cp949), malformed or invalid: one SetupError
             raise SetupError(f"{CONFIG_PATH}: {explain_read_failure(exc)}") from exc
-        cfg.models.providers = providers
+        cfg.models.providers = default_providers() | cfg.models.providers  # the file's providers over the defaults
         return cfg
 
     @staticmethod
