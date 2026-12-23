@@ -210,10 +210,10 @@ def _settings(group: str, label: str, tip: str) -> Action:
 
 
 _SECRETS = _settings("secrets", "API 키·토큰 설정 열기", "설정의 'API 키·토큰' 화면을 엽니다.")
-_MODELS = _settings("models", "모델 설정 열기", "설정의 모델 화면을 엽니다.")
-_CHANGE_MODEL = _settings("models", "모델 변경", "설정의 모델 화면을 엽니다.")
-_MESSENGER = _settings("messenger", "메신저 설정 열기", "설정의 메신저 화면을 엽니다.")
-_TOOLS = _settings("tools", "도구 설정 열기", "설정의 도구 화면을 엽니다.")
+_MODELS = _settings("models", "모델 설정 열기", "설정의 '모델' 화면을 엽니다.")
+_CHANGE_MODEL = _settings("models", "모델 변경", "설정의 '모델' 화면을 엽니다.")
+_MESSENGER = _settings("messenger", "메신저 설정 열기", "설정의 '메신저' 화면을 엽니다.")
+_TOOLS = _settings("tools", "도구 설정 열기", "설정의 '도구' 화면을 엽니다.")
 _UPDATE = Action(
     CLAUDE_UPDATE, "Claude Code 업데이트", "Claude Code를 업데이트한 뒤 작업을 다시 시도합니다.",
     confirm="이 PC의 Claude Code를 최신 버전으로 업데이트합니다.\n업데이트가 끝나면 멈춘 작업을 다시 시도합니다.",
