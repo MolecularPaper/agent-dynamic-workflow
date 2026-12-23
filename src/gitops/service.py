@@ -40,6 +40,7 @@ _LIST_RETRY_DELAY = 0.05  # seconds before the first retry of `worktree list`; e
 _DIR_SEPARATOR = "__"  # stands for "/" of a branch name in the name of its checkout directory
 _IGNORE_FILE = ".gitignore"  # written into a worktree root that is inside the repository
 _IGNORE_ALL = "*\n"  # its content: git ignores every entry of the directory, this file included
+_NOT_IGNORED = 1  # exit status of `git check-ignore` for a path that no ignore rule matches
 _ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree fails
 _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
@@ -105,6 +106,7 @@ class GitService:
         # always taken BEFORE the ref lock and never while holding it: a task waiting for a checkout waits
         # without the ref lock, and the commits and merges of other branches go on meanwhile.
         self._worktree_lock = asyncio.Lock()
+        self._root_checked = False  # whether git was asked if it ignores the worktrees of a root inside the repository
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -206,6 +208,18 @@ class GitService:
         if self.repo in self.worktree_root.resolve().parents and not ignore.exists():
             ignore.write_text(_IGNORE_ALL, encoding="utf-8")
 
+    async def _report_root(self, checkout: Path) -> None:
+        """Warn, once, that the worktrees are untracked files of the repository's own working tree. That is the
+        case where ``_prepare_root`` writes no ignore file (the root is the repository itself, or the directory
+        has an ignore file already) and no other ignore rule of the repository matches ``checkout``."""
+        if self._root_checked or not self.worktree_root.resolve().is_relative_to(self.repo):
+            return
+        self._root_checked = True
+        code, _, _ = await self.run("check-ignore", "--quiet", str(checkout), check=False)
+        if code == _NOT_IGNORED:
+            log.warning("worktree root %s is inside the repository and git does not ignore the worktrees in it: "
+                        "they become untracked files there", self.worktree_root)
+
     async def _list_worktrees(self) -> dict[str, Path]:
         """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
         refs/heads/<name>`` line; detached ones have none). Every caller holds the worktree lock (see
@@ -275,6 +289,7 @@ class GitService:
                     await asyncio.to_thread(shutil.rmtree, path)
                 self._prepare_root()
             await self.run("worktree", "add", str(path), branch)  # ref lock released, worktree lock kept
+            await self._report_root(path)
             return path
 
     async def remove_worktrees(self, branches: list[str]) -> None:
