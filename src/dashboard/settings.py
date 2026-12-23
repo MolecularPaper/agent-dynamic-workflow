@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from src.config import CONFIG_PATH, AdwConfig, default_providers
 from src.explain import validation_problems
-from src.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
+from src.llm.base import CLI_LOGIN_KINDS, KIND_FAKE
 from src.secrets import SecretStore
 
 # Korean labels and help texts by dotted path (the schema carries the English field names only). The page shows
@@ -214,6 +214,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
                     "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": providers,
                     "fields": [_provider_field(schema, sub, k, p) for k, p in item["properties"].items()],
                     "fixed": sorted(n for n in providers if n in default_providers()),
+                    "login_kinds": sorted(CLI_LOGIN_KINDS),  # kinds that take no API key variable
                 })
             elif resolved.get("type") == "object" and "properties" in resolved:
                 child = value.get(key)
@@ -266,7 +267,7 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     errors = []
     fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
     fields += [(f"{_PROVIDERS_PATH}.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
-               if p.api_key_env and p.kind != KIND_CLAUDE_CODE]
+               if p.api_key_env and p.kind not in CLI_LOGIN_KINDS]
     for loc, name in fields:
         try:
             SecretStore.check_name(name)
