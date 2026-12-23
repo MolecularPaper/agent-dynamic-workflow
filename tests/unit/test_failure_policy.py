@@ -399,6 +399,25 @@ async def test_a_failure_only_the_operator_can_resolve_stops_the_message_on_the_
     await rt.stop()
 
 
+async def test_a_turn_limit_is_retried_whatever_the_last_words_of_the_agent_were(repo):
+    """The error of a session that ran out of turns is worded from the session's result, which may hold what the
+    agent wrote last. An agent that wrote about the code it works on ("... returns Invalid API key ...") has
+    not met a refused key: the message is retried like any failed attempt instead of waiting for the operator."""
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None)
+    said = "claude code error_max_turns: The handler still returns Invalid API key for an expired token"
+    limit = caused(TurnLimitReached(f"director did not submit a valid result within 10 turns ({said})"),
+                   TurnLimitError(said))
+    director = rt.handlers["director"] = Failing(limit)
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    view = await view_of(messenger)
+    error = view.of_type(MsgType.ERROR)[0]
+    assert director.calls == 2 and view.dead_letters() == [] and view.unacked_actionable() == []
+    assert error.payload["retryable"] is True and "diagnosis" not in error.payload
+    await rt.stop()
+
+
 async def test_a_rejected_claude_code_login_is_stopped_instead_of_cooling_down(repo):
     """Claude Code reports a rejected login as a retryable failure; once the turn's own retries are spent the
     provider is not parked on a schedule that cannot help, the message waits for the operator to log in."""
