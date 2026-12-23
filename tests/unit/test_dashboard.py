@@ -77,6 +77,17 @@ def test_run_summary_and_usage_per_agent():
     assert data.run_summary("r2", _view())["loaded"] is False
 
 
+def test_run_summary_names_the_cost_the_budget_leaves_out():
+    """What was spent on a subscription login is part of the cost shown, and is named apart."""
+    login = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     usage=Usage(model="opus", usd=0.5, subscription_usd=0.5))
+    key = Envelope(run="r1", type=MsgType.REVIEW, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                   work_item="W1/develop/core/K1", payload={"verdict": "APPROVE"}, usage=Usage(model="gpt", usd=0.25))
+    summary = data.run_summary("r1", _view(_directive(), login, key))
+    assert (summary["cost_usd"], summary["subscription_usd"]) == (0.75, 0.5)
+    assert data.run_summary("r1", _view(_directive(), key))["subscription_usd"] == 0.0
+
+
 def test_a_run_is_titled_by_its_instruction_and_shows_the_whole_of_it_rendered():
     """The instruction is Markdown: the row shows the text of its first line, the run's page all of it as HTML."""
     d = Envelope(run="r1", type=MsgType.DIRECTIVE, sender="user", to="director", summary="s",
