@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import stat
 import sys
-import tempfile
 import textwrap
 
 import pytest
@@ -15,6 +16,7 @@ from src.llm.codex_app_server import (
     ServerMessage,
     open_app_server,
 )
+from src.paths import codex_working_dir
 
 # Plays ``codex app-server`` on its standard streams: one JSON message per line, the request's method says what
 # it does. A response of the client (a message without a method) comes back as the notification ``got``.
@@ -120,7 +122,9 @@ async def test_closing_ends_the_process_and_terminates_one_that_stays(monkeypatc
     assert process.returncode not in (None, 0)
 
 
-async def test_the_cli_is_started_outside_the_project_with_room_for_long_messages(monkeypatch):
+async def test_the_cli_is_started_in_the_operators_own_directory_with_room_for_long_messages(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
     started = {}
     create = asyncio.create_subprocess_exec
 
@@ -133,10 +137,21 @@ async def test_the_cli_is_started_outside_the_project_with_room_for_long_message
     connection = await open_app_server("/opt/codex")
     await connection.aclose()
     assert started["argv"] == ("/opt/codex", "app-server")
-    assert started["cwd"] == tempfile.gettempdir()
+    # Not the project and not the directory for temporary files: the CLI reads the settings it finds there.
+    assert started["cwd"] == codex_working_dir() == tmp_path / "home" / "codex"
+    if os.name == "posix":  # no other account can leave settings there
+        assert stat.S_IMODE(started["cwd"].stat().st_mode) == 0o700
     assert started["limit"] > 2 ** 20  # asyncio's 64 KiB would break on a tool result with a picture
 
 
-async def test_a_cli_that_cannot_be_started_is_a_closed_connection(tmp_path):
+async def test_a_cli_that_cannot_be_started_is_a_closed_connection(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
     with pytest.raises(AppServerClosed, match="could not be started"):
         await open_app_server(str(tmp_path / "no-such-codex"))
+
+
+async def test_a_directory_to_start_in_that_cannot_be_made_is_a_closed_connection(tmp_path, monkeypatch):
+    (tmp_path / "home").write_text("a file where the ADW directory should be")
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    with pytest.raises(AppServerClosed, match="could not be started"):
+        await open_app_server(sys.executable)

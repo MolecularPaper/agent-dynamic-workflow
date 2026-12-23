@@ -8,8 +8,10 @@ notification (``method`` without ``id``) and a request of the server (``method``
 
 - One reader uses a connection: ``request`` returns the response to its own request and keeps every other
   message that arrives meanwhile for ``receive``, in the order of arrival.
-- The process is started in the directory for temporary files, not in the project: the CLI reads the settings
-  of the directory it runs in (``.codex``), and those of the repository ADW works on are not the operator's.
+- The process is started in a directory of the operator's ADW directory (``codex_working_dir``), created for
+  the operator alone: the CLI reads the settings of the directory it runs in and of those above it (``.codex``,
+  ``AGENTS.md``). Those of the repository ADW works on are not the operator's, and the directory for temporary
+  files is one every account of the machine can write to.
 - It gets this process's whole environment, like every CLI a provider starts (``src/secret_names.py``): its
   login is the operator's.
 - It ends when its input closes; one that does not is terminated, then killed.
@@ -21,10 +23,11 @@ import asyncio
 import contextlib
 import json
 import logging
-import tempfile
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
+
+from src.paths import codex_working_dir
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +38,7 @@ _EXIT_TIMEOUT = 5.0  # seconds the process gets to end after each step of ``aclo
 _MAX_LINE_BYTES = 64 * 1024 * 1024
 _STDERR_LINES = 20  # the last lines of the process's error output kept for the message of a broken connection
 _METHOD_NOT_FOUND = -32601  # JSON-RPC: the receiver does not serve the method
+_OWNER_ONLY = 0o700  # mode of the directory the process is started in: no other account writes settings there
 
 
 class AppServerClosed(Exception):
@@ -176,10 +180,12 @@ class AppServerConnection:
 
 async def open_app_server(cli: str) -> AppServerConnection:
     """Start ``cli app-server``. Raises ``AppServerClosed`` when the program cannot be started."""
+    cwd = codex_working_dir()
     try:
+        cwd.mkdir(mode=_OWNER_ONLY, parents=True, exist_ok=True)
         process = await asyncio.create_subprocess_exec(
             cli, *_ARGS, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, cwd=tempfile.gettempdir(), limit=_MAX_LINE_BYTES)
+            stderr=asyncio.subprocess.PIPE, cwd=cwd, limit=_MAX_LINE_BYTES)
     except OSError as exc:
         raise AppServerClosed(f"the Codex CLI could not be started ({cli}): {exc}") from exc
     return AppServerConnection(process)
