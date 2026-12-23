@@ -180,6 +180,34 @@ async def test_a_branch_somebody_else_moved_on_the_remote_is_never_overwritten(r
     await mirror.stop()
 
 
+async def test_a_branch_checked_out_under_an_earlier_worktree_root_is_not_moved_under_its_checkout(repo, tmp_path):
+    """The mirror takes the remote's commits over only for a branch without a working tree. Where a branch is
+    checked out is asked of git: a checkout made before the worktree root changed is outside this process's root."""
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    earlier = GitService(repo, tmp_path / "home" / "worktrees" / "project")
+    await earlier.create_branch(branch, "main")
+    wt = await earlier.ensure_worktree(branch)
+    git = GitService(repo, repo / ".adw" / "worktree")
+    remote = repo.parent / "remote.git"
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n', encoding="utf-8")
+    errors: list[str] = []
+    mirror = _mirror(git, ledger, errors)
+    await mirror.start()
+    await mirror.sync()
+    ours = sh("git", "rev-parse", branch, cwd=repo)
+    operator = tmp_path / "operator"
+    sh("git", "clone", "-q", str(remote), str(operator), cwd=tmp_path)
+    theirs = _commit_on(operator, branch, "fix.txt")
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n{"k": "ack"}\n', encoding="utf-8")  # something to sync
+    await mirror.sync()
+    assert sh("git", "rev-parse", branch, cwd=repo) == ours != theirs
+    assert sh("git", "status", "--porcelain", cwd=wt) == ""  # the checkout still matches its branch
+    assert list(mirror.held) == [branch] and sh("git", "rev-parse", branch, cwd=remote) == theirs
+    await mirror.stop()
+
+
 async def test_the_lease_survives_a_restart_and_starts_from_what_a_fresh_clone_fetched(repo, tmp_path):
     git = GitService(repo, repo.parent / "worktrees")
     remote = repo.parent / "remote.git"
