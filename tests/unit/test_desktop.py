@@ -399,6 +399,32 @@ async def test_the_fix_route_takes_the_id_of_a_remedy_and_nothing_to_run(tmp_pat
             await server.stop()
 
 
+async def test_the_fix_route_looks_up_only_a_run_of_the_list(tmp_path, monkeypatch, repo):
+    """A run named in a fix request is checked like a run named in a path: the remedy would fetch the history of
+    an unknown run from the messenger (on Discord every archived thread of the project's category) and the runtime
+    would keep the id."""
+    _fake_project(repo, monkeypatch)
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        await d.client.post("/api/app/project", json={"path": str(repo)})
+        await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
+        await d.wait_runtime("running")
+        fetched: list[str] = []
+
+        async def load_run(run):
+            fetched.append(run)
+
+        monkeypatch.setattr(d.messengers[-1], "load_run", load_run)
+        res = await d.client.post("/api/app/fix", json={"id": RETRY, "run": "../../etc/passwd", "code": CLAUDE_CODE_LOGIN})
+        assert res.status_code == 400 and "run id의 형식이 올바르지 않습니다" in res.json()["error"]
+        res = await d.client.post("/api/app/fix", json={"id": RETRY, "run": "no-such-run", "code": CLAUDE_CODE_LOGIN})
+        assert res.status_code == 404 and "목록에 없는 run입니다" in res.json()["error"]
+        assert fetched == []
+        d.server.run_list.remember_run("r1")  # a run of the list reaches the remedy
+        res = await d.client.post("/api/app/fix", json={"id": RETRY, "run": "r1", "code": CLAUDE_CODE_LOGIN})
+        assert res.status_code == 400 and "다시 시도할 작업이 없습니다" in res.json()["error"]
+        assert fetched == ["r1"]
+
+
 def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_path, repo):
     ctl = AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
     ctl.project, ctl.mode, ctl.auto_start = repo, "observe", False
