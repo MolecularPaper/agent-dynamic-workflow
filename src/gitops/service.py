@@ -166,8 +166,9 @@ class GitService:
         Integration branches (the usual callers' targets) never have a worktree: the update-ref takes the ref
         lock only and never waits for another branch's checkout (the worktree lock, held for the whole
         `worktree add`). For any other branch git is asked where it is checked out, so a worktree made under
-        an earlier worktree root is reset too. The repository's own working tree is the operator's and is
-        left as it is, even when it is on ``branch``. Lock order: branch -> worktree -> ref."""
+        an earlier worktree root is reset too; one whose directory was deleted has nothing to reset and only
+        its ref moves. The repository's own working tree is the operator's and is left as it is, even when it
+        is on ``branch``. Lock order: branch -> worktree -> ref."""
         async with self._branch_locks.setdefault(branch, asyncio.Lock()):
             if naming.is_integration(branch):
                 async with self.lock:
@@ -175,7 +176,7 @@ class GitService:
                 return
             async with self._worktree_lock, self.lock:
                 target = await self.rev(to)
-                wt = (await self._list_worktrees()).get(branch)
+                wt = await self._checkout_of(branch)
                 if wt is not None and wt.resolve() != self.repo:
                     await self.run("merge", "--abort", cwd=wt, check=False)
                     await self.run("reset", "--hard", target, cwd=wt)
@@ -194,7 +195,7 @@ class GitService:
     # ------------------------------------------------------------------ worktrees
     def worktree_path(self, branch: str) -> Path:
         """Where a new worktree of ``branch`` is created. One made under an earlier worktree root stays where
-        it is: ask ``worktree_of`` for the checkout a branch has."""
+        it is: ask ``checkout_of`` for the checkout a branch has."""
         return self.worktree_root / branch.replace("/", _DIR_SEPARATOR)
 
     def _prepare_root(self) -> None:
@@ -242,6 +243,17 @@ class GitService:
     async def worktree_of(self, branch: str) -> Path | None:
         return (await self.worktrees()).get(branch)
 
+    async def _checkout_of(self, branch: str) -> Path | None:
+        """Where ``branch`` is checked out; None when it has no worktree or the directory of the one git lists
+        was deleted (git keeps such an entry until ``worktree prune``). The caller holds the worktree lock."""
+        path = (await self._list_worktrees()).get(branch)
+        return path if path is not None and path.exists() else None
+
+    async def checkout_of(self, branch: str) -> Path | None:
+        """``_checkout_of`` for a caller without the worktree lock; waits for a checkout in progress."""
+        async with self._worktree_lock:
+            return await self._checkout_of(branch)
+
     async def worktree_run(self, *args: str, check: bool = True) -> tuple[int, str, str]:
         """``git worktree <args>`` (add, remove, prune) under the worktree lock, so it never overlaps a listing."""
         async with self._worktree_lock:
@@ -254,8 +266,8 @@ class GitService:
         and other branches' commits and merges are not held up meanwhile."""
         async with self._branch_locks.setdefault(branch, asyncio.Lock()), self._worktree_lock:
             async with self.lock:
-                existing = (await self._list_worktrees()).get(branch)
-                if existing is not None and existing.exists():
+                existing = await self._checkout_of(branch)
+                if existing is not None:
                     return existing
                 await self.run("worktree", "prune")
                 path = self.worktree_path(branch)
