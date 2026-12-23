@@ -299,18 +299,19 @@ git switch -c feat/prompt-form origin/dev
 API 키는 명령 인자에 적지 않고 `-H @-`로 표준 입력에서 읽는데, 명령 인자가 프로세스 목록에 표시되기 때문이다.
 
 ```bash
+dir=$(mktemp -d)
 jq -n --rawfile context context.md --rawfile placement placement.md '{
   model: "gemini-3.8-flash",
   store: false,
   input: "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요.\n\n<내용의 맥락>\n\($context)</내용의 맥락>\n\n<내용의 배치 위치>\n\($placement)</내용의 배치 위치>"
-}' > request.json
-status=$(curl -sS -m 300 -o response.json -w '%{http_code}' -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
-  -H @- -H "Content-Type: application/json" -d @request.json <<< "x-goog-api-key: $GEMINI_API_KEY")
+}' > "$dir/request.json"
+status=$(curl -sS -m 300 -o "$dir/response.json" -w '%{http_code}' -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
+  -H @- -H "Content-Type: application/json" -d @"$dir/request.json" <<< "x-goog-api-key: $GEMINI_API_KEY")
 if [ "$status" = 200 ]; then
-  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text' response.json
+  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text' "$dir/response.json"
 else
   echo "HTTP $status" >&2
-  cat response.json >&2
+  cat "$dir/response.json" >&2
 fi
 ```
 
