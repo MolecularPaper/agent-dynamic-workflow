@@ -81,10 +81,12 @@ class ModelsConfig(BaseModel):
 
 class WorkflowConfig(BaseModel):
     # Review loop limits: FEEDBACK rounds per attempt (conflict rounds are counted the same way, separately)
-    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop).
+    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop, and it
+    # does not count the turns on a subscription login).
     max_feedback_rounds: int = Field(default=3, ge=0)
     max_rejects: int = Field(default=2, ge=0)
     max_agent_turns: int = Field(default=40, ge=1)
+    # What a run may be billed before it asks for more: the cost of turns on a subscription login is not counted.
     budget_usd: float = Field(default=20.0, gt=0, allow_inf_nan=False)
     max_parallel_llm: int = Field(default=8, ge=1)  # 0 would block every LLM call for good (a semaphore of 0)
     # On start, re-dispatch the pending messages of every unfinished run the messenger knows (after a restart).
