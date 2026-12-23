@@ -276,6 +276,8 @@ Markdown 입력: '새 run'의 지시사항과 답변 폼의 답변은 Markdown�
   이 값은 표시에만 사용하며 run의 상태 값(`blocked`, `in_progress`)은 변경하지 않는다.
 - 조치 실행(`POST /api/app/fix`, `src/desktop/remedies.py`): 페이지는 조치의 id와, run의 문제이면 run과 문제 코드만 보낸다.
   실행할 명령, 주소, 경로는 서버의 고정 표와 설정에서 정하며 요청에서 받지 않는다.
+  요청의 run은 주소에 run을 적는 라우트와 같은 검사(`RunList.require`)를 거쳐, 형식이 잘못된 id는 400으로, run 목록에 없는 id는 404로 거부한다.
+  조치는 전달받은 run의 이력을 메신저에서 가져오므로, 검사하지 않으면 목록에 없는 id마다 Discord 서버의 채널 목록과 프로젝트 카테고리의 보관된 스레드를 모두 조회한다(`DiscordMessenger.load_run`).
   ADW 밖의 대상을 변경하는 조치(Claude Code 설치, Discord 애플리케이션, 저장소)는 페이지의 확인 팝업에서 운영자가 확인한 뒤에 실행하고, 조치는 한 번에 하나만 실행한다.
   설정 화면을 여는 조치는 서버를 호출하지 않고 `#/settings/<항목>`으로 이동한다.
 
@@ -320,7 +322,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `/api/settings`, `/api/secrets` | POST | 위 파일에 기록 | 동작 |
 | `/api/app/status`, `/api/app/browse` | GET | 데스크톱 컨트롤러 | 동작 |
 | `/api/app/project`, `/api/app/runtime/start`·`stop`·`restart`, `/api/app/pick-folder` | POST | 데스크톱 컨트롤러 | 동작 |
-| `/api/app/fix` | POST | 데스크톱 컨트롤러의 조치 실행. 본문은 조치의 `id`와 선택 항목 `run`, `code`다. 조치가 실패하면 400과 이유 문장을 돌려준다 | 동작(런타임이 필요한 조치는 400) |
+| `/api/app/fix` | POST | 데스크톱 컨트롤러의 조치 실행. 본문은 조치의 `id`와 선택 항목 `run`, `code`다. `run`은 run 목록에 있는 id만 받는다(형식이 잘못되면 400, 목록에 없으면 404). 조치가 실패하면 400과 이유 문장을 돌려준다 | 동작(런타임이 필요한 조치는 400) |
 
 모든 POST는 `Content-Type: application/json`과 JSON 객체 본문을 요구한다(그 외는 415·400). `Host` 헤더 검사(421)와 `Sec-Fetch-Site` 검사(403)는 모든 경로에 적용된다.
 
