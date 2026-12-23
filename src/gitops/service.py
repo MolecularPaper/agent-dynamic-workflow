@@ -38,6 +38,8 @@ _BRANCH_LINE = "branch " + naming.HEADS_PREFIX  # the line of an entry that name
 _PARTIAL_ENTRY = "/worktrees/"  # part of git's error about an entry it is still writing; that error is retried
 _LIST_RETRY_DELAY = 0.05  # seconds before the first retry of `worktree list`; each later one waits that much longer
 _DIR_SEPARATOR = "__"  # stands for "/" of a branch name in the name of its checkout directory
+_IGNORE_FILE = ".gitignore"  # written into a worktree root that is inside the repository
+_IGNORE_ALL = "*\n"  # its content: git ignores every entry of the directory, this file included
 _ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree fails
 _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
@@ -195,6 +197,14 @@ class GitService:
         it is: ask ``worktree_of`` for the checkout a branch has."""
         return self.worktree_root / branch.replace("/", _DIR_SEPARATOR)
 
+    def _prepare_root(self) -> None:
+        """Create the worktree root. One inside the repository ignores everything it holds, so the checkouts
+        are neither untracked files of the repository's own working tree nor staged by ``git add -A`` there."""
+        self.worktree_root.mkdir(parents=True, exist_ok=True)
+        ignore = self.worktree_root / _IGNORE_FILE
+        if self.repo in self.worktree_root.resolve().parents and not ignore.exists():
+            ignore.write_text(_IGNORE_ALL, encoding="utf-8")
+
     async def _list_worktrees(self) -> dict[str, Path]:
         """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
         refs/heads/<name>`` line; detached ones have none). Every caller holds the worktree lock (see
@@ -251,7 +261,7 @@ class GitService:
                 path = self.worktree_path(branch)
                 if path.exists():
                     await asyncio.to_thread(shutil.rmtree, path)
-                path.parent.mkdir(parents=True, exist_ok=True)
+                self._prepare_root()
             await self.run("worktree", "add", str(path), branch)  # ref lock released, worktree lock kept
             return path
 
