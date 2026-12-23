@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import yaml
 
 from src.config import CONFIG_PATH, MODELS_PATH
-from tests.browser.conftest import open_project
+from tests.browser.conftest import open_project, tooltip_faults_on
 
 
 async def open_settings(page, group: str, selector: str) -> None:
@@ -215,6 +215,31 @@ async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, deskto
     assert await page.locator(".fields label").count() == await page.locator(".fields label .tip").count()
     section = await page.get_attribute(".panel h2 .tip", "data-tip")
     assert section == "작업을 진행하는 방식과 한도를 정합니다."
+
+
+async def test_every_tooltip_is_one_sentence_in_the_polite_form(page, desktop):
+    """The tooltips of every settings entry and of the run, organization and model screens keep the wording rule:
+    one sentence in the polite form, beside lines that only name facts (a path, an address)."""
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#open-form")
+    await open_project(page, desktop.bravo)
+    await page.wait_for_selector("#settings-save")
+    entries = await page.locator(".side .menu a").evaluate_all("(links) => links.map((a) => a.getAttribute('href'))")
+    assert len(entries) > 8
+    for href in entries:
+        await page.click(f".side a[href='{href}']")
+        await page.wait_for_selector(f".side a.active[href='{href}']")
+        assert await page.locator(".pane .tip").count() > 0 and await tooltip_faults_on(page) == {}
+
+    await page.select_option("#rt-mode", "observe")
+    await page.click("#rt-start")
+    await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
+    await page.wait_for_selector("#runs-new")
+    assert await page.locator("#main [data-tip]").count() > 0 and await tooltip_faults_on(page) == {}
+    for href, selector in (("#/org", ".org .agent"), ("#/models", "#models-check")):
+        await page.click(f"a[href='{href}']")
+        await page.wait_for_selector(selector)
+        assert await tooltip_faults_on(page) == {}
 
 
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
