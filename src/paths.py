@@ -11,13 +11,15 @@ CLAUDE_COMMAND = "claude"  # the Claude Code CLI as found on PATH
 CODEX_COMMAND = "codex"  # the Codex CLI as found on PATH
 _HOME_ENV = "ADW_HOME"  # environment variable that names the operator's ADW directory
 _DEFAULT_HOME = "~/.adw"
+_CODEX_DIR = "codex"  # directory of the ADW directory the Codex CLI is started in
 _CLAUDE_SDK = "claude_agent_sdk"  # the package of the 'claude-code' extra
 _BUNDLED_DIR = "_bundled"  # directory of that package that holds its CLI
 _CLAUDE_BINARIES = (CLAUDE_COMMAND, f"{CLAUDE_COMMAND}.exe")  # file names of that CLI
 
 
 def adw_home() -> Path:
-    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): secrets, ledger, the desktop state."""
+    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): secrets, ledger, the desktop state,
+    the directory the Codex CLI is started in."""
     return Path(os.environ.get(_HOME_ENV, _DEFAULT_HOME)).expanduser()
 
 
@@ -48,3 +50,10 @@ def codex_cli(configured: str | None = None) -> str | None:
     """The Codex CLI the ``codex`` provider runs, or None when this machine has none: the ``configured`` path,
     else ``codex`` on PATH."""
     return configured or shutil.which(CODEX_COMMAND)
+
+
+def codex_working_dir() -> Path:
+    """The directory the ``codex`` provider starts the Codex CLI in. It lies in the operator's ADW directory
+    because the CLI reads the settings of the directory it runs in and of those above it, and the directory
+    for temporary files is one every account of the machine can write to."""
+    return adw_home() / _CODEX_DIR
