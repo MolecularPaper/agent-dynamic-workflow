@@ -134,7 +134,7 @@ async def test_the_cost_of_a_run_names_the_part_the_budget_leaves_out(page, live
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_selector(f"#answer-form[data-run='{A}']")
     assert await page.inner_text(cost) == "$1.2500"
-    assert "예산에서 제외한 Claude Code 로그인 사용분 $1.0000" in await page.get_attribute(cost, "data-tip")
+    assert "예산에서 제외한 구독 로그인 사용분 $1.0000" in await page.get_attribute(cost, "data-tip")
     await page.click(f".item[data-run='{B}']")
     await page.wait_for_selector(f"#answer-form[data-run='{B}']")
     assert await page.inner_text(cost) == "$0.5000"

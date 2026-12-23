@@ -582,7 +582,7 @@
     if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">DIRECTIVE 없음 · 메시지 ${d.messages}건</p></div>`;
     const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
                   `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : "",
-                  d.subscription_usd ? `예산에서 제외한 Claude Code 로그인 사용분 ${usd(d.subscription_usd)}` : ""].filter(Boolean).join("\n");
+                  d.subscription_usd ? `예산에서 제외한 구독 로그인 사용분 ${usd(d.subscription_usd)}` : ""].filter(Boolean).join("\n");
     const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
         <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
