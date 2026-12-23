@@ -269,6 +269,43 @@ git switch -c feat/prompt-form origin/dev
 문서, 커밋 메시지, PR 본문, 이슈 본문, 사용자에게 보내는 응답과 보고에 적용한다.
 새로 작성하거나 수정하는 문장에 적용하며, 기존 문서 전체의 일괄 수정은 요청이 있을 때만 한다.
 
+### Gemini API 작성 요청
+
+- 저장소의 파일에 들어가는 한국어 문장은 직접 작성하지 않고 Gemini API에 작성을 요청한다(사용자 결정, 2026-12-23).
+  적용 대상은 문서(README, `docs/` 아래의 문서, 이 문서), 한국어 주석, 화면에 표시하는 한국어 문자열(툴팁, 오류 문구)이다.
+  커밋 메시지, PR 본문과 이슈 본문, 사용자에게 보내는 응답과 보고는 대상이 아니며 직접 작성한다.
+- Gemini에 전달하는 것은 '내용의 맥락'과 '내용의 배치 위치' 두 가지다.
+  '내용의 맥락'에는 적을 사실, 읽는 사람, 배치 위치에 적용되는 이 문서의 규칙(문체, 분량, 용어)을 적는다.
+  '내용의 배치 위치'에는 파일 경로, 절이나 화면 요소의 위치, 형식(문단, 목록, 표의 칸, 속성 값)을 적는다.
+- Gemini는 맥락에 적힌 내용만 알고 있으므로 적을 사실을 맥락에 누락 없이 적는다.
+  맥락에 API 키와 토큰의 값, 개인정보를 적지 않는다.
+  무료 등급에서는 전달한 내용이 Google의 제품 개선에 사용되기 때문이다(출처: [Gemini API 가격 문서](https://ai.google.dev/gemini-api/docs/pricing), 2026-10-28 기준).
+- 호출에는 Interactions API(`POST https://generativelanguage.googleapis.com/v1beta/interactions`)를 사용한다.
+  키는 환경 변수 `GEMINI_API_KEY`의 값을 `x-goog-api-key` 헤더로 전달한다.
+  본문에는 `model`, `input`, `store`를 적고 `store`는 `false`로 지정하여 서버가 요청을 저장하지 않게 한다.
+- 모델은 `gemini-3.8-flash`를 먼저 사용한다.
+  429 응답(한도 초과)이 오거나 503 응답이 반복되면 `gemini-3.6-flash`로 다시 호출한다.
+  2026-12-23 기준으로 무료 등급의 키에서 두 모델이 호출되는 것을 확인했다.
+  같은 날 기준으로 `gemini-3.8-flash`의 무료 등급 한도는 하루 20회다.
+  503 응답은 모델의 일시적인 과부하이므로 20초 뒤에 다시 호출하되, 다시 호출하는 횟수는 한 번으로 제한한다.
+  503 응답을 받은 호출도 하루 한도에 포함되는 것으로 추정하기 때문이다.
+- 받은 글은 그대로 반영하지 않고 세 가지를 확인한다: 맥락의 사실과 일치하는가, 맥락에 없는 내용이 추가되지 않았는가, 이 문서의 규칙('검사'의 명령, '자체 검수'의 항목 포함)을 지키는가.
+  어긋난 곳이 있으면 직접 수정하지 않고, 어긋난 내용을 맥락에 추가하여 다시 요청한다.
+- 키가 없거나 두 모델 모두 한도를 초과했거나 장애가 계속되어 호출할 수 없으면 직접 작성하고, 보고에 Gemini가 작성하지 않은 부분을 밝힌다.
+
+아래 명령은 `context.md`와 `placement.md` 두 파일을 전달하고 응답의 글만 출력하는 예시다.
+
+```bash
+jq -n --rawfile context context.md --rawfile placement placement.md '{
+  model: "gemini-3.8-flash",
+  store: false,
+  input: "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요.\n\n<내용의 맥락>\n\($context)</내용의 맥락>\n\n<내용의 배치 위치>\n\($placement)</내용의 배치 위치>"
+}' |
+  curl -sS -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
+    -H "x-goog-api-key: $GEMINI_API_KEY" -H "Content-Type: application/json" -d @- |
+  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text'
+```
+
 ### 문체
 
 | 대상                                                                      | 문체                |
