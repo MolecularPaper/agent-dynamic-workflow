@@ -10,6 +10,7 @@
 | `.adw/worktree/`(`git.worktree_root`로 변경 가능) | 대상 프로젝트(커밋하지 않음) | Worker worktree. 런타임이 이 디렉터리에 `.gitignore`를 생성하여 git 추적에서 제외한다(05 문서 2절) |
 | `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
+| `$ADW_HOME/codex/` | 사용자 홈(소유자 전용 권한 0700) | `codex` 프로바이더가 `codex app-server`를 시작하는 실행 디렉터리다. ADW는 이 디렉터리에 파일을 저장하지 않는다. 이유는 04 문서 2절의 'Codex thread의 격리' 항목에 있다 |
 
 ## 2. 설정 항목 전체(`src/config.py`)
 `AdwConfig`의 모든 키이다. 허용값이 정해진 항목은 설명에 적었다. 모르는 키는 기동 시 경고로 보고된다(`unknown_keys`, 대시보드 설정 화면에도 표시).
@@ -82,7 +83,7 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json`, Codex CLI의 실행 디렉터리(`codex`) |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 | `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CLAUDE.md '검증'의 브라우저 테스트 명령이 설정한다) |
 
