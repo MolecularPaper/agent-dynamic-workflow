@@ -414,12 +414,24 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html)). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
+- Linux 실행 파일은 x64와 ARM64 두 아키텍처로 빌드한다(사용자 요청, 2026-12-23).
+  실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
+  이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
+  ARM64 파일은 아티팩트 `adw-desktop-ubuntu-22.04-arm`의 `adw-desktop-linux-arm64.tar.gz`이고, x64 파일은 아티팩트 `adw-desktop-ubuntu-22.04`의 `adw-desktop-linux.tar.gz`다.
+  작업 브랜치에서 워크플로를 실행하여 ARM64 job의 빌드, 스모크 테스트(`frozen: true`, `optional_sdks.claude_agent_sdk: true`), 아티팩트 업로드가 성공하는 것을 확인했다(run 51322671556, 커밋 `8073ad3`, 2026-12-23, 출처: 해당 run의 job 로그).
+  ARM64 job의 빌드 환경은 Python 3.12.16, PyInstaller 6.22.3, `Linux-6.8.0-1077-azure-aarch64-with-glibc2.35`이고, `adw-desktop-linux-arm64.tar.gz`는 46,303,149 B이며 job 소요 시간은 59초다.
+  같은 run의 x64 job은 `adw-desktop-linux.tar.gz`(47,467,260 B)를 77초에 생성했다.
+  ARM64 실행 파일을 러너가 아닌 ARM64 기기에서 실행하지는 않았다.
 - 워크플로의 실행 제목은 `run-name`에 따라 `Desktop build v<버전>` 형식으로 표시된다.
   `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
   버전을 올릴 때 `run-name`의 버전도 함께 변경한다(CLAUDE.md '버전 번호').
   실행 목록에 제목이 이 형식으로 표시되는지는 이 변경 뒤의 첫 실행에서 확인해야 한다.
-- Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다. 워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`(glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
+- Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다.
+  워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`와 `ubuntu-22.04-arm`(두 이미지 모두 glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
+  두 아키텍처의 glibc 기준이 같도록 같은 Ubuntu 버전의 이미지를 사용하며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release`가 이를 검사한다.
+  GitHub는 두 이미지를 2027-04-17에 종료하고, 그 전의 2027-03-23, 03-30, 04-06, 04-13에는 14:00 UTC부터 10시간 동안 두 이미지의 job을 실패시킨다(출처: [actions/runner-images 이슈 14254](https://github.com/actions/runner-images/issues/14254), 2026-12-23 확인).
+  2027-03-23 전에 두 Linux 빌드의 이미지를 함께 변경해야 하며, 변경하면 실행 파일이 요구하는 glibc 버전이 높아진다(`ubuntu-24.04`는 glibc 2.39).
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
 - `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.

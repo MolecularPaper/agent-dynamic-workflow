@@ -60,7 +60,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
 uv run adw-desktop --port 9000 --browser --no-open   # 포트 지정, 창 대신 브라우저 사용, 브라우저를 열지 않고 URL만 출력
 uv sync --extra desktop --extra build && uv run python -m src.desktop.build   # dist/adw-desktop 단일 실행 파일
 ```
-실행 파일은 빌드한 운영체제에서만 동작한다(Windows용은 Windows에서, macOS용은 macOS에서 빌드).
+실행 파일은 빌드한 운영체제와 CPU 아키텍처에서만 동작한다(Windows용은 Windows에서, macOS용은 macOS에서, ARM64용은 ARM64 기기에서 빌드).
 옵션의 설명과 빌드 절차는 [운영 문서 8절](docs/design/09-operations.md)에 있다.
 
 Claude를 API 키 대신 Claude Code 로그인(Pro/Max 구독)으로 실행하려면 `uv sync --extra claude-code`로 설치하고(extras 목록은 [운영 문서 1절](docs/design/09-operations.md)), 대상 프로젝트의 `.adw/config.yaml`에 `models.providers.anthropic.kind: claude_code`를 설정한다. 이 경우 `ANTHROPIC_API_KEY`는 필요 없다. 자세한 내용은 [설정 문서 4절](docs/design/08-configuration.md)을 본다.
@@ -84,4 +84,4 @@ uv run pytest tests/browser
 ```
 이미 설치된 Chromium을 쓰려면 `ADW_TEST_CHROMIUM=/path/to/chrome`을 지정한다.
 린트와 테스트를 실행하는 CI 워크플로는 없으므로 위 명령은 로컬에서 실행한다.
-`.github/workflows/desktop-build.yml`이 Windows·macOS·Linux 실행 파일을 빌드한다(수동 실행 또는 `v*` 태그).
+`.github/workflows/desktop-build.yml`이 Windows·macOS·Linux(x64, ARM64) 실행 파일을 빌드한다(수동 실행 또는 `v*` 태그).
