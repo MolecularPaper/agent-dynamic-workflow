@@ -50,6 +50,13 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     await page.click("#prov-add")
     await page.wait_for_selector("#prov-deepseek-base_url")
     await page.fill("#prov-deepseek-base_url", "https://api.deepseek.com")
+    # a provider that runs a logged-in CLI is added without an API key variable; the others get one named after them
+    await page.fill("#prov-new-name", "codex")
+    await page.select_option("#prov-new-kind", "codex")
+    await page.click("#prov-add")
+    await page.wait_for_selector("#prov-codex-cli_path")
+    assert await page.input_value("#prov-codex-api_key_env") == ""
+    assert await page.input_value("#prov-deepseek-api_key_env") == "DEEPSEEK_API_KEY"
     assert await page.inner_text("#settings-save .n") == "5"
     await page.click("#settings-save")
     await page.wait_for_selector(".msg.ok:has-text('saved')")
@@ -63,6 +70,8 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     saved = yaml.safe_load((desktop.alpha / CONFIG_PATH).read_text(encoding="utf-8"))
     assert saved["messenger"]["discord"]["guild_id"] == 123456789012345678
     assert saved["models"]["providers"]["deepseek"]["base_url"] == "https://api.deepseek.com"
+    assert saved["models"]["providers"]["codex"]["kind"] == "codex"
+    assert saved["models"]["providers"]["codex"].get("api_key_env") is None
 
     # an invalid value: nothing is written; saved from another entry, the page opens the entry of the rejected
     # field, shows the error at the field and counts it in the menu
