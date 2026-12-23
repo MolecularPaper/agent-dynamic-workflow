@@ -199,18 +199,18 @@ async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, deskto
     assert await page.is_hidden("#tipbox")
     await page.hover("label.mode")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert "'관찰 전용'은 다른 프로그램이 처리하는 작업의 진행 상황만 보여 줍니다." in await page.inner_text("#tipbox")
+    assert await page.inner_text("#tipbox") == "런타임의 실행 방식을 선택합니다. (관찰 전용: 진행 상황만 표시)"
 
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.locator(".fields label small").count() == 0
     budget = "label[for='f-workflow-budget_usd'] .tip"
-    assert (await page.get_attribute(budget, "data-tip")).startswith("작업 한 건(run)에 사용할 수 있는 금액(미국 달러)으로,")
+    assert await page.get_attribute(budget, "data-tip") == "작업 한 건에 사용할 수 있는 금액입니다."
     await page.hover(budget)
-    await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('작업 한 건(run)에 사용할 수 있는 금액')")
+    await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('작업 한 건에 사용할 수 있는 금액')")
     await page.evaluate("""() => { window.redrawn = 0;
         new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
     await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
-    assert await page.is_visible("#tipbox") and "추가 승인을 요청합니다." in await page.inner_text("#tipbox")
+    assert await page.is_visible("#tipbox") and "사용할 수 있는 금액입니다." in await page.inner_text("#tipbox")
     # every item is explained, and so is the section; the tooltip of a section does not show its configuration path
     assert await page.locator(".fields label").count() == await page.locator(".fields label .tip").count()
     section = await page.get_attribute(".panel h2 .tip", "data-tip")
