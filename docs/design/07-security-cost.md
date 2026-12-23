@@ -30,7 +30,7 @@
   - 이미지: `tools.sandbox.image`는 프로젝트의 도구(pytest, ruff 등)를 포함해야 한다.
   - 기동 검사: `docker` CLI가 없으면 에이전트 실행 방식의 런타임 시작이 `SetupError`로 실패하고, 데스크톱 프로그램은 그 문제를 화면 위의 문제 줄에 원인, '도구 설정 열기' 버튼과 함께 표시한다(`agents/factory.py::require_sandbox`, 09 문서 7절의 '문제 진단과 조치').
 - 활성화 절차: 데스크톱 프로그램이 프로젝트를 열 때 생성하는 설정은 `kind: none`이다. 공식 `python:3.12-slim` 이미지에는 pytest와 ruff가 없고, `network: none`에서는 설치도 할 수 없다. 그래서 먼저 `allowed_commands`의 도구를 모두 포함한 이미지를 준비한다(예: `FROM python:3.12-slim` + `pip install pytest ruff` + 프로젝트 의존성). 그다음 `kind: docker`와 `image`를 설정한다. 설정 파일에 주석으로 예시를 추가해 두었다.
-- `kind: none`의 한계(기본값): 명령이 이 프로세스와 같은 사용자로 호스트에서 실행된다. Worker는 worktree에 코드를 쓸 수 있고 허용목록에는 보통 테스트 러너가 있으므로, Worker(또는 기준 브랜치에 `conftest.py`를 심은 기여자)의 코드가 호스트에서 실행된다: 파일 도구의 worktree 경계 밖에 쓸 수 있고, `/proc/<pid>/environ`으로 ADW 프로세스의 기동 시 환경(셸에서 export한 API 키·토큰)을 읽을 수 있으며, 공유 `.git/config`를 고칠 수 있다(remote 변경은 `deliver`가 탐지). 대시보드의 비밀값 저장소로 실행 중에 주입한 값은 `/proc`에 나타나지 않는다. 기동 시 `tools.sandbox.kind is none` 경고를 남긴다. 신뢰하지 않는 저장소에는 `kind: docker`를 쓴다(별도 PID 네임스페이스, 호스트 환경 미전달, worktree만 마운트).
+- `kind: none`의 한계(기본값): 명령이 이 프로세스와 같은 사용자로 호스트에서 실행된다. Worker는 worktree에 코드를 쓸 수 있고 허용목록에는 보통 테스트 러너가 있으므로, Worker(또는 기준 브랜치에 `conftest.py`를 심은 기여자)의 코드가 호스트에서 실행된다: 파일 도구의 worktree 경계 밖에 쓸 수 있고, `/proc/<pid>/environ`으로 ADW 프로세스의 기동 시 환경(셸에서 export한 API 키·토큰)을 읽을 수 있으며, 공유 `.git/config`를 변경할 수 있다(remote 변경은 `deliver`가 탐지). worktree의 기본 위치가 프로젝트 폴더 안이므로(05 문서 2절) 상위 디렉터리를 탐색하는 도구는 프로젝트 작업 폴더의 `node_modules`처럼 추적되지 않는 파일도 찾는다. 대시보드의 비밀값 저장소로 실행 중에 주입한 값은 `/proc`에 나타나지 않는다. 기동 시 `tools.sandbox.kind is none` 경고를 남긴다. 신뢰하지 않는 저장소에는 `kind: docker`를 쓴다(별도 PID 네임스페이스, 호스트 환경 미전달, worktree만 마운트).
 
 ## 2. 비용 통제
 - 턴마다 사용량(토큰)과 비용(카탈로그 단가 × 토큰)을 계산해 봉투의 `usage`에 기록한다.
