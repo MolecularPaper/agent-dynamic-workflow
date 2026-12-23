@@ -421,14 +421,14 @@ fi
 
 ```bash
 grep -rnE "시험|추리|추림|추린|추려|추릴|추립|추렸|되풀이|까닭|낱말|몫|훑|걷어|덜어|얹|빠뜨|갈라지|갈라졌|갈려|갈린|갈릴|견주|견줘|견줬|견준|견줄|견줌|견줍|가려내|가려낸|가려낼|가려냄|가려냅|가려냈|걸러내|걸러낸|걸러낼|걸러냄|걸러냅|걸러냈|걸러짐|걸러진|생김새|붙잡|죽으면|죽는|죽었|디렉토리|제너릭|스케쥴러|어플리케이션|원장|넣|보태|보탰|보탠|보탤|보탬|빼|고치|고쳐|고쳤|고칠|고침|고친|고칩" \
-  --include='*.md' --include='*.py' \
+  --include='*.md' --include='*.py' --include='*.html' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```
 
 ```bash
 grep -rnoE '(`[^`]+`|[A-Za-z0-9][A-Za-z0-9_.)]*) (은|는|이|가|을|를|의|에|와|과|로|으로|도|만|보다|부터|까지|마다|처럼|만큼|밖에|뿐|조차|에서|에는|에도|에만|에게|로는|로도|로만|로서|로써|와의|과의|이면|이므로|이다|이고|이나|이며)([^가-힣]|$)' \
-  --include='*.md' --include='*.py' \
+  --include='*.md' --include='*.py' --include='*.html' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```
