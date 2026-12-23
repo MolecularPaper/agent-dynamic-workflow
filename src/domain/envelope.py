@@ -18,6 +18,7 @@ from src.domain.address import LOG, USER
 
 SUMMARY_CHARS = 1500  # characters of an envelope's summary: what a sender keeps of a longer text
 _ID_CHARS = 16  # hex characters of an envelope id
+_USD_DECIMALS = 6  # a cost is rounded to this many decimals
 
 
 class MsgType(StrEnum):
@@ -61,14 +62,23 @@ class Usage(BaseModel):
     model: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
-    usd: float = 0.0
+    usd: float = 0.0  # the cost at list price, whoever pays it
+    # The part of ``usd`` spent on a subscription login: an estimate that nobody is billed, so the run budget
+    # leaves it out. A record written before this field carries none of it.
+    subscription_usd: float = 0.0
+
+    @property
+    def billed_usd(self) -> float:
+        """What the run budget counts: the cost without its subscription part."""
+        return round(self.usd - self.subscription_usd, _USD_DECIMALS)
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(
             model=self.model or other.model,
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
-            usd=round(self.usd + other.usd, 6),
+            usd=round(self.usd + other.usd, _USD_DECIMALS),
+            subscription_usd=round(self.subscription_usd + other.subscription_usd, _USD_DECIMALS),
         )
 
 
