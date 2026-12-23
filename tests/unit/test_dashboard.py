@@ -612,7 +612,7 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
     assert [path for path, text in helps.items() if any(other in text for other in dotted)] == []
     # the name fields say where the value itself is entered
     for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
-        assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력합니다." in helps[path]
+        assert helps[path].endswith("'API 키·토큰'에 입력)")
 
 
 def test_the_page_words_no_sentence_in_the_plain_form():
