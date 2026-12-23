@@ -14,7 +14,7 @@ calc.py 구현
 ```adw
 {"v":1,"run":"r20260924-010000","id":"3f2a…","type":"WORK_ORDER","sender":"div:engineering",
  "to":"mgr:develop","work_item":"W1/develop","branch":"adw/r…/develop.w1/_dept",
- "summary":"calc.py 구현","payload":{…},"usage":{"model":"…","input_tokens":1234,"output_tokens":567,"usd":0.0123}}
+ "summary":"calc.py 구현","payload":{…},"usage":{"model":"…","input_tokens":1234,"output_tokens":567,"usd":0.0123,"subscription_usd":0.0}}
 ```
 ```
 
@@ -28,7 +28,7 @@ calc.py 구현
 | `work_item` | 계층형 작업 id: `W1` → `W1/develop` → `W1/develop/core` → `W1/develop/core/K1` |
 | `branch` | 관련 git 브랜치 |
 | `payload` | 유형별 구조화 데이터. 판정은 `payload.verdict`, 판정 범위는 `payload.scope`에 둔다. |
-| `usage` | 해당 턴의 모델, 토큰, 비용. 비용 집계에 사용한다. |
+| `usage` | 해당 턴의 모델, 토큰, 비용(`usd`). 비용 집계에 사용한다. `subscription_usd`는 `usd` 가운데 구독 로그인으로 사용한 금액이며 run 예산에 집계하지 않는다(07 문서 2절). |
 
 - **크기 제한**
   - Discord 메시지 본문은 2,000자로 제한된다(출처: [Discord Message 문서](https://discord.com/developers/docs/resources/message)).
