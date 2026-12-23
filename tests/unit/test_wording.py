@@ -16,3 +16,13 @@ def test_the_tooltip_rule_accepts_one_polite_sentence_only():
     assert tooltip_faults(saved) == ["does not end in the polite form"] and tooltip_faults(saved, facts=True) == []
     assert tooltip_faults("주소 director\n모델 claude-opus-5-5 · 점수 100", facts=True) == []
     assert tooltip_faults("모델을 배정합니다.\n결과는 저장하지 않습니다.", facts=True) == ["is not one sentence"]
+
+
+def test_the_tooltip_rule_accepts_a_value_in_brackets_after_the_sentence():
+    """A value follows the sentence in brackets and is no part of it: it is no sentence itself and short."""
+    assert tooltip_faults("작업 목록을 새로고침 합니다. (3초 전 새로고침됨)") == []
+    assert tooltip_faults("서비스의 접속 주소입니다. (예: https://api.deepseek.com)") == []
+    assert tooltip_faults("변경한 값을 저장합니다. (런타임 재시작 후 적용)\n저장 위치: /p/.adw/config.yaml", facts=True) == []
+    assert tooltip_faults("횟수입니다. (0이면 제한하지 않습니다.)") == ["is not one sentence"]
+    assert tooltip_faults("횟수입니다. (" + "가" * 61 + ")") == ["has a value longer than 60 characters"]
+    assert tooltip_faults("모델 미정(작업을 시작할 때 배정)") == ["is not one sentence", "does not end in the polite form"]
