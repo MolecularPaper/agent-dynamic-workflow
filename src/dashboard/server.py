@@ -81,7 +81,7 @@ class DashboardServer:
         models = ModelRoutes(self._context)
         actions = ActionRoutes(self._context, self.run_list)
         settings = SettingsRoutes(self._context)
-        panel = AppRoutes(self._context)
+        panel = AppRoutes(self._context, self.run_list)
         self._runner: web.AppRunner | None = None
         guard = AccessGuard(self._context, needs_runtime=_NEEDS_RUNTIME)
         self.app = web.Application(middlewares=[guard.middleware, errors_as_json])

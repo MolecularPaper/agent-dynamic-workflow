@@ -15,12 +15,14 @@ from aiohttp import web
 from src.config import CONFIG_PATH
 from src.dashboard.context import DashboardContext
 from src.dashboard.jsonapi import error_text, json_object
+from src.dashboard.run_list import RunList
 from src.desktop.controller import OBSERVE, RUNNING, SERVE, STOPPED
 
 
 class AppRoutes:
-    def __init__(self, context: DashboardContext):
+    def __init__(self, context: DashboardContext, run_list: RunList):
         self._context = context
+        self._run_list = run_list
 
     def _app_status(self) -> dict[str, Any]:
         if self._context.controller is not None:
@@ -65,12 +67,16 @@ class AppRoutes:
 
     async def app_fix(self, request: web.Request) -> web.Response:
         """Carry out a remedy of a diagnosed problem: ``id`` names it, ``run`` and ``code`` the stopped work it
-        is for. Nothing else of the request reaches the remedy."""
+        is for. Nothing else of the request reaches the remedy, and ``run`` only when it is a run of the list:
+        the remedy fetches the history of the run it is given from the messenger."""
         body = await json_object(request)
         action, run, code = (body.get(key) for key in ("id", "run", "code"))
         if not isinstance(action, str) or not all(value is None or isinstance(value, str) for value in (run, code)):
             raise ValueError("조치 요청의 형식이 올바르지 않습니다. 화면을 새로 연 뒤 다시 선택하세요.")
-        return web.json_response(await self._controller().fix(action, run, code))
+        controller = self._controller()
+        if run is not None and self._context.rt is not None:  # with no runtime the remedy refuses before any lookup
+            await self._run_list.require(run)
+        return web.json_response(await controller.fix(action, run, code))
 
     async def app_browse(self, request: web.Request) -> web.Response:
         return web.json_response(self._controller().browse(request.query.get("path")))
