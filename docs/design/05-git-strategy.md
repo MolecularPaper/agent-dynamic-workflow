@@ -31,12 +31,17 @@
   - worktree 루트가 저장소 안에 있으면 `GitService`가 그 디렉터리에 내용이 `*`인 `.gitignore`를 생성한다.
     프로젝트의 `git status`와 `git add -A`에 worktree가 나타나지 않으며, 프로젝트의 `.gitignore`는 수정하지 않는다.
     git은 `.gitignore`를 파일이 있는 디렉터리부터 그 작업 트리의 최상위 디렉터리까지만 읽으므로(출처: [gitignore 문서](https://git-scm.com/docs/gitignore)), worktree 루트의 `.gitignore`는 그 아래 worktree 안의 파일에 적용되지 않는다.
-    그 디렉터리에 `.gitignore`가 이미 있으면 내용을 변경하지 않는다.
+    그 디렉터리에 `.gitignore`가 이미 있으면 내용을 변경하지 않고, 저장소 자체를 루트로 지정하면 `.gitignore`를 생성하지 않는다.
+    이 두 경우에 저장소의 다른 제외 규칙도 worktree를 제외하지 않으면 worktree가 프로젝트의 추적되지 않는 파일로 나타난다.
+    `GitService`는 첫 worktree를 생성한 뒤 `git check-ignore`로 제외 여부를 조회하여, 제외되지 않으면 경고를 한 번 로그에 남긴다(출처: [git-check-ignore 문서](https://git-scm.com/docs/git-check-ignore)).
     저장소 안의 worktree 루트는 worktree 전용 디렉터리로 사용한다.
   - worktree 루트를 변경하기 전에 생성한 worktree는 원래 위치에서 계속 사용한다.
     `ensure_worktree`, `reset_branch`, `remove_worktrees`와 이력 미러는 `git worktree list`가 보고하는 위치를 사용하고, `worktree_path`는 새 worktree를 생성할 위치에만 사용한다.
     통합 브랜치(`naming.is_integration`)는 worktree가 없으므로 `reset_branch`가 목록을 조회하지 않고 ref만 이동한다.
     프로젝트의 작업 폴더가 그 브랜치를 체크아웃하고 있으면 `reset_branch`는 ref만 이동하고 작업 폴더는 초기화하지 않는다.
+  - `git worktree remove`를 사용하지 않고 디렉터리를 삭제한 worktree는 git의 자동 정리나 `git worktree prune`이 실행되기 전까지 `git worktree list`에 남는다(출처: [git-worktree 문서](https://git-scm.com/docs/git-worktree)).
+    목록에 있어도 디렉터리가 없는 worktree는 없는 것으로 취급한다(`GitService._checkout_of`).
+    `ensure_worktree`는 `git worktree prune`을 실행한 뒤 새 worktree를 생성하고, `reset_branch`와 이력 미러는 ref만 이동한다.
   - worktree가 프로젝트 폴더 안에 있으므로 상위 디렉터리를 탐색하는 도구는 프로젝트 작업 폴더의 파일을 찾을 수 있다.
     Node.js는 `node_modules`를 상위 디렉터리로 올라가며 찾는다(출처: [Node.js 문서](https://nodejs.org/api/modules.html#loading-from-node_modules-folders)).
 - run이 끝나거나(`DirectorAgent.finalize`) 취소되면(`/adw cancel` → CANCEL) `Runtime.cleanup_run`이 그 run의 worktree를 모두 제거한다. 오류로 멈춘 run은 취소하여 정리한다. `git.keep_branches: false`이면 작업용 브랜치에 이미 병합된 중간 브랜치(Department·Team·Worker)만 삭제한다(`merge-base --is-ancestor`로 확인). 취소된 run처럼 병합되지 않은 브랜치는 커밋 유실을 막기 위해 남긴다. 작업용 브랜치(`adw/<run>/_base`)는 PR의 head이므로 항상 남긴다.
