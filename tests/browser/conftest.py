@@ -26,6 +26,7 @@ from src.desktop.controller import AppController
 from src.messaging.memory_transport import InMemoryMessenger
 from src.project import init_project
 from src.secrets import SecretStore
+from tests.wording import tooltip_faults
 
 
 def _unavailable(reason: str) -> NoReturn:
@@ -118,6 +119,13 @@ async def desktop(tmp_path: Path, monkeypatch) -> AsyncIterator[DesktopApp]:
         monkeypatch.delenv(name, raising=False)
     async with DesktopApp(tmp_path) as app:
         yield app
+
+
+async def tooltip_faults_on(page: Any) -> dict[str, list[str]]:
+    """The tooltips on the page that break the wording rule, each with what it breaks. A line that only names
+    facts (a path, an address, counts) is no sentence of a tooltip."""
+    tips = await page.evaluate("[...document.querySelectorAll('[data-tip]')].map((el) => el.dataset.tip)")
+    return {tip: faults for tip in tips if (faults := tooltip_faults(tip, facts=True))}
 
 
 async def open_project(page: Any, path: Path) -> None:
