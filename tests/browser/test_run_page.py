@@ -151,8 +151,8 @@ async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, l
     # the question asks for a budget: what the state means, then on the next line what the operator does
     budget = "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."
     assert await page.get_attribute(".head .meta .chip", "data-tip") == budget
-    refreshed = await page.get_attribute("[data-refresh]", "data-tip")  # the sentence, then the age in brackets
-    assert re.fullmatch(r"작업 목록을 새로고침 합니다\. \(\d+초 전 새로고침됨\)", refreshed)
+    refreshed = await page.get_attribute("[data-refresh]", "data-tip")  # the sentence, then the age on the next line
+    assert re.fullmatch(r"작업 목록을 새로고침 합니다\.\n\d+초 전에 새로고침되었습니다\.", refreshed)
     tabs = await page.locator(".tabs [data-tab]").evaluate_all("(tabs) => tabs.map((tab) => tab.dataset.tab)")
     assert "messages" in tabs
     for tab in tabs:
@@ -446,4 +446,5 @@ async def test_the_write_tab_says_how_the_box_helps_without_explaining_markdown(
     await _new_run_dialog(page, live)
     await page.hover("#start-instruction-write")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert await page.inner_text("#tipbox") == "Markdown 서식으로 작성합니다. (목록에서 Enter: 다음 항목, Tab: 들여쓰기)"
+    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성합니다.\n"
+                                                "- 목록에서 Enter: 다음 항목\n- 목록에서 Tab: 들여쓰기")
