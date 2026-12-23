@@ -11,6 +11,7 @@ import pytest
 
 from src.dashboard.server import DashboardServer
 from src.domain.envelope import Envelope, MsgType, Usage
+from tests.browser.conftest import tooltip_faults_on
 from tests.conftest import build_runtime
 
 A, B = "r20260926-000001", "r20260926-000002"
@@ -139,6 +140,23 @@ async def test_the_cost_of_a_run_names_the_part_the_budget_leaves_out(page, live
     await page.wait_for_selector(f"#answer-form[data-run='{B}']")
     assert await page.inner_text(cost) == "$0.5000"
     assert "예산에서 제외한" not in await page.get_attribute(cost, "data-tip")
+
+
+async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, live):
+    """The run list, the head of a run and each of its tabs: a tooltip is one sentence in the polite form or
+    lines that only name facts (times, counts, a branch)."""
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.wait_for_selector(f"#answer-form[data-run='{A}']")
+    budget = "정해 둔 예산을 모두 사용하여 추가 예산을 승인해야 작업이 계속됩니다."  # the question asks for a budget
+    assert await page.get_attribute(".head .meta .chip", "data-tip") == budget
+    tabs = await page.locator(".tabs [data-tab]").evaluate_all("(tabs) => tabs.map((tab) => tab.dataset.tab)")
+    assert "messages" in tabs
+    for tab in tabs:
+        await page.click(f".tabs [data-tab='{tab}']")
+        await page.wait_for_selector(f".tabs [data-tab='{tab}'].active")
+        assert await tooltip_faults_on(page) == {}
+    await page.click(".tabs [data-tab='messages']")
+    assert await page.get_attribute(".tip:has-text('2/2')", "data-tip") == "최근 메시지 2건만 표시합니다."
 
 
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
