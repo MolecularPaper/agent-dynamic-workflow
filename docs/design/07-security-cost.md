@@ -41,7 +41,9 @@
   - 검증: `test_budget_pause_and_resume`
   - 예산에는 청구되는 비용만 집계한다(사용자 결정, 2026-12-23).
     Claude Code 로그인(구독)으로 실행한 턴의 비용은 Claude Code가 계산한 정가 추정치이며 청구되지 않으므로, 봉투의 `usage.subscription_usd`에 따로 기록하고 예산 판정에서 제외한다(`Usage.billed_usd`, `Runtime._check_budget`).
-    대시보드의 run 비용에는 이 금액이 포함되며, 비용의 툴팁이 '예산에서 제외한 Claude Code 로그인 사용분'으로 그 금액을 표시한다.
+    Codex 로그인(ChatGPT 요금제)으로 실행한 턴의 비용은 실행기가 카탈로그의 가격으로 계산한 추정치이다.
+    이 비용도 청구되지 않으므로 같은 방식으로 `usage.subscription_usd`에 기록하고 예산 판정에서 제외한다.
+    대시보드의 run 비용에는 이 금액이 포함되며, 비용의 툴팁이 '예산에서 제외한 구독 로그인 사용분'으로 그 금액을 표시한다.
     `subscription_usd`가 없는 이전 버전의 이력은 비용 전액을 예산에 집계한다.
     검증: `test_the_budget_leaves_out_the_cost_of_turns_on_a_subscription_login`
   - 구독 로그인의 판정: `ClaudeCodeProvider`가 세션의 init 메시지에 있는 `apiKeySource`를 읽는다(출처: [Agent SDK TypeScript 레퍼런스의 `ApiKeySource`](https://code.claude.com/docs/en/agent-sdk/typescript#apikeysource), 2026-12-23 확인).
@@ -51,6 +53,10 @@
     구독 플랜의 한도를 넘은 뒤 사용량 크레딧(usage credits)으로 청구되는 금액도 구별하지 못한다.
     사용량 크레딧은 운영자가 계정 설정에서 켠 경우에만 적용되며 표준 API 요금으로 청구된다(출처: [Claude 지원 문서](https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans), 2026-12-23 확인).
     검증: `test_the_cost_of_a_turn_on_the_login_is_kept_apart_from_what_an_api_key_is_billed`
+  - Codex의 구독 로그인 판정: `CodexProvider`가 세션마다 `account/read`를 호출하여 `account.type`을 읽는다(출처: [app-server 문서](https://developers.openai.com/codex/app-server), 2026-12-23 확인).
+    값이 `chatgpt`이면 ChatGPT 요금제 로그인으로 판정한다.
+    값이 `apiKey`(API 키 로그인)이거나 계정이 없으면 비용을 예산에 집계하고 로그에 경고를 한 번 기록한다.
+    검증: `test_only_the_login_of_a_chatgpt_plan_is_a_subscription`
   - 구독 로그인만 사용하는 run은 예산으로 멈추지 않는다.
     이 경우 run을 멈추는 장치는 검토 루프 한도(03 문서 5절)와 구독 플랜의 사용량 한도(04 문서 2절)다.
     사용량 한도로 멈춘 run은 재설정 시각에 자동으로 재개되므로, 사용량 한도는 run 하나가 사용하는 총량을 제한하지 않는다.
