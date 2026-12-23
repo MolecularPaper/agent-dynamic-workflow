@@ -1,4 +1,4 @@
-"""Locations outside the project: the operator's ADW directory and the Claude Code CLI the provider runs."""
+"""Locations outside the project: the operator's ADW directory and the CLIs the providers run."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 CLAUDE_COMMAND = "claude"  # the Claude Code CLI as found on PATH
+CODEX_COMMAND = "codex"  # the Codex CLI as found on PATH
 _HOME_ENV = "ADW_HOME"  # environment variable that names the operator's ADW directory
 _DEFAULT_HOME = "~/.adw"
 _CLAUDE_SDK = "claude_agent_sdk"  # the package of the 'claude-code' extra
@@ -41,3 +42,9 @@ def claude_cli(configured: str | None = None) -> str | None:
     ``configured`` path, else the copy claude-agent-sdk ships (the SDK runs it before one on PATH; a service's
     PATH often lacks ~/.local/bin), else ``claude`` on PATH."""
     return configured or bundled_claude_cli() or shutil.which(CLAUDE_COMMAND)
+
+
+def codex_cli(configured: str | None = None) -> str | None:
+    """The Codex CLI the ``codex`` provider runs, or None when this machine has none: the ``configured`` path,
+    else ``codex`` on PATH."""
+    return configured or shutil.which(CODEX_COMMAND)
