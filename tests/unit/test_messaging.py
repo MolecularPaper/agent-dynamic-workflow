@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.config import DiscordConfig
-from src.domain.envelope import Envelope, MsgType
+from src.domain.envelope import Envelope, MsgType, Usage
 from src.messaging.discord_transport import resolve_destination, run_of_thread
 from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
 from src.messaging.memory_transport import InMemoryMessenger
@@ -31,6 +31,24 @@ def test_codec_large_payload_goes_to_attachment():
     wire = encode(e)
     assert ATTACHMENT_NAME in wire.attachments and len(wire.content) <= 2000
     assert decode(wire.content, wire.attachments) == e
+
+
+def test_usage_keeps_its_subscription_part_through_sums_and_the_codec():
+    login = Usage(model="opus", input_tokens=10, output_tokens=2, usd=0.3, subscription_usd=0.3)
+    key = Usage(model="gpt", input_tokens=5, output_tokens=1, usd=0.2)
+    total = login + key + login
+    assert (total.usd, total.subscription_usd, total.billed_usd) == (0.8, 0.6, 0.2)
+    assert (login.billed_usd, key.billed_usd, Usage().billed_usd) == (0.0, 0.2, 0.0)
+    e = env(usage=login)
+    assert decode(encode(e).content) == e and decode(encode(e).content).usage.subscription_usd == 0.3
+
+
+def test_a_record_written_before_the_subscription_part_is_billed_in_full():
+    """The histories of earlier versions carry no ``subscription_usd``: their cost stays in the run budget."""
+    old = encode(env(usage=Usage(model="opus", usd=0.5))).content.replace(',"subscription_usd":0.0', "")
+    assert "subscription_usd" not in old
+    usage = decode(old).usage
+    assert (usage.usd, usage.subscription_usd, usage.billed_usd) == (0.5, 0.0, 0.5)
 
 
 def test_decode_ignores_plain_messages():

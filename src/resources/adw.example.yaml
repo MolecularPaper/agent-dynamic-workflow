@@ -45,7 +45,7 @@ workflow:
   max_feedback_rounds: 3                # FEEDBACK rounds per attempt before the superior rules (0 = no limit)
   max_rejects: 2                        # REJECTs per work item (0 = no limit)
   max_agent_turns: 40
-  budget_usd: 20
+  budget_usd: 20                        # USD a run may be billed (turns on a Claude Code login are not counted)
   max_parallel_llm: 8
   auto_resume: true                     # on start, re-dispatch the pending messages of unfinished runs
   retry_backoff_minutes: [1, 2, 4, 8, 16, 30]  # provider cooldown after its retries are spent ([] = wait for resume)

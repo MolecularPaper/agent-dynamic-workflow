@@ -35,7 +35,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - 명령은 허용목록 방식으로만 실행된다.
   - 검토 루프에 한도를 두고, 초과하면 에스컬레이션한다(한도를 0으로 지정하면 적용하지 않는다).
   - 모든 작업지시가 승인되면 Director가 정한 테스트·린트 명령으로 결과를 검증하고, 실패하면 수정을 지시한다([워크플로우 문서 7절](docs/design/03-workflow.md)).
-  - 예산에 도달하면 run을 일시정지한다.
+  - 예산에 도달하면 run을 일시정지한다(Claude Code 로그인으로 사용한 비용은 예산에 집계하지 않는다).
 
 ## 빠른 시작
 1. **사전 요구사항**: Python 3.11 이상, git 2.38 이상, [uv](https://docs.astral.sh/uv/). 선택: Docker(샌드박스), `claude` CLI(Claude Code 로그인). 자세한 표는 [운영 문서 1절](docs/design/09-operations.md)에 있다.

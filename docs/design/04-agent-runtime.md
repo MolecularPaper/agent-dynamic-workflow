@@ -21,7 +21,7 @@
 | 어댑터 | 대상 | 비고 |
 |---|---|---|
 | `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처: Claude Code의 `claude-api` 스킬 참고 자료) |
-| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) |
+| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)). 구독 로그인으로 실행한 세션의 비용은 run 예산에 집계하지 않는다(`subscription`, 07 문서 2절) |
 | `OpenAICompatProvider` | OpenAI 및 OpenAI Chat Completions 호환 서버(DeepSeek, xAI, Mistral, Groq, OpenRouter, Ollama, vLLM 등) | `base_url`, `max_tokens_param` 설정 |
 | `GeminiProvider` | Google Gemini | 선택 extra(`google-genai`). 실 API로는 검증하지 않았다. |
 | `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |

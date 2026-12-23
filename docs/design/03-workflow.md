@@ -49,6 +49,7 @@
   이때 검토자의 판정이 그대로 전달되며 아래의 한도 처리(상위자의 결정, 남은 문제를 기록한 승인, ESCALATION)는 일어나지 않는다.
   판정은 `WorkflowConfig.feedback_rounds_spent`와 `rejects_spent`가 하며(`src/config.py`), 검토 루프를 멈추는 장치는 run 예산(`workflow.budget_usd`)만 남는다.
   운영자는 검토자가 승인할 때까지 수정을 반복하게 하려는 경우에 0을 지정하고, 비용 상한이 필요하면 `budget_usd`를 함께 조정한다.
+  run 예산은 Claude Code 로그인(구독)으로 실행한 턴의 비용을 집계하지 않으므로(07 문서 2절), 구독 로그인만 사용하는 구성에서 한도를 0으로 지정하면 검토 루프를 멈추는 장치가 없다.
 - 한도에 도달한 상태에서 검토자가 다시 FEEDBACK이나 REJECT를 내리면 `workflow.review_limit_action`에 따라 처리한다(`AgentHandler.enforce_limits`, 08 문서 2절).
   - `arbitrate`(기본값): 작업 검토는 상위자가 한 턴에 수락, 수정 지시, 재작업 중 하나로 결정한다. 상위자가 없거나 선택지가 남지 않으면 남은 문제를 기록하고 승인한다.
   - `accept`: 판정을 **APPROVE로 확정**하고 남은 문제를 기록한다.

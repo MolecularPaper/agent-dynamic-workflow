@@ -61,7 +61,7 @@ _LABELS: dict[str, tuple[str, str]] = {
     "workflow.max_feedback_rounds": ("최대 FEEDBACK 라운드", "검토자가 같은 결과물에 수정을 요청(FEEDBACK)할 수 있는 횟수다. 0이면 제한하지 않는다."),
     "workflow.max_rejects": ("최대 REJECT 횟수", "검토자가 결과물을 반려(REJECT)하여 처음부터 다시 하게 할 수 있는 횟수다. 0이면 제한하지 않는다."),
     "workflow.max_agent_turns": ("에이전트 턴당 도구 루프 상한", "에이전트가 메시지 하나를 처리할 때 모델 호출과 도구 실행을 반복할 수 있는 최대 횟수다. 넘으면 그 처리는 실패한다."),
-    "workflow.budget_usd": ("run 예산(USD)", "작업 한 건(run)에 사용할 수 있는 금액(미국 달러)이다. 넘으면 작업을 멈추고 사용자에게 추가 승인을 요청한다."),
+    "workflow.budget_usd": ("run 예산(USD)", "작업 한 건(run)에 사용할 수 있는 금액(미국 달러)이다. Claude Code 로그인(구독)으로 사용한 양은 계산하지 않으며, 넘으면 작업을 멈추고 사용자에게 추가 승인을 요청한다."),
     "workflow.max_parallel_llm": ("동시 LLM 호출 수", "AI 서비스 하나에 동시에 보내는 요청의 최대 개수다."),
     "workflow.auto_resume": ("시작 시 자동 재개", "런타임을 시작할 때 끝나지 않은 작업을 자동으로 이어서 진행한다. 메신저 종류가 discord이면 동작하지 않는다."),
     "workflow.retry_backoff_minutes": ("프로바이더 재시도 대기(분)", "AI 서비스가 계속 실패할 때 다음 시도까지 기다리는 시간(분)을 순서대로 적는다. 마지막 값은 반복해서 사용한다. 비우면 자동으로 다시 시도하지 않는다."),

@@ -525,18 +525,19 @@ class Runtime:
 
     async def _check_budget(self, ctx: RunContext) -> None:
         """Before every model turn: a cancelled run takes none (``RunCancelled``), and a run at its budget asks
-        once and waits (``BudgetPaused``). The question is asked under a per-run lock: mailboxes reach the
-        limit together, and two of them reading "no open question" at the same time asked it twice, the second
-        of which stayed open after the first was answered and kept the run paused."""
+        once and waits (``BudgetPaused``). The budget counts what is billed (``Usage.billed_usd``): the estimated
+        cost of the turns on a subscription login is left out. The question is asked under a per-run lock:
+        mailboxes reach the limit together, and two of them reading "no open question" at the same time asked it
+        twice, the second of which stayed open after the first was answered and kept the run paused."""
         view = await self.view(ctx.run)
         if view.cancelled:
             raise RunCancelled(f"run {ctx.run} was cancelled")
-        if view.total_usage().usd < self.cfg.workflow.budget_usd + view.approved_budget_increase():
+        if view.total_usage().billed_usd < self.cfg.workflow.budget_usd + view.approved_budget_increase():
             return
         async with self._budget_locks.setdefault(ctx.run, asyncio.Lock()):
             view = await self.view(ctx.run)  # as it is now: an approval or another mailbox's question may be in
             limit = self.cfg.workflow.budget_usd + view.approved_budget_increase()
-            spent = view.total_usage().usd
+            spent = view.total_usage().billed_usd
             if spent < limit:
                 return
             if not view.open_questions(kind=BUDGET_QUESTION):

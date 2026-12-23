@@ -187,6 +187,8 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
         "started_at": directive.ts, "updated_at": view.envelopes[-1].ts,
         "messages": len(view.envelopes),
         "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "cost_usd": usage.usd,
+        # the part of the cost spent on a subscription login: an estimate the run budget does not count
+        "subscription_usd": usage.subscription_usd,
         "budget_increase_usd": view.approved_budget_increase(),
         "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == USER),
         "escalations": len(view.of_type(MsgType.ESCALATION)),

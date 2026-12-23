@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 import pytest
 
 from src.dashboard.server import DashboardServer
-from src.domain.envelope import Envelope, MsgType
+from src.domain.envelope import Envelope, MsgType, Usage
 from tests.conftest import build_runtime
 
 A, B = "r20260926-000001", "r20260926-000002"
@@ -121,6 +121,24 @@ async def test_the_next_question_gets_an_empty_form(page, live):
                                        summary="second question", payload={"kind": "clarification"}))
     await page.wait_for_selector(".ask pre:has-text('second question')", timeout=20000)
     assert await _draft(page) == ("", "")  # the draft belonged to the answered question
+
+
+async def test_the_cost_of_a_run_names_the_part_the_budget_leaves_out(page, live):
+    """The cost shown counts the turns on a Claude Code login at list price. Its tooltip names the part the run
+    budget does not count, and says nothing of it for a run that has none."""
+    await live.messenger.post(Envelope(run=A, type=MsgType.STATUS, sender="runtime", to="log",
+                                       usage=Usage(model="opus", usd=1.25, subscription_usd=1.0)))
+    await live.messenger.post(Envelope(run=B, type=MsgType.STATUS, sender="runtime", to="log",
+                                       usage=Usage(model="gpt", usd=0.5)))
+    cost = ".head .meta > span.tip:not(.chip)"
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.wait_for_selector(f"#answer-form[data-run='{A}']")
+    assert await page.inner_text(cost) == "$1.2500"
+    assert "예산에서 제외한 Claude Code 로그인 사용분 $1.0000" in await page.get_attribute(cost, "data-tip")
+    await page.click(f".item[data-run='{B}']")
+    await page.wait_for_selector(f"#answer-form[data-run='{B}']")
+    assert await page.inner_text(cost) == "$0.5000"
+    assert "예산에서 제외한" not in await page.get_attribute(cost, "data-tip")
 
 
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):

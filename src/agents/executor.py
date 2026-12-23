@@ -338,7 +338,8 @@ class AgentExecutor:
         def spend(exc_or_outcome: LLMError | AgentLoopOutcome) -> None:
             nonlocal usage
             if exc_or_outcome.usage is not None:
-                usage = usage + _spent(info, model, exc_or_outcome.usage, exc_or_outcome.usd)
+                usage = usage + _spent(info, model, exc_or_outcome.usage, exc_or_outcome.usd,
+                                       subscription=provider.subscription)
 
         attempt = 0
         while not final:
@@ -429,12 +430,15 @@ class AgentExecutor:
         return delay
 
 
-def _spent(info: ModelInfo, model: str, tokens: TokenUsage, usd: float | None = None) -> Usage:
+def _spent(info: ModelInfo, model: str, tokens: TokenUsage, usd: float | None = None, *,
+           subscription: bool = False) -> Usage:
     """What one provider call adds to the usage of a turn. ``usd`` is the cost the provider reported; without it
-    the tokens are priced with the catalog."""
+    the tokens are priced with the catalog. ``subscription`` says the call ran on a subscription login: its cost
+    is booked as the part nobody is billed, which the run budget leaves out."""
     if usd is None:
         usd = info.cost(tokens.input_tokens, tokens.output_tokens, tokens.cache_write_tokens, tokens.cache_read_tokens)
-    return Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens, usd=usd)
+    return Usage(model=model, input_tokens=tokens.total_input, output_tokens=tokens.output_tokens, usd=usd,
+                 subscription_usd=usd if subscription else 0.0)
 
 
 _TOOL_ERRORS = (ToolDenied, TypeError, ValueError, OSError)  # a tool failure the model gets back as an error result

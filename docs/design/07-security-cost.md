@@ -39,6 +39,21 @@
   - Director가 사용자에게 `QUESTION(kind=budget)`을 보내고, 해당 메시지는 ack하지 않은 채 남겨 둔다.
   - 사용자가 `/adw answer budget_usd:<추가액>`으로 답하면 한도를 늘리고 보류된 메시지를 재처리한다.
   - 검증: `test_budget_pause_and_resume`
+  - 예산에는 청구되는 비용만 집계한다(사용자 결정, 2026-12-23).
+    Claude Code 로그인(구독)으로 실행한 턴의 비용은 Claude Code가 계산한 정가 추정치이며 청구되지 않으므로, 봉투의 `usage.subscription_usd`에 따로 기록하고 예산 판정에서 제외한다(`Usage.billed_usd`, `Runtime._check_budget`).
+    대시보드의 run 비용에는 이 금액이 포함되며, 비용의 툴팁이 '예산에서 제외한 Claude Code 로그인 사용분'으로 그 금액을 표시한다.
+    `subscription_usd`가 없는 이전 버전의 이력은 비용 전액을 예산에 집계한다.
+    검증: `test_the_budget_leaves_out_the_cost_of_turns_on_a_subscription_login`
+  - 구독 로그인의 판정: `ClaudeCodeProvider`가 세션의 init 메시지에 있는 `apiKeySource`를 읽는다(출처: [Agent SDK TypeScript 레퍼런스의 `ApiKeySource`](https://code.claude.com/docs/en/agent-sdk/typescript#apikeysource), 2026-12-23 확인).
+    값이 API 키의 출처(`ANTHROPIC_API_KEY`, `apiKeyHelper`, `/login managed key`)이면 토큰 단위로 청구되는 세션이므로 비용을 예산에 집계하고 로그에 경고를 기록한다.
+    값이 `none`이거나 없으면 구독 로그인으로 취급한다.
+    `none`은 API 키를 사용하지 않는 모든 인증(claude.ai 로그인, bearer 토큰, 클라우드 프로바이더)에 반환되므로, 이 가운데 토큰 단위로 청구되는 인증은 구별하지 못한다.
+    구독 플랜의 한도를 넘은 뒤 사용량 크레딧(usage credits)으로 청구되는 금액도 구별하지 못한다.
+    사용량 크레딧은 운영자가 계정 설정에서 켠 경우에만 적용되며 표준 API 요금으로 청구된다(출처: [Claude 지원 문서](https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans), 2026-12-23 확인).
+    검증: `test_the_cost_of_a_turn_on_the_login_is_kept_apart_from_what_an_api_key_is_billed`
+  - 구독 로그인만 사용하는 run은 예산으로 멈추지 않는다.
+    이 경우 run을 멈추는 장치는 검토 루프 한도(03 문서 5절)와 구독 플랜의 사용량 한도(04 문서 2절)다.
+    사용량 한도로 멈춘 run은 재설정 시각에 자동으로 재개되므로, 사용량 한도는 run 하나가 사용하는 총량을 제한하지 않는다.
 - 비용 절감 장치
   - 하위 계층은 저가 모델을 쓴다(라우터 전략).
   - 단일 Department Division은 LLM 없이 1:1로 배분한다.
