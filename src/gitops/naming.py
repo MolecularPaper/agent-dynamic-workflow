@@ -22,6 +22,7 @@ BRANCH_NAMESPACE = "adw/"  # every branch the runtime creates lives under it
 _BASE_LEAF = "_base"
 _DEPT_LEAF = "_dept"
 _TEAM_LEAF = "_team"
+_INTEGRATION_LEAVES = frozenset({_BASE_LEAF, _DEPT_LEAF, _TEAM_LEAF})
 
 _COMPONENT = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 
@@ -56,6 +57,12 @@ def run_prefix(run: str) -> str:
 
 def base_branch(run: str) -> str:
     return run_prefix(run) + _BASE_LEAF
+
+
+def is_integration(branch: str) -> bool:
+    """True for a branch results are merged into (``_base``, ``_dept``, ``_team``); such a branch is never
+    checked out in a worktree."""
+    return branch.startswith(BRANCH_NAMESPACE) and branch.rsplit("/", 1)[-1] in _INTEGRATION_LEAVES
 
 
 def dept_branch(run: str, work_item: str) -> str:

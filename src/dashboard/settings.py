@@ -84,7 +84,7 @@ _LABELS: dict[str, tuple[str, str]] = {
     "git.hosting": ("호스팅", "PR을 만들 서비스다. auto는 원격 저장소의 주소를 보고 GitHub와 GitLab 가운데 선택한다."),
     "git.gitlab_url": ("GitLab 주소", "회사나 개인 서버에 설치한 GitLab의 주소다. gitlab.com을 사용하면 비운다."),
     "git.keep_branches": ("run 브랜치 유지", "끄면 작업이 끝난 뒤 병합을 마친 중간 브랜치를 삭제한다."),
-    "git.worktree_root": ("worktree 루트", "에이전트가 파일을 수정하는 작업 폴더(worktree)를 만들 위치다. 비우면 사용자 폴더의 .adw/worktrees 아래에 만든다."),
+    "git.worktree_root": ("worktree 루트", "에이전트가 파일을 수정하는 작업 폴더(worktree)를 만들 위치다. 비우면 프로젝트 폴더의 .adw/worktree 아래에 만든다."),
     "tools": ("도구", "에이전트가 실행할 수 있는 명령과 실행 환경을 정한다."),
     "tools.allowed_commands": ("Worker 허용 명령", "에이전트가 실행할 수 있는 명령의 앞부분을 한 줄에 하나씩 적는다. 여기에 없는 명령은 실행하지 않는다."),
     "tools.command_timeout": ("명령 제한 시간(초)", "명령 하나가 이 시간 안에 끝나지 않으면 중단한다."),

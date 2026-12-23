@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 MODELS_PATH = ".adw/models.yaml"  # the operator's model catalog unless models.catalog_path names another file
+_WORKTREE_ROOT = ".adw/worktree"  # where Worker worktrees are created unless git.worktree_root names another directory
 
 
 class ProviderConfig(BaseModel):
@@ -160,7 +161,7 @@ class GitConfig(BaseModel):
     hosting: Literal["auto", "github", "gitlab"] = "auto"
     gitlab_url: str | None = None  # self-hosted GitLab base URL, e.g. https://git.example.com
     keep_branches: bool = True
-    worktree_root: str | None = None  # default: ~/.adw/worktrees/<project>
+    worktree_root: str | None = None  # default: .adw/worktree in the project; a relative path is relative to it
 
 
 # ``tools.sandbox.kind``: where the commands of Workers and the final checks run.
@@ -326,21 +327,23 @@ class AdwConfig(BaseModel):
         return cfg
 
     @staticmethod
-    def _operator_path(value: str, project_root: Path, setting: str, what: str) -> Path:
+    def _operator_path(value: str, project_root: Path, setting: str, what: str | None) -> Path:
         """An operator directory or file named in the configuration: ``~`` expanded, a relative path relative to
         the project (git resolved such paths against the repository while Python used the process's working
-        directory: the worktree landed in one place and the runtime looked in another)."""
+        directory: the worktree landed in one place and the runtime looked in another). ``what`` names the files
+        that show up as untracked files when the path is inside the repository; None for the worktree root,
+        which ``GitService`` looks after."""
         path = Path(value).expanduser()
         path = path.resolve() if path.is_absolute() else (project_root / path).resolve()
-        if path.is_relative_to(project_root.resolve()):
+        if what is not None and path.is_relative_to(project_root.resolve()):
             log.warning("%s %s is inside the repository: %s become untracked files there", setting, path, what)
         return path
 
     def worktree_root(self, project_root: Path) -> Path:
-        """Where Worker worktrees are created (default ``$ADW_HOME/worktrees/<project>``)."""
-        if self.git.worktree_root:
-            return self._operator_path(self.git.worktree_root, project_root, "git.worktree_root", "worktrees")
-        return adw_home() / "worktrees" / project_root.name
+        """Where Worker worktrees are created (default ``.adw/worktree`` in the project). ``GitService`` keeps a
+        root inside the repository out of the repository's status and warns where it cannot, so no warning is
+        logged here."""
+        return self._operator_path(self.git.worktree_root or _WORKTREE_ROOT, project_root, "git.worktree_root", None)
 
     def ledger_dir(self, project_root: Path) -> Path:
         """Where the file messenger keeps its ledger (default ``$ADW_HOME/ledger/<project>``)."""

@@ -226,7 +226,7 @@ class LedgerMirror:
             await self.git.run("fetch", "--quiet", self.remote, naming.branch_ref(branch), check=False)
             if await self.git.is_ancestor(theirs, sha):
                 specs.append((branch, sha, theirs))  # we already contain it: an ordinary fast-forward
-            elif await self.git.is_ancestor(sha, theirs) and not self.git.worktree_path(branch).exists():
+            elif await self.git.is_ancestor(sha, theirs) and await self.git.checkout_of(branch) is None:
                 async with self.git.lock:
                     await self.git.run("update-ref", naming.branch_ref(branch), theirs, sha)
                 await self._record(branch, theirs)

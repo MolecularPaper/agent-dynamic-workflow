@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import shutil
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,14 @@ def test_branch_names_and_their_refs_keep_their_form():
     assert naming.tracked_branch_of("refs/heads/main", "origin") is None
 
 
+def test_integration_branches_are_told_from_the_branches_that_get_a_worktree():
+    for branch in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
+                   naming.team_branch("r1", "W1/develop/core")):
+        assert naming.is_integration(branch)
+    assert not naming.is_integration(naming.worker_branch("r1", "W1/develop/core/K1", "alice"))
+    assert not naming.is_integration("main") and not naming.is_integration("feature/_base")
+
+
 async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
     for b in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
               naming.team_branch("r1", "W1/develop/core"), naming.worker_branch("r1", "W1/develop/core/K1", "a")):
@@ -175,6 +184,147 @@ async def test_commit_file_and_reset(git: GitService, repo: Path):
     assert await git.commit_file("adw/r1/_base", ".adw/org/registry.yaml", "a: 1\n", "same") == sha
     await git.reset_branch("adw/r1/_base", "main")
     assert await git.rev("adw/r1/_base") == await git.rev("main")
+
+
+async def test_a_worktree_root_inside_the_repository_stays_out_of_its_status(repo: Path):
+    """The default root is ``.adw/worktree`` in the project. The checkouts must not turn up as untracked files
+    of the project's own working tree, and ``git add -A`` there must not stage them as embedded repositories."""
+    root = repo / ".adw" / "worktree"
+    git = GitService(repo, root)
+    branch = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(branch, "main")
+    wt = await git.ensure_worktree(branch)
+    assert wt == root / "adw__r1__d.w1__t__a.k1" and (wt / "README.md").exists()
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+    sh("git", "add", "-A", cwd=repo)
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+    # the root's ignore file does not reach into a checkout: a new file there is seen and committed
+    (wt / "new.txt").write_text("new\n")
+    assert await git.untracked_files(wt) == ["new.txt"]
+    assert await git.commit_all(wt, "work", "adw test")
+    assert sh("git", "show", f"{branch}:new.txt", cwd=repo) == "new"
+    assert ".gitignore" not in sh("git", "ls-tree", "-r", "--name-only", branch, cwd=repo)
+    await git.remove_worktree(branch)
+    assert not wt.exists() and sh("git", "status", "--porcelain", cwd=repo) == ""
+
+
+async def test_only_a_worktree_root_inside_the_repository_gets_an_ignore_file(repo: Path, tmp_path: Path):
+    outside = GitService(repo, tmp_path / "worktrees")
+    await outside.create_branch("adw/r1/d.w1/t/a.k1", "main")
+    await outside.ensure_worktree("adw/r1/d.w1/t/a.k1")
+    assert not (tmp_path / "worktrees" / ".gitignore").exists()
+    # the repository itself as the root: an ignore file there would hide every new file of the project
+    whole = GitService(repo, repo)
+    await whole.create_branch("adw/r1/d.w1/t/b.k1", "main")
+    await whole.ensure_worktree("adw/r1/d.w1/t/b.k1")
+    assert not (repo / ".gitignore").exists()
+    # an ignore file the operator wrote is kept as it is
+    root = repo / "wt"
+    root.mkdir()
+    (root / ".gitignore").write_text("/*\n!/keep\n")
+    inside = GitService(repo, root)
+    await inside.create_branch("adw/r1/d.w1/t/c.k1", "main")
+    await inside.ensure_worktree("adw/r1/d.w1/t/c.k1")
+    assert (root / ".gitignore").read_text() == "/*\n!/keep\n"
+
+
+async def test_a_worktree_root_git_does_not_ignore_is_warned_about_once(repo: Path, caplog):
+    """No ignore file is written into the repository itself or over the one a directory has. Where the
+    worktrees then are untracked files of the project, the operator is told, once per service."""
+    whole = GitService(repo, repo)
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        for branch in ("adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1"):
+            await whole.create_branch(branch, "main")
+            await whole.ensure_worktree(branch)
+    assert caplog.text.count("git does not ignore the worktrees") == 1 and str(repo) in caplog.text
+    assert "?? adw__r1__d.w1__t__a.k1/" in sh("git", "status", "--porcelain", cwd=repo)
+    caplog.clear()
+    root = repo / "wt"
+    root.mkdir()
+    (root / ".gitignore").write_text("*.log\n")
+    kept = GitService(repo, root)
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        await kept.create_branch("adw/r1/d.w1/t/c.k1", "main")
+        await kept.ensure_worktree("adw/r1/d.w1/t/c.k1")
+    assert caplog.text.count("git does not ignore the worktrees") == 1 and str(root) in caplog.text
+    assert (root / ".gitignore").read_text() == "*.log\n"
+
+
+async def test_a_worktree_root_git_ignores_is_not_warned_about(repo: Path, tmp_path: Path, caplog):
+    operators = repo / "wt"
+    operators.mkdir()
+    (operators / ".gitignore").write_text("/*\n!/keep\n")  # the operator's own rule covers the checkouts
+    (repo / ".gitignore").write_text("adw__*/\n")  # and so does a rule of the project, for the repository as the root
+    roots = [repo / ".adw" / "worktree", tmp_path / "worktrees", operators, repo]
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        for number, root in enumerate(roots):
+            git = GitService(repo, root)
+            branch = f"adw/r1/d.w1/t/a.k{number}"
+            await git.create_branch(branch, "main")
+            await git.ensure_worktree(branch)
+            assert sh("git", "status", "--porcelain", cwd=repo) == "?? .gitignore"  # the rule file of this test only
+    assert caplog.text == ""
+
+
+async def test_a_reset_reaches_a_worktree_made_under_an_earlier_root(repo: Path, tmp_path: Path):
+    """A run that began before the worktree root changed keeps its checkouts where they are. A REJECT resets the
+    worker branch: its checkout goes back with it, or the next commit brings the rejected attempt back."""
+    branch, unused = "adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1"
+    earlier = GitService(repo, tmp_path / "home" / "worktrees" / "project")
+    await earlier.create_branch(branch, "main")
+    wt = await earlier.ensure_worktree(branch)
+    (wt / "README.md").write_text("rejected\n")
+    (wt / "left.txt").write_text("left\n")
+    assert await earlier.commit_all(wt, "attempt", "adw test")
+    (wt / "scratch.txt").write_text("not committed\n")
+    git = GitService(repo, repo / ".adw" / "worktree")
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main")
+    assert await git.ensure_worktree(branch) == wt  # the branch keeps the checkout it has
+    assert (wt / "README.md").read_text() == "# demo\n"
+    assert not (wt / "left.txt").exists() and not (wt / "scratch.txt").exists()
+    assert await git.changed_files(wt) == [] and await git.commit_all(wt, "nothing to commit", "adw test") is None
+    await git.remove_worktree(branch)
+    assert not wt.exists() and await git.worktree_of(branch) is None
+    # a branch of that kind without a checkout: only its ref moves
+    await git.create_branch(unused, branch)
+    sha = await git.commit_file(unused, "f.txt", "f\n", "work")
+    assert await git.rev(unused) == sha != await git.rev("main")
+    await git.reset_branch(unused, "main")
+    assert await git.rev(unused) == await git.rev("main") and await git.worktree_of(unused) is None
+
+
+async def test_a_reset_moves_a_branch_whose_checkout_was_deleted(repo: Path, tmp_path: Path):
+    """git lists a worktree until ``worktree prune``, also when its directory is gone (the earlier worktree root
+    was deleted, or the project was cleaned with ``git clean -xffd``). A REJECT still resets the branch: there
+    is no checkout to reset, so its ref moves and the next task starts from a new checkout."""
+    branch = "adw/r1/d.w1/t/a.k1"
+    earlier = GitService(repo, tmp_path / "home" / "worktrees" / "project")
+    await earlier.create_branch(branch, "main")
+    gone = await earlier.ensure_worktree(branch)
+    (gone / "README.md").write_text("rejected\n")
+    assert await earlier.commit_all(gone, "attempt", "adw test")
+    shutil.rmtree(gone)
+    git = GitService(repo, repo / ".adw" / "worktree")
+    assert await git.worktree_of(branch) == gone and await git.checkout_of(branch) is None
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main")
+    wt = await git.ensure_worktree(branch)
+    assert wt == git.worktree_path(branch) and (wt / "README.md").read_text() == "# demo\n"
+    assert await git.worktree_of(branch) == await git.checkout_of(branch) == wt
+
+
+async def test_a_reset_leaves_the_working_tree_of_the_repository_itself_alone(git: GitService, repo: Path):
+    """The operator may have a Worker branch checked out in the project folder. A reset moves the branch and
+    never runs ``reset --hard`` or ``clean`` there: the files in that folder are the operator's."""
+    branch = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(branch, "main")
+    sha = await git.commit_file(branch, "f.txt", "f\n", "work")
+    sh("git", "checkout", "-q", branch, cwd=repo)
+    (repo / "notes.txt").write_text("the operator's\n")
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main") != sha
+    assert (repo / "f.txt").read_text() == "f\n" and (repo / "notes.txt").read_text() == "the operator's\n"
 
 
 def test_parse_github_remote():

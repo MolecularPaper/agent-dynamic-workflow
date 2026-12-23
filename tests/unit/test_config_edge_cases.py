@@ -226,7 +226,19 @@ def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypat
     cfg.git.worktree_root = "wt"
     with caplog.at_level("WARNING", logger="src.config"):
         assert cfg.worktree_root(project) == (project / "wt").resolve()
-    assert "inside the repository" in caplog.text
+    assert caplog.text == ""  # GitService keeps a root inside the repository out of the repository's status
+
+
+def test_worktrees_are_created_inside_the_project_unless_a_root_is_configured(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))  # the operator's ADW directory holds no worktrees
+    project = tmp_path / "repo"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level("WARNING", logger="src.config"):
+        assert AdwConfig(project="another-name").worktree_root(project) == (project / ".adw" / "worktree").resolve()
+        # a project root relative to the working directory: git and Python must agree on one absolute path
+        assert AdwConfig(project="p").worktree_root(Path("repo")) == (project / ".adw" / "worktree").resolve()
+    assert caplog.text == ""
 
 
 async def test_tool_arguments_must_be_an_object(tmp_path):
