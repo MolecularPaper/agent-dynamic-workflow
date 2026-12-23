@@ -185,6 +185,47 @@ async def test_commit_file_and_reset(git: GitService, repo: Path):
     assert await git.rev("adw/r1/_base") == await git.rev("main")
 
 
+async def test_a_reset_reaches_a_worktree_made_under_an_earlier_root(repo: Path, tmp_path: Path):
+    """A run that began before the worktree root changed keeps its checkouts where they are. A REJECT resets the
+    worker branch: its checkout goes back with it, or the next commit brings the rejected attempt back."""
+    branch, unused = "adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1"
+    earlier = GitService(repo, tmp_path / "home" / "worktrees" / "project")
+    await earlier.create_branch(branch, "main")
+    wt = await earlier.ensure_worktree(branch)
+    (wt / "README.md").write_text("rejected\n")
+    (wt / "left.txt").write_text("left\n")
+    assert await earlier.commit_all(wt, "attempt", "adw test")
+    (wt / "scratch.txt").write_text("not committed\n")
+    git = GitService(repo, repo / ".adw" / "worktree")
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main")
+    assert await git.ensure_worktree(branch) == wt  # the branch keeps the checkout it has
+    assert (wt / "README.md").read_text() == "# demo\n"
+    assert not (wt / "left.txt").exists() and not (wt / "scratch.txt").exists()
+    assert await git.changed_files(wt) == [] and await git.commit_all(wt, "nothing to commit", "adw test") is None
+    await git.remove_worktree(branch)
+    assert not wt.exists() and await git.worktree_of(branch) is None
+    # a branch of that kind without a checkout: only its ref moves
+    await git.create_branch(unused, branch)
+    sha = await git.commit_file(unused, "f.txt", "f\n", "work")
+    assert await git.rev(unused) == sha != await git.rev("main")
+    await git.reset_branch(unused, "main")
+    assert await git.rev(unused) == await git.rev("main") and await git.worktree_of(unused) is None
+
+
+async def test_a_reset_leaves_the_working_tree_of_the_repository_itself_alone(git: GitService, repo: Path):
+    """The operator may have a Worker branch checked out in the project folder. A reset moves the branch and
+    never runs ``reset --hard`` or ``clean`` there: the files in that folder are the operator's."""
+    branch = "adw/r1/d.w1/t/a.k1"
+    await git.create_branch(branch, "main")
+    sha = await git.commit_file(branch, "f.txt", "f\n", "work")
+    sh("git", "checkout", "-q", branch, cwd=repo)
+    (repo / "notes.txt").write_text("the operator's\n")
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main") != sha
+    assert (repo / "f.txt").read_text() == "f\n" and (repo / "notes.txt").read_text() == "the operator's\n"
+
+
 def test_parse_github_remote():
     assert parse_github_remote("git@github.com:owner/repo.git") == ("owner", "repo")
     assert parse_github_remote("https://github.com/owner/repo") == ("owner", "repo")
