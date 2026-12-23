@@ -70,7 +70,8 @@ async def test_a_run_stopped_for_a_diagnosed_problem_shows_the_cause_and_its_rem
     # the error as the provider reported it is a tooltip, not text of the page; so is what each button does
     assert await panel.locator(".tip:has-text('오류 원문')").get_attribute("data-tip") == RAW
     assert RAW not in await page.inner_text(".detail .ask")
-    assert "claude update 명령을 실행하고" in await panel.locator("[data-fix='claude_update']").get_attribute("data-tip")
+    update_tip = await panel.locator("[data-fix='claude_update']").get_attribute("data-tip")
+    assert update_tip == "Claude Code를 업데이트한 뒤 작업을 다시 시도합니다."
     # the run is marked as waiting for the operator (blue), in its header and in the list, without the red count
     assert await page.inner_text(".detail .meta .chip.mandatory") == "조치 필요"
     item = page.locator(f".item[data-run='{RUN}']")
@@ -206,7 +207,7 @@ async def test_the_base_branch_of_a_new_run_is_chosen_among_the_branches_of_the_
         await page.wait_for_selector("#start-base option", state="attached")
         assert await page.locator("#start-base option").all_inner_texts() == ["dev", "main"]
         assert await page.input_value("#start-base") == "main"  # the branch that is checked out
-        assert (await page.get_attribute("#start-form label .tip", "data-tip")).startswith("작업의 출발점이 되는 브랜치로,")
+        assert await page.get_attribute("#start-form label .tip", "data-tip") == "작업의 출발점이 되는 브랜치입니다."
         await page.select_option("#start-base", "dev")
         await page.fill("#start-instruction", "add a page")
         await page.click("#start-instruction-preview")  # the popup is drawn again: the choice stays
