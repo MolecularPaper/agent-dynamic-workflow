@@ -16,7 +16,7 @@ _CLAUDE_BINARIES = (CLAUDE_COMMAND, f"{CLAUDE_COMMAND}.exe")  # file names of th
 
 
 def adw_home() -> Path:
-    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): worktrees, secrets, ledger, traces."""
+    """The operator's ADW directory (``$ADW_HOME``, default ``~/.adw``): secrets, ledger, the desktop state."""
     return Path(os.environ.get(_HOME_ENV, _DEFAULT_HOME)).expanduser()
 
 
