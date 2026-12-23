@@ -228,6 +228,44 @@ async def test_only_a_worktree_root_inside_the_repository_gets_an_ignore_file(re
     assert (root / ".gitignore").read_text() == "/*\n!/keep\n"
 
 
+async def test_a_worktree_root_git_does_not_ignore_is_warned_about_once(repo: Path, caplog):
+    """No ignore file is written into the repository itself or over the one a directory has. Where the
+    worktrees then are untracked files of the project, the operator is told, once per service."""
+    whole = GitService(repo, repo)
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        for branch in ("adw/r1/d.w1/t/a.k1", "adw/r1/d.w1/t/b.k1"):
+            await whole.create_branch(branch, "main")
+            await whole.ensure_worktree(branch)
+    assert caplog.text.count("git does not ignore the worktrees") == 1 and str(repo) in caplog.text
+    assert "?? adw__r1__d.w1__t__a.k1/" in sh("git", "status", "--porcelain", cwd=repo)
+    caplog.clear()
+    root = repo / "wt"
+    root.mkdir()
+    (root / ".gitignore").write_text("*.log\n")
+    kept = GitService(repo, root)
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        await kept.create_branch("adw/r1/d.w1/t/c.k1", "main")
+        await kept.ensure_worktree("adw/r1/d.w1/t/c.k1")
+    assert caplog.text.count("git does not ignore the worktrees") == 1 and str(root) in caplog.text
+    assert (root / ".gitignore").read_text() == "*.log\n"
+
+
+async def test_a_worktree_root_git_ignores_is_not_warned_about(repo: Path, tmp_path: Path, caplog):
+    operators = repo / "wt"
+    operators.mkdir()
+    (operators / ".gitignore").write_text("/*\n!/keep\n")  # the operator's own rule covers the checkouts
+    (repo / ".gitignore").write_text("adw__*/\n")  # and so does a rule of the project, for the repository as the root
+    roots = [repo / ".adw" / "worktree", tmp_path / "worktrees", operators, repo]
+    with caplog.at_level("WARNING", logger="src.gitops.service"):
+        for number, root in enumerate(roots):
+            git = GitService(repo, root)
+            branch = f"adw/r1/d.w1/t/a.k{number}"
+            await git.create_branch(branch, "main")
+            await git.ensure_worktree(branch)
+            assert sh("git", "status", "--porcelain", cwd=repo) == "?? .gitignore"  # the rule file of this test only
+    assert caplog.text == ""
+
+
 async def test_a_reset_reaches_a_worktree_made_under_an_earlier_root(repo: Path, tmp_path: Path):
     """A run that began before the worktree root changed keeps its checkouts where they are. A REJECT resets the
     worker branch: its checkout goes back with it, or the next commit brings the rejected attempt back."""
