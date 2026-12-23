@@ -4,6 +4,7 @@ of an instruction and an answer."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -147,8 +148,10 @@ async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, l
     lines that only name facts (times, counts, a branch)."""
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_selector(f"#answer-form[data-run='{A}']")
-    budget = "정해 둔 예산을 모두 사용하여 추가 예산을 승인해야 작업이 계속됩니다."  # the question asks for a budget
+    budget = "추가 예산을 승인해야 계속됩니다."  # the question asks for a budget
     assert await page.get_attribute(".head .meta .chip", "data-tip") == budget
+    refreshed = await page.get_attribute("[data-refresh]", "data-tip")  # the sentence, then the age in brackets
+    assert re.fullmatch(r"작업 목록을 새로고침 합니다\. \(\d+초 전 새로고침됨\)", refreshed)
     tabs = await page.locator(".tabs [data-tab]").evaluate_all("(tabs) => tabs.map((tab) => tab.dataset.tab)")
     assert "messages" in tabs
     for tab in tabs:
@@ -442,5 +445,4 @@ async def test_the_write_tab_says_how_the_box_helps_without_explaining_markdown(
     await _new_run_dialog(page, live)
     await page.hover("#start-instruction-write")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성하며, "
-                                                "목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 씁니다.")
+    assert await page.inner_text("#tipbox") == "Markdown 서식으로 작성합니다. (목록에서 Enter: 다음 항목, Tab: 들여쓰기)"
