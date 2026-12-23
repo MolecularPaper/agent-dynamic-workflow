@@ -47,6 +47,7 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
    uv run adw-desktop --project <target-project>       # --project를 생략하면 화면에서 폴더를 선택한다
    ```
    프로젝트를 열면 프로그램이 `.adw/config.yaml`과 `.adw/org/registry.yaml`을 생성한다(이미 있으면 그대로 둔다).
+   run이 진행되는 동안 에이전트의 작업 폴더(worktree)는 프로젝트 폴더의 `.adw/worktree`에 생성되며, git 추적에서 제외된다([Git 전략 문서 2절](docs/design/05-git-strategy.md)).
    설정 화면의 '메신저' 메뉴에서 `messenger.discord.guild_id`에 서버 id를 입력하고 저장한다.
 4. **API 키·토큰**: 환경 변수(`ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` 또는 `GITLAB_TOKEN`)로 두거나, 설정 화면의 'API 키·토큰'에 저장한다([설정 문서 3절·4절](docs/design/08-configuration.md)). 키는 채팅이나 설정 파일에 쓰지 않는다.
 5. **런타임 시작과 run 시작**: 화면 상단 막대에서 실행 방식을 선택하고 '시작'을 눌러 런타임을 시작한다.
