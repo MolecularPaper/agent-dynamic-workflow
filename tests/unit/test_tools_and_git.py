@@ -138,6 +138,14 @@ def test_branch_names_and_their_refs_keep_their_form():
     assert naming.tracked_branch_of("refs/heads/main", "origin") is None
 
 
+def test_integration_branches_are_told_from_the_branches_that_get_a_worktree():
+    for branch in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
+                   naming.team_branch("r1", "W1/develop/core")):
+        assert naming.is_integration(branch)
+    assert not naming.is_integration(naming.worker_branch("r1", "W1/develop/core/K1", "alice"))
+    assert not naming.is_integration("main") and not naming.is_integration("feature/_base")
+
+
 async def test_branches_can_coexist_in_git(git: GitService, repo: Path):
     for b in (naming.base_branch("r1"), naming.dept_branch("r1", "W1/develop"),
               naming.team_branch("r1", "W1/develop/core"), naming.worker_branch("r1", "W1/develop/core/K1", "a")):
