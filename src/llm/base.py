@@ -252,6 +252,12 @@ class AgentLoopProvider(ABC):
 
     name: str
 
+    @property
+    def subscription(self) -> bool:
+        """True while the sessions run on a subscription login and not on an API key: their cost is an estimate
+        that nobody is billed, which the executor books apart (``Usage.subscription_usd``)."""
+        return False
+
     @abstractmethod
     async def run_agent(self, *, model: str, system: str, prompt: str, handlers: list[ToolHandler],
                         effort: str | None, max_turns: int, done: Callable[[], bool]) -> AgentLoopOutcome: ...
