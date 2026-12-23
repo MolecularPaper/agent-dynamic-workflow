@@ -70,7 +70,7 @@ async def test_a_run_stopped_for_a_diagnosed_problem_shows_the_cause_and_its_rem
     # the error as the provider reported it is a tooltip, not text of the page; so is what each button does
     assert await panel.locator(".tip:has-text('오류 원문')").get_attribute("data-tip") == RAW
     assert RAW not in await page.inner_text(".detail .ask")
-    assert "claude update 명령을 실행한다" in await panel.locator("[data-fix='claude_update']").get_attribute("data-tip")
+    assert "claude update 명령을 실행하고" in await panel.locator("[data-fix='claude_update']").get_attribute("data-tip")
     # the run is marked as waiting for the operator (blue), in its header and in the list, without the red count
     assert await page.inner_text(".detail .meta .chip.mandatory") == "조치 필요"
     item = page.locator(f".item[data-run='{RUN}']")

@@ -37,8 +37,8 @@ from src.llm.base import (
     TransientLLMError,
     TurnLimitError,
 )
+from tests.wording import tooltip_faults
 
-_TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
 _OUTDATED = ("claude code error_during_execution: ['API Error: 400 Claude Code 2.1.251 does not support this model; "
              "version 2.1.290 or newer is required. Run 'claude update', or update the Claude desktop app, then try again.']")
 _CODES = sorted(value for name, value in vars(problems).items() if name.isupper())
@@ -249,7 +249,7 @@ def test_a_stored_record_is_described_again_and_an_unknown_one_is_not():
 @pytest.mark.parametrize("code", _CODES)
 def test_every_problem_has_a_title_a_cause_and_short_tooltips_in_plain_sentences(code):
     """The wording follows the rules of the dashboard: an error text is a polite Korean sentence with the cause
-    and what to do, a tooltip is one or two short plain-form sentences, and a link opens an existing settings
+    and what to do, a tooltip is one short sentence in the polite form, and a link opens an existing settings
     menu."""
     groups = {section["group"] for section in form_sections(AdwConfig())} | {"secrets"}
     values = {"installed": "2.1.251", "required": "2.1.290", "model": "claude-x", "provider": "anthropic"}
@@ -259,7 +259,7 @@ def test_every_problem_has_a_title_a_cause_and_short_tooltips_in_plain_sentences
             assert shown["title"] and not shown["title"].endswith(".")
             assert shown["cause"].endswith(("니다.", "세요.")) and "{" not in shown["cause"]
             for action in shown["actions"]:
-                assert action["label"] and len(action["tip"]) <= _TOOLTIP_MAX_CHARS and action["tip"].endswith("다.")
+                assert action["label"] and tooltip_faults(action["tip"]) == []
                 if action["href"] is not None:
                     assert action["href"].removeprefix("#/settings/") in groups and action["confirm"] is None
                 if action["confirm"] is not None:
