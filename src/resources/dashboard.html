@@ -275,20 +275,20 @@
   const ROUTES = [["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
   const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
   const RT_LABEL = { stopped: "중지됨", starting: "시작 중", stopping: "중지 중", error: "오류" };
-  const MODE_TIP = "런타임의 실행 방식을 선택합니다. (관찰 전용: 진행 상황만 표시)";
+  const MODE_TIP = "런타임의 실행 방식을 선택합니다.\n- 에이전트 실행: 에이전트가 작업을 처리\n- 관찰 전용: 진행 상황만 표시";
   // state -> [label, mark, tooltip]; the mark is an IEC 60073 meaning: mandatory (blue), normal (green),
   // abnormal (yellow), fault (red), neutral (grey) or off (no fill). The tooltip says what the state means and
   // what the operator does about it.
   const STATE_LABEL = {
     in_progress: ["진행 중", "normal", "에이전트가 작업을 처리하고 있습니다."],
     waiting_answer: ["답변 대기", "mandatory", "에이전트의 질문에 답변해야 계속됩니다."],
-    paused_budget: ["예산 승인 대기", "mandatory", "추가 예산을 승인해야 계속됩니다."],
+    paused_budget: ["예산 승인 대기", "mandatory", "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."],
     paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달했습니다."],
     paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스 오류로 다음 시도를 기다립니다."],
-    blocked: ["배달 실패로 정지", "fault", "처리하지 못한 메시지가 있어 멈췄습니다."],
+    blocked: ["배달 실패로 정지", "fault", "에이전트가 메시지 처리에 실패하여 작업이 중단되었습니다."],
     // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
-    action_needed: ["조치 필요", "mandatory", "작업을 열어 조치를 선택하세요."],
-    stalled: ["멈춤", "abnormal", "처리할 메시지가 없어 멈췄습니다."],
+    action_needed: ["조치 필요", "mandatory", "확인이 필요한 작업이 있습니다."],
+    stalled: ["멈춤", "abnormal", "처리할 메시지가 없어 작업이 중단되었습니다.\n작업을 취소하고 새로 시작해주세요."],
     finished: ["완료", "neutral", "작업이 끝났습니다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했습니다."],
     unknown: ["미로드", "off", "목록에서 선택하면 내용을 읽습니다."],
   };

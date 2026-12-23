@@ -148,7 +148,8 @@ async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, l
     lines that only name facts (times, counts, a branch)."""
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_selector(f"#answer-form[data-run='{A}']")
-    budget = "추가 예산을 승인해야 계속됩니다."  # the question asks for a budget
+    # the question asks for a budget: what the state means, then on the next line what the operator does
+    budget = "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."
     assert await page.get_attribute(".head .meta .chip", "data-tip") == budget
     refreshed = await page.get_attribute("[data-refresh]", "data-tip")  # the sentence, then the age in brackets
     assert re.fullmatch(r"작업 목록을 새로고침 합니다\. \(\d+초 전 새로고침됨\)", refreshed)
