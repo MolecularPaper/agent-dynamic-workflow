@@ -269,50 +269,126 @@ git switch -c feat/prompt-form origin/dev
 문서, 한국어 주석, 화면에 표시하는 한국어 문자열, 커밋 메시지, PR 본문, 이슈 본문, 사용자에게 보내는 응답과 보고에 적용한다.
 새로 작성하거나 수정하는 문장에 적용하며, 기존 문서 전체의 일괄 수정은 요청이 있을 때만 한다.
 
-### Gemini API 작성 요청
+### Antigravity 작성 요청
 
-- 저장소의 파일에 들어가는 한국어 문장은 직접 작성하지 않고 Gemini API에 작성을 요청한다(사용자 결정, 2026-12-23).
+- 저장소의 파일에 들어가는 한국어 문장은 직접 작성하지 않고 Antigravity에 작성을 요청한다(사용자 결정, 2026-12-23).
   적용 대상은 문서(README, `docs/` 아래의 문서, 이 문서), 한국어 주석, 화면에 표시하는 한국어 문자열(툴팁, 오류 문구)이다.
   커밋 메시지, PR 본문과 이슈 본문, 사용자에게 보내는 응답과 보고는 대상이 아니며 직접 작성한다.
-- Gemini에 전달하는 것은 '내용의 맥락'과 '내용의 배치 위치' 두 가지다.
+- Antigravity에 전달하는 것은 '내용의 맥락'과 '내용의 배치 위치' 두 가지다.
   '내용의 맥락'에는 적을 사실, 읽는 사람, 배치 위치에 적용되는 이 문서의 규칙(문체, 분량, 용어)을 적는다.
   '내용의 배치 위치'에는 파일 경로, 절이나 화면 요소의 위치, 형식(문단, 목록, 표의 칸, 속성 값)을 적는다.
-- Gemini는 맥락에 적힌 내용만 알고 있으므로 적을 사실을 맥락에 누락 없이 적는다.
+- Antigravity는 맥락에 적힌 내용만 알고 있으므로 적을 사실을 맥락에 누락 없이 적는다.
   맥락에 API 키와 토큰의 값, 개인정보를 적지 않는다.
-  무료 등급에서는 전달한 내용이 Google의 제품 개선에 사용되기 때문이다(출처: [Gemini API 가격 문서](https://ai.google.dev/gemini-api/docs/pricing), 2026-10-28 기준).
-- 호출에는 Interactions API(`POST https://generativelanguage.googleapis.com/v1beta/interactions`)를 사용한다.
-  키는 환경 변수 `GEMINI_API_KEY`의 값을 `x-goog-api-key` 헤더로 전달한다.
-  본문에는 `model`, `input`, `store`를 적고 `store`는 `false`로 지정하여 서버가 요청을 저장하지 않게 한다.
-- 모델은 `gemini-3.8-flash`를 먼저 사용한다.
-  429 응답(한도 초과)이 오거나 503 응답이 반복되면 `gemini-3.6-flash`로 다시 호출한다.
-  2026-12-23 기준으로 무료 등급의 키에서 두 모델이 호출되는 것을 확인했다.
-  같은 날 기준으로 `gemini-3.8-flash`의 무료 등급 한도는 하루 20회다.
-  503 응답은 모델의 일시적인 과부하이므로 20초 뒤에 다시 호출하되, 다시 호출하는 횟수는 한 번으로 제한한다.
-  503 응답을 받은 호출도 하루 한도에 포함되는 것으로 추정하기 때문이다.
+  요청은 Google의 서버로 전송되고, Gemini API의 무료 등급에서는 전달한 내용이 Google의 제품 개선에 사용되기 때문이다(출처: [Gemini API 가격 문서](https://ai.google.dev/gemini-api/docs/pricing), 2026-10-28 기준).
+- 요청 경로는 Antigravity SDK와 Antigravity CLI 두 가지이며, SDK를 먼저 사용한다(사용자 결정, 2026-12-23).
+  SDK로 요청할 수 없고 Google 계정으로 로그인한 PC에서 명령을 실행할 수 있을 때만 CLI를 사용한다.
+  SDK로 요청할 수 없는 경우는 두 가지다: 환경 변수 `GEMINI_API_KEY`가 없다, SDK의 모델이 모두 429 응답(한도 초과)이나 503 응답(과부하)을 반환한다.
+- SDK는 Python 패키지 `google-antigravity`이며 환경 변수 `GEMINI_API_KEY`의 값으로 인증한다(출처: [Antigravity SDK 인증 문서](https://antigravity.google/docs/sdk/authentication/), 2026-12-23 기준).
+  Google 계정 로그인을 사용하지 않으므로 로그인한 PC에 연결할 수 없는 환경에서도 요청할 수 있다.
+  모델은 `gemini-4-hydrogen`을 먼저 사용하고, 429 응답이나 503 응답이 오면 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` 순서로 다시 호출한다.
+  2026-12-23 기준으로 무료 등급의 키에서 `gemini-4-hydrogen`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`가 SDK로 호출되는 것을 확인했다.
+  같은 날 기준으로 `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`의 무료 등급 한도는 각각 하루 20회다.
+- CLI는 `agy` 명령이며 Google 계정으로 로그인한 PC에서 호출한다.
+  `agy login --status`의 종료 코드가 0이면 로그인한 상태다.
+  CLI는 요청 1회에 계정 주간 한도의 약 1%를 사용한다.
+  2026-12-23에 호출 4회로 측정한 평균은 0.94%다.
+  SDK를 먼저 사용하는 이유가 이 한도다.
+  모델은 `gemini-helium-high`를 먼저 사용하고, 호출이 실패하면 `gemini-4-hydrogen-high`로 다시 호출한다.
+  모델 이름은 `agy models` 명령으로 확인한다.
+  Antigravity 앱의 Remote 대화에는 요청을 전달할 수 없다.
+  `--remote-agent` 옵션은 `-p` 옵션과 함께 사용할 수 없기 때문이다(CLI 1.6.3, 2026-12-23 기준).
 - 받은 글은 그대로 반영하지 않고 세 가지를 확인한다: 맥락의 사실과 일치하는가, 맥락에 없는 내용이 추가되지 않았는가, 이 문서의 규칙('검사'의 명령, '자체 검수'의 항목 포함)을 지키는가.
   어긋난 곳이 있으면 직접 수정하지 않고, 어긋난 내용을 맥락에 추가하여 다시 요청한다.
-- 키가 없거나 두 모델 모두 한도를 초과했거나 장애가 계속되어 호출할 수 없으면 직접 작성하고, 보고에 Gemini가 작성하지 않은 부분을 밝힌다.
+- SDK와 CLI 모두 호출할 수 없으면 직접 작성하고, 보고에 Antigravity가 작성하지 않은 부분을 밝힌다.
 
-아래 명령은 `context.md`와 `placement.md` 두 파일을 전달하는 예시다.
-응답의 HTTP 상태 코드가 200이면 응답의 글만 출력하고 200이 아니면 상태 코드와 응답 본문을 표준 오류로 출력한다.
-429 응답과 503 응답은 이 상태 코드로 구분하는데, 오류 본문의 `code`는 `service_unavailable`과 같은 문자열이어서 숫자 상태 코드가 들어 있지 않기 때문이다.
-API 키는 명령 인자에 적지 않고 `-H @-`로 표준 입력에서 읽는데, 명령 인자가 프로세스 목록에 표시되기 때문이다.
+아래 코드는 `context.md`와 `placement.md` 두 파일을 SDK로 전달하는 예시다.
+코드를 `request.py`로 저장하고, 세 파일을 저장소 밖의 폴더에 둔 뒤 그 폴더에서 `uv run --no-project --with google-antigravity python request.py context.md placement.md`로 실행한다.
+`--no-project`와 `--with`는 SDK를 이번 실행에만 사용하는 임시 환경에 설치하므로 저장소의 `pyproject.toml`과 `uv.lock`은 변경되지 않는다.
 
-```bash
-dir=$(mktemp -d)
-jq -n --rawfile context context.md --rawfile placement placement.md '{
-  model: "gemini-3.8-flash",
-  store: false,
-  input: "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요.\n\n<내용의 맥락>\n\($context)</내용의 맥락>\n\n<내용의 배치 위치>\n\($placement)</내용의 배치 위치>"
-}' > "$dir/request.json"
-status=$(curl -sS -m 300 -o "$dir/response.json" -w '%{http_code}' -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
-  -H @- -H "Content-Type: application/json" -d @"$dir/request.json" <<< "x-goog-api-key: $GEMINI_API_KEY")
-if [ "$status" = 200 ]; then
-  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text' "$dir/response.json"
-else
-  echo "HTTP $status" >&2
-  cat "$dir/response.json" >&2
-fi
+API 키는 코드와 명령 인자에 적지 않으며, SDK가 환경 변수 `GEMINI_API_KEY`의 값을 읽는다.
+`deny_all()`은 에이전트의 도구 호출을 모두 거부하는 정책이며, 작업 폴더로는 빈 임시 폴더를 지정한다.
+에이전트가 파일을 변경하거나 명령을 실행하지 않고 글만 답하게 하기 위해서다.
+SDK는 호출 오류를 `AntigravityExecutionError`로 전달하며, 429 응답과 503 응답은 오류 메시지의 `Error 429`와 `Error 503`으로 구분한다.
+이 코드는 `google-antigravity` 0.1.24에서 실행하여 확인했다(2026-12-23 기준).
+
+```python
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+
+from google.antigravity import Agent, LocalAgentConfig
+from google.antigravity.hooks.policy import deny_all
+from google.antigravity.types import AntigravityExecutionError
+
+MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+REQUEST = (
+    "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요. "
+    "파일 생성이나 명령 실행 없이 글만 답해 주세요."
+)
+
+
+async def write(prompt: str, model: str) -> str:
+    # deny_all() refuses every tool call and the workspace is empty, so the agent can only answer in text.
+    with tempfile.TemporaryDirectory() as workspace:
+        config = LocalAgentConfig(model=model, policies=[deny_all()], workspaces=[workspace])
+        async with Agent(config) as agent:
+            response = await agent.chat(prompt)
+            return await response.text()
+
+
+async def main(context_path: str, placement_path: str) -> None:
+    context = Path(context_path).read_text(encoding="utf-8")
+    placement = Path(placement_path).read_text(encoding="utf-8")
+    prompt = (
+        f"{REQUEST}\n\n<내용의 맥락>\n{context}</내용의 맥락>\n\n"
+        f"<내용의 배치 위치>\n{placement}</내용의 배치 위치>"
+    )
+    for model in MODELS:
+        try:
+            print(await write(prompt, model))
+            return
+        except AntigravityExecutionError as error:
+            # The message carries the HTTP status: 429 is a spent quota and 503 an overloaded model.
+            if "Error 429" not in str(error) and "Error 503" not in str(error):
+                raise
+    sys.exit("every model is over its quota or overloaded")
+
+
+asyncio.run(main(sys.argv[1], sys.argv[2]))
+```
+
+CLI로 요청할 때는 아래 함수로 호출하며, 요청문은 위 예시의 `prompt`와 같다.
+요청문은 명령 인자 하나로 전달하며, 셸 문자열이 아니라 인자 목록으로 실행한다.
+요청문의 따옴표와 역슬래시가 변경 없이 전달되기 때문이다.
+작업 폴더로는 빈 임시 폴더를 지정하고 표준 입력은 닫는다.
+표준 출력은 UTF-8로 디코딩한다.
+표준 출력은 JSON이며, `status`가 `SUCCESS`이면 `response`가 작성된 글이다.
+이 인자 구성은 Windows의 CLI 1.6.3에서 호출하여 확인했다(2026-12-23 기준).
+
+```python
+import json
+import subprocess
+import tempfile
+
+CLI_MODELS = ("gemini-helium-high", "gemini-4-hydrogen-high")
+
+
+def write_with_cli(prompt: str, model: str) -> str:
+    # The request is one argument: an argument list passes its quotes and backslashes unchanged.
+    command = ["agy", "-p", prompt, "--output-format", "json", "--print-timeout", "180s", "--sandbox"]
+    with tempfile.TemporaryDirectory() as workspace:
+        done = subprocess.run(
+            [*command, "--model", model],
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+        )
+    answer = json.loads(done.stdout.decode("utf-8"))
+    if answer["status"] != "SUCCESS":
+        raise RuntimeError(answer["status"])
+    return answer["response"]
 ```
 
 ### 문체
