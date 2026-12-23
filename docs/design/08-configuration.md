@@ -59,7 +59,7 @@
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
 | `git.keep_branches` | true | false이면 run 종료 시 작업용 브랜치에 병합된 중간 브랜치를 삭제한다(05 문서 2절) |
-| `git.worktree_root` | 없음(프로젝트 폴더의 `.adw/worktree`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다. 저장소 안의 경로이면 그 디렉터리를 git 추적에서 제외한다(05 문서 2절) |
+| `git.worktree_root` | 없음(프로젝트 폴더의 `.adw/worktree`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다. 저장소 안의 경로이면 그 디렉터리를 git 추적에서 제외하고, 제외하지 못하면 경고한다(05 문서 2절) |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어. Director가 정하는 최종 검증 명령도 이 접두어로 시작해야 한다(03 문서 7절) |
 | `tools.command_timeout` | 600 | Worker 명령과 최종 검증 명령의 제한 시간(초) |
 | `tools.sandbox.kind` | `none` (도구를 담은 이미지를 준비한 뒤 `docker`로 전환) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
