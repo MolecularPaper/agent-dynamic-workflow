@@ -1,7 +1,8 @@
 """Allow-listed command execution inside a Worker worktree (no shell, argv only).
 
 Commands run either directly on the host or, with ``tools.sandbox.kind: docker``, in a throw-away
-container that sees only the worktree.
+container that sees only the worktree. ``run_program`` runs a program for the operator the same way (argv,
+a timeout that reaches what the program started), outside any worktree.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ _CONTAINER_WORKDIR = "/work"
 # Command output kept in memory: the head and the tail (the checks report uses the tail, the tool result the
 # head). A command that logs gigabytes does not grow the process, and the reader keeps draining the pipe.
 OUTPUT_KEEP = 512 * 1024
-_TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
+TIMEOUT_EXIT_CODE = 124  # the exit code reported for a command that ran out of time, as timeout(1) does
 _READ_CHUNK = 64 * 1024  # bytes read from a command's output at a time
 _PIPE_GRACE = 5  # seconds the output pipe of a finished command gets to reach EOF, and again to close
 _CONTAINER_HOME = "/tmp"  # HOME inside the container
@@ -36,6 +37,7 @@ _CONTAINER_ID_LENGTH = 12  # hex characters of the random part of a container's 
 _REMOVE_TIMEOUT = 30  # seconds ``docker rm -f`` may take
 
 CommandRunner = Callable[[list[str], Path, int], Awaitable[tuple[int, str]]]
+ProgramRunner = Callable[[list[str], int], Awaitable[tuple[int, str]]]  # ``run_program``
 
 
 def _is_allowed(argv: list[str], allowed: list[str]) -> bool:
@@ -77,10 +79,11 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Callable[[], Awaitable[None]] | None = None,
-                on_abort: Callable[[], None] | None = None) -> tuple[int, str]:
+                on_abort: Callable[[], None] | None = None, *, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """``env``: the command's environment (default: this process's without its credentials)."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=str(cwd) if cwd is not None else None, env=scrubbed_env(),
+            *argv, cwd=str(cwd) if cwd is not None else None, env=scrubbed_env() if env is None else env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,  # own process group, so a timeout reaches what wrappers (npm, go) start
         )
@@ -105,7 +108,7 @@ async def _exec(argv: list[str], cwd: Path | None, timeout: int, on_timeout: Cal
             reader.cancel()
             _abort(on_abort)
             raise
-        return _TIMEOUT_EXIT_CODE, f"timed out after {timeout}s"
+        return TIMEOUT_EXIT_CODE, f"timed out after {timeout}s"
     except BaseException:  # cancelled or interrupted: its own session no longer gets the terminal's Ctrl-C
         reader.cancel()
         try:
@@ -168,6 +171,14 @@ def _abort(on_abort: Callable[[], None] | None) -> None:
 async def run_argv(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
     """Run on the host, in ``cwd``, with secrets removed from the environment."""
     return await _exec(argv, cwd, timeout)
+
+
+async def run_program(argv: list[str], timeout: int) -> tuple[int, str]:
+    """Run a program of this machine for the operator, not for an agent (``claude update``, ``claude auth
+    status``): with this process's whole environment, as a provider starts its CLI, so that what the program
+    reports is what the provider will meet. Returns the exit code and the output; raises ``OSError`` when the
+    program cannot be started."""
+    return await _exec(argv, None, timeout, env=dict(os.environ))
 
 
 def docker_argv(cfg: SandboxConfig, argv: list[str], cwd: Path, name: str) -> list[str]:

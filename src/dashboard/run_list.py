@@ -66,10 +66,13 @@ class RunList:
         # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
         return run in await self.run_ids() or (await self._context.rt.view(run)).directive is not None
 
-    async def existing(self, request: web.Request) -> str:
-        """The run named in the request's path: 400 for a malformed id, 404 for an id that is not a run."""
-        run = request.match_info["run"]
+    async def require(self, run: str) -> str:
+        """``run`` when a request may name it: 400 for a malformed id, 404 for an id that is not a run."""
         if not await self._known_run(run):
             raise web.HTTPNotFound(text=error_text(f"목록에 없는 run입니다({run}). 목록을 새로고침한 뒤 다시 시도하세요."),
                                    content_type="application/json")
         return run
+
+    async def existing(self, request: web.Request) -> str:
+        """The run named in the request's path, refused as ``require`` refuses it."""
+        return await self.require(request.match_info["run"])

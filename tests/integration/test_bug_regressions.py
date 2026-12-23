@@ -92,7 +92,8 @@ async def test_a_turn_that_failed_on_transient_provider_errors_can_be_resumed(re
     await rt.idle()
     view = RunView(await messenger.history(run))
     error = view.of_type(MsgType.ERROR)[0]
-    assert "kept failing" in error.summary and error.payload["retryable"] is True
+    assert "kept failing" in error.payload["error"] and error.payload["retryable"] is True
+    assert "모델 서비스가 응답하지 않습니다" in error.summary  # told in the operator's words
     assert [m.envelope.type for m in view.unacked_actionable()] == [MsgType.WORK_ORDER]  # left for resume
     calls["n"] = 5  # the provider recovered
     assert await rt.resume(run) >= 1

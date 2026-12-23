@@ -21,6 +21,7 @@ from pathlib import Path
 
 from src.errors import SetupError
 from src.gitops import naming
+from src.problems import GIT_MISSING
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
 _LOG_LIMIT = 30  # commits `log` lists unless the caller asks for another number
 _GIT = "git"  # the executable every command is run with
+_FIRST_COMMIT_MESSAGE = "Initial empty commit"  # of the commit ``create_first_commit`` makes
 HEAD = "HEAD"  # the commit a working tree is on
 _MERGE_HEAD = "MERGE_HEAD"  # the commit being merged into a working tree while a merge is in progress
 
@@ -73,12 +75,12 @@ def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> 
     version = found if found is not None or not probe else git_version()
     if version is None:
         raise SetupError("git을 찾을 수 없거나 git --version이 응답하지 않습니다. git "
-                         f"{MIN_GIT[0]}.{MIN_GIT[1]} 이상을 설치하세요.")
+                         f"{MIN_GIT[0]}.{MIN_GIT[1]} 이상을 설치하세요.", problem=GIT_MISSING)
     if version[:2] < MIN_GIT:
         raise SetupError(f"설치된 git의 버전({'.'.join(map(str, version))})이 낮습니다. ADW는 브랜치를 병합할 때 "
                          f"git merge-tree --write-tree를 사용하므로 git {MIN_GIT[0]}.{MIN_GIT[1]} 이상이 필요합니다. "
                          "git을 업그레이드한 뒤 다시 시작하세요(Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && "
-                         "sudo apt-get update && sudo apt-get install git`).")
+                         "sudo apt-get update && sudo apt-get install git`).", problem=GIT_MISSING)
 
 
 @dataclass
@@ -130,6 +132,16 @@ class GitService:
     # ------------------------------------------------------------------ refs
     async def rev(self, ref: str) -> str:
         return await self.out("rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    async def has_commits(self) -> bool:
+        """Whether the checked-out branch has a commit (False right after ``git init``)."""
+        code, _, _ = await self.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
+        return code == 0
+
+    async def current_branch(self) -> str | None:
+        """The branch that is checked out in the repository; None on a detached HEAD."""
+        _, name, _ = await self.run("branch", "--show-current", check=False)
+        return name.strip() or None
 
     async def branch_exists(self, branch: str) -> bool:
         code, _, _ = await self.run("show-ref", "--verify", "--quiet", naming.branch_ref(branch), check=False)
@@ -404,6 +416,18 @@ class GitService:
         return (await self.run(*args, env=self.author_env(*author)))[1].strip()
 
     # ------------------------------------------------------------------ system commits
+    async def create_first_commit(self) -> str:
+        """Give a repository without a commit an empty first one and return it. The commit holds no file: it is
+        built from the empty tree, so files that are staged or lie in the folder stay as they are. A run
+        branches from a commit, so a repository right after ``git init`` cannot start one."""
+        async with self.lock:
+            if await self.has_commits():
+                raise GitError("the repository already has a commit", "the repository already has a commit")
+            tree = (await self.run("mktree", input_text=""))[1].strip()
+            commit = await self.out_env(RUNTIME_AUTHOR, "commit-tree", tree, "-m", _FIRST_COMMIT_MESSAGE)
+            await self.run("update-ref", "HEAD", commit)
+            return commit
+
     async def commit_file(self, branch: str, path: str, content: str, message: str) -> str:
         """Commit one file onto ``branch`` without a working tree (runtime system commit)."""
         async with self.lock:

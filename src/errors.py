@@ -2,4 +2,9 @@
 
 
 class SetupError(RuntimeError):
-    """A configuration or start-up problem the operator has to fix: reported as one line, never a traceback."""
+    """A configuration or start-up problem the operator has to fix: reported as one line, never a traceback.
+    ``problem`` names it (a code of ``src/problems.py``) when the application can offer a remedy for it."""
+
+    def __init__(self, message: str, *, problem: str | None = None):
+        super().__init__(message)
+        self.problem = problem

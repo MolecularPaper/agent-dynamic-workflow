@@ -46,7 +46,7 @@
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
 | `workflow.auto_resume` | true | 에이전트 실행 방식의 런타임이 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 전달한다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고 Discord에는 적용되지 않는다(06 문서 3절) |
 | `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
-| `workflow.max_handler_attempts` | 3 | 프로바이더 외의 사유(턴 한도, 도구 오류, 버그)로 실패한 메시지를 처리하는 총 시도 횟수(1 이상). 모두 소진하면 Worker의 부분 작업은 Leader에게 전달하고, 그 밖의 메시지는 배달 실패 목록에 남겨 운영자의 재전달을 기다린다 |
+| `workflow.max_handler_attempts` | 3 | 프로바이더 외의 사유(턴 한도, 도구 오류, 버그)로 실패한 메시지를 처리하는 총 시도 횟수(1 이상). 모두 소진하면 Worker의 부분 작업은 Leader에게 전달하고, 그 밖의 메시지는 배달 실패 목록에 남겨 운영자의 재전달을 기다린다. 운영자의 조치가 필요하다고 진단된 실패(Claude Code 버전, 로그인, 거부된 API 키)는 이 횟수와 관계없이 첫 실패에서 배달 실패로 남긴다(06 문서 6절) |
 | `workflow.handler_retry_seconds` | 30 | 실패한 메시지의 다음 시도까지 기다리는 시간(초, 0 이상) |
 | `workflow.review_limit_action` | `arbitrate` | 검토자의 FEEDBACK 횟수가 소진되었을 때의 처리. `arbitrate`: 상위자가 한 턴에 수락·수정 지시·재작업 중 하나로 결정한다. `accept`: 미해결 사항을 남기고 수락하며 ESCALATION으로 기록한다(이전 방식) |
 | `workflow.tool_repeat_limit` | 3 | 파일 변경 없이 동일한 도구 호출을 이 횟수보다 많이 반복하면 오류로 응답한다. 0이면 사용하지 않는다 |

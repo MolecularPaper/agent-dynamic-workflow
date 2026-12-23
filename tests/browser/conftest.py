@@ -81,9 +81,10 @@ def git_repo(path: Path) -> Path:
 
 
 class DesktopApp:
-    """A desktop-mode dashboard (no runtime until the page starts one) over two repositories."""
+    """A desktop-mode dashboard (no runtime until the page starts one) over two repositories. ``controller``
+    are further arguments of the ``AppController`` (the stand-in of a program it would run)."""
 
-    def __init__(self, tmp_path: Path):
+    def __init__(self, tmp_path: Path, **controller: Any):
         self.root = tmp_path
         self.alpha = git_repo(tmp_path / "alpha")
         self.bravo = git_repo(tmp_path / "bravo")
@@ -95,7 +96,7 @@ class DesktopApp:
         cfg.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
         self.ctl = AppController(state_path=tmp_path / "home/desktop.json",
                                  secrets=SecretStore(tmp_path / "home/secrets.yaml"),
-                                 messenger_factory=lambda cfg, mode: InMemoryMessenger())
+                                 messenger_factory=lambda cfg, mode: InMemoryMessenger(), **controller)
         self.server = DashboardServer(None, port=0, live=False, controller=self.ctl)
         self.ctl.server = self.server
         self.url = ""

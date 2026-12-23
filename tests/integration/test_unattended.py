@@ -150,6 +150,6 @@ async def test_a_provider_that_keeps_failing_recovers_without_a_manual_resume(re
     assert view.finished and len(pr.calls) == 1
     assert len(rt.errors) == 2 and all("kept failing" in e for e in rt.errors)  # each exhausted retry is recorded
     errors = view.of_type(MsgType.ERROR)
-    assert len(errors) == 2 and all(e.payload["retryable"] and "automatically" in e.summary for e in errors)
+    assert len(errors) == 2 and all(e.payload["retryable"] and "자동으로 다시 시도합니다" in e.summary for e in errors)
     retries = [e for e in view.of_type(MsgType.STATUS) if e.payload.get("kind") == "retry"]
     assert [(e.payload["provider"], e.payload["attempt"]) for e in retries] == [("fake", 1), ("fake", 2)]

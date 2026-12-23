@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from src.config import SandboxConfig
-from src.tools.shell import command_runner, docker_argv, run_argv, shell_tools
+from src.tools.shell import TIMEOUT_EXIT_CODE, command_runner, docker_argv, run_argv, run_program, shell_tools
 
 
 def fake_docker(tmp_path: Path, sleep: float = 0, rm_sleep: float = 0) -> Path:
@@ -253,3 +253,19 @@ async def test_a_failed_cleanup_does_not_replace_the_cancellation(tmp_path, monk
     task.cancel()
     with pytest.raises(asyncio.CancelledError):  # not OSError: the mailbox must still see a cancellation
         await task
+
+
+async def test_a_program_run_for_the_operator_sees_the_environment_its_provider_would(tmp_path, monkeypatch):
+    """``claude auth status`` must report what the provider's own start of the CLI will meet, credentials in
+    the environment included; a Worker command still gets the environment without them."""
+    import sys
+
+    monkeypatch.setenv("ADW_TEST_API_KEY", "value")
+    show = [sys.executable, "-c", "import os; print(os.environ.get('ADW_TEST_API_KEY'))"]
+    assert await run_program(show, 30) == (0, "value\n")
+    assert await run_argv(show, tmp_path, 30) == (0, "None\n")
+    assert (await run_program([sys.executable, "-c", "import sys; print('no'); sys.exit(3)"], 30)) == (3, "no\n")
+    code, output = await run_program([sys.executable, "-c", "import time; time.sleep(30)"], 1)
+    assert code == TIMEOUT_EXIT_CODE and "timed out" in output
+    with pytest.raises(OSError):
+        await run_program([str(tmp_path / "no-such-program")], 5)

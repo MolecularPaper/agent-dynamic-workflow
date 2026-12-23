@@ -3,7 +3,9 @@
 A failed message is never acked just because it failed. By the kind of failure, ``FailurePolicy`` retries the
 message, takes a provider or model out of the routing and moves its agents to another model, leaves the provider
 to a cooldown or a usage-limit pause (``pauses.py``), hands a Worker's unfinished work to its Leader, or keeps
-the message pending as a dead letter.
+the message pending as a dead letter. A failure that ``diagnose`` names as one only the operator can resolve
+(an outdated Claude Code, a missing login, a refused key) becomes a dead letter at once, with the diagnosis the
+dashboard offers remedies for.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from src.agents.executor import AgentError, ProviderExhausted, ProviderUnavailable, UsageLimitReached
+from src.diagnosis import AT_RUN, diagnose
 from src.domain.address import KIND_WORKER, LOG, RUNTIME, USER, is_kind
 from src.domain.envelope import Envelope, MsgType, StoredMessage
 from src.domain.work import HANDLER_ERROR, PROVIDER_ERROR, REASSIGN_STATUS, RunView
@@ -27,6 +30,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 _RETRY_NOTE_ERROR_CHARS = 400  # of the previous attempt's error quoted to a retried turn
 _ORG_NOTE_CHARS = 200  # of the note a model move leaves in the registry history and its commit
+# How the operator's summary of a diagnosed failure ends: what the runtime did with the message.
+_MOVED_TOLD = "에이전트를 다른 모델({model})로 옮겨 다시 시도합니다."
+_STOPPED_TOLD = ("다시 시도해도 결과가 같으므로 자동 재시도를 중단했습니다. 대시보드의 '조치 필요'에서 조치를 "
+                 "선택하세요.")
+_RETRY_TOLD = "메시지는 대기 상태로 남아 있으며 잠시 뒤 자동으로 다시 시도합니다."
+_RESUME_TOLD = "메시지는 대기 상태로 남아 있으며 `/adw resume` 명령으로 다시 시도할 수 있습니다."
+_PARTIAL_TOLD = "완료하지 못한 작업을 Leader에게 제출했습니다."
+_GAVE_UP_TOLD = ("여러 번 시도했지만 실패하여 자동 재시도를 중단했습니다. 대시보드에서 다시 배달하거나 `/adw resume` "
+                 "명령으로 다시 시도할 수 있습니다.")
 
 
 def retry_note(view: RunView, env: Envelope) -> str | None:
@@ -95,25 +107,38 @@ class FailurePolicy:
 
         1. The provider or model cannot serve this account at all (``ProviderExhausted``): it is taken out of
            the routing and its agents move to another model; the message is retried at once on the new model.
-           An agent that cannot move (the Management agents, or nothing else is eligible) waits like 2.
-        2. The provider keeps failing or named a wait (``TransientLLMError``): a wait of
+           An agent that cannot move (the Management agents, or nothing else is eligible) is stopped like 2.
+        2. Only the operator can resolve it (``Diagnosis.needs_operator``: an outdated or missing Claude Code,
+           a login, a refused key, a model the account cannot use): the message becomes a dead letter at once,
+           with the diagnosis. Repeating the call would repeat the failure and, for some, its cost.
+        3. The provider keeps failing or named a wait (``TransientLLMError``): a wait of
            ``workflow.failover_after_minutes`` or more blocks the model until then and moves its agents;
            otherwise the provider is parked for the wait it named or for the next cooldown step.
-        3. Anything else (the turn limit, a tool loop, a refusal, a failing git command, a bug): a fresh attempt
+        4. Anything else (the turn limit, a tool loop, a refusal, a failing git command, a bug): a fresh attempt
            after ``workflow.handler_retry_seconds``, ``workflow.max_handler_attempts`` in all. Then a Worker
            hands what it has to its Leader as unfinished work (whatever kept it from delivering), and any
-           other message becomes a dead letter: pending, visible, never retried on its own (``redeliver``)."""
+           other message becomes a dead letter: pending, visible, never retried on its own (``redeliver``).
+
+        The summary of a diagnosed failure is written for the operator, in Korean (it is what Discord and the
+        run's timeline show); any other failure keeps the error as it was raised."""
         env = stored.envelope
         wf = self.rt.cfg.workflow
         usage = exc.usage if isinstance(exc, AgentError) else None
+        found = diagnose(exc)
+        shown = found.describe(AT_RUN) if found is not None else None
 
-        async def report(note: str, **payload: Any) -> None:
+        async def report(note: str, told: str, **payload: Any) -> None:
+            """Post the ERROR record: ``told`` ends the operator's summary of a diagnosed failure, ``note`` the
+            summary of any other."""
+            summary = (f"{env.to}에서 {env.type} 메시지를 처리하지 못했습니다. {shown['title']}. {shown['cause']} {told}"
+                       if shown is not None else f"{env.to} failed while handling {env.type}: {exc}{note}")
             await self.rt.send(env.run, MsgType.ERROR, RUNTIME, USER, work_item=env.work_item, reply_to=env.id,
-                               summary=f"{env.to} failed while handling {env.type}: {exc}{note}",
-                               payload={"error": str(exc), **payload}, usage=usage)
+                               summary=summary, payload={"error": str(exc), **payload}, usage=usage)
 
+        scheduled = bool(wf.retry_backoff_minutes)
         waiting = (" (the message stays pending: retried automatically after a cooldown)"
-                   if wf.retry_backoff_minutes else " (the message stays pending: /adw resume retries it)")
+                   if scheduled else " (the message stays pending: /adw resume retries it)")
+        waiting_told = _RETRY_TOLD if scheduled else _RESUME_TOLD
         if isinstance(exc, ProviderExhausted):
             before = await self.model_of(env)
             what = f"model {exc.model}" if exc.scope == SCOPE_MODEL else f"provider {exc.provider}"
@@ -125,12 +150,14 @@ class FailurePolicy:
             after = await self.model_of(env)
             if after != before:
                 await report(f" ({what} was taken out of the routing; {env.to} now runs on {after} and the "
-                             "message is retried)", kind=PROVIDER_ERROR, retryable=True, moved_to=after)
+                             "message is retried)", _MOVED_TOLD.format(model=after),
+                             kind=PROVIDER_ERROR, retryable=True, moved_to=after)
                 self.rt.redispatch(stored, 0.0)
                 return True
-            await report(f" ({what} cannot be used and {env.to} has no other eligible model: fix the provider's "
-                         f"credentials or enable another provider){waiting}", kind=PROVIDER_ERROR, retryable=True)
-            await self.rt.provider_pauses.cooldown(env, exc)
+        if found is not None and found.needs_operator:
+            # counted like a failed attempt (HANDLER_ERROR) so that the run's history shows a dead letter
+            await report("", _STOPPED_TOLD, kind=HANDLER_ERROR, retryable=False, dead_letter=True,
+                         diagnosis=found.record())
             return True
         if isinstance(exc, ProviderUnavailable) or (isinstance(exc, AgentError)
                                                      and isinstance(exc.__cause__, TransientLLMError)):
@@ -148,11 +175,11 @@ class FailurePolicy:
                     env.run, f"{model or provider} asked to wait {hint / SECONDS_PER_MINUTE:.0f} minutes")
                 after = await self.model_of(env)
                 if after != before:
-                    await report(f" ({env.to} now runs on {after} and the message is retried)", kind=PROVIDER_ERROR,
-                                 retryable=True, moved_to=after)
+                    await report(f" ({env.to} now runs on {after} and the message is retried)",
+                                 _MOVED_TOLD.format(model=after), kind=PROVIDER_ERROR, retryable=True, moved_to=after)
                     self.rt.redispatch(stored, 0.0)
                     return True
-            await report(waiting, kind=PROVIDER_ERROR, retryable=True)
+            await report(waiting, waiting_told, kind=PROVIDER_ERROR, retryable=True)
             # The provider kept failing (429/5xx): the message is left unacked and the provider parked for the
             # wait it named or for a cooldown step (workflow.retry_backoff_minutes), after which it is
             # re-dispatched; with an empty schedule it waits for `resume`. The run does not stop for good.
@@ -161,7 +188,7 @@ class FailurePolicy:
         attempt = int((await self.rt.view(env.run)).failures().get(env.id, {}).get("attempts", 0)) + 1
         limit = wf.max_handler_attempts
         if attempt < limit:
-            await report(f" (attempt {attempt} of {limit}; the message stays pending and is retried)",
+            await report(f" (attempt {attempt} of {limit}; the message stays pending and is retried)", _RETRY_TOLD,
                          kind=HANDLER_ERROR, retryable=True, attempt=attempt)
             self.rt.redispatch(stored, wf.handler_retry_seconds)
             return True
@@ -175,9 +202,9 @@ class FailurePolicy:
                 log.exception("partial submission of %s for %s failed", env.to, env.id)
             else:
                 await report(f" (attempt {attempt} of {limit}; the unfinished work was submitted to the Leader)",
-                             kind=HANDLER_ERROR, retryable=False, attempt=attempt, partial=True)
+                             _PARTIAL_TOLD, kind=HANDLER_ERROR, retryable=False, attempt=attempt, partial=True)
                 return False
         await report(f" (attempt {attempt} of {limit}; it is not retried again: the message stays pending as "
                      "undeliverable until it is redelivered from the dashboard or with `/adw resume`)",
-                     kind=HANDLER_ERROR, retryable=False, attempt=attempt, dead_letter=True)
+                     _GAVE_UP_TOLD, kind=HANDLER_ERROR, retryable=False, attempt=attempt, dead_letter=True)
         return True

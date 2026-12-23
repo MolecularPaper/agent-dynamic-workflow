@@ -159,6 +159,14 @@
   .ask input[type=number] { width: 120px; }
   .alert { border-left: 4px solid var(--red); padding: 12px 14px; background: rgba(217, 45, 32, .06); }
   .alert h3 { margin-bottom: 8px; }
+  /* a diagnosed problem: what it is, why, and one button for each remedy the operator may choose */
+  .need { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .need > .grow { min-width: 240px; }
+  .need .what, .diag .what { font-weight: 600; }
+  .need .why { color: var(--fg); }
+  .msg.warn.need { background: rgba(245, 184, 0, .1); }
+  .diag { display: flex; flex-direction: column; gap: 8px; }
+  .diag + .diag { padding-top: 10px; border-top: 1px solid var(--line); }
   .tabs { display: flex; border-bottom: 1px solid var(--line); }
   .tabs button { border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; color: var(--muted); }
   .tabs button:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--fg); }
@@ -278,11 +286,15 @@
     paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달하여 기다리는 중이다."],
     paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스의 오류가 계속되어 다음 시도를 기다리는 중이다."],
     blocked: ["배달 실패로 정지", "fault", "에이전트가 처리하지 못한 메시지가 있어 멈췄다. '배달 실패' 목록의 원인을 해결한 뒤 재전달한다."],
+    // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
+    action_needed: ["조치 필요", "mandatory", "원인을 해결해야 계속할 수 있는 작업이 있다. 작업을 열어 '조치 필요'에 표시된 조치를 선택한다."],
     stalled: ["멈춤", "abnormal", "작업이 끝나지 않았는데 처리할 메시지가 없다."],
     finished: ["완료", "neutral", "작업이 끝났다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했다."],
     unknown: ["미로드", "off", "아직 내용을 읽지 않은 작업이다. 목록에서 선택하면 읽는다."],
   };
   const NOTICE_MS = 5000;  // how long a notice stays on screen
+  const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
+  const ORIGINAL_CHARS = 600;  // characters of an error's own text shown in a tooltip
   const S = { route: null, run: null, overview: null, detail: null, org: null, models: null, error: null,
               notice: null, typeFilter: "", search: "", drafts: {}, tab: null,
               md: {},  // Markdown input boxes on their preview tab: draft key -> { text, html } (html null until rendered)
@@ -295,6 +307,9 @@
               refresh: false,  // the next load() forces a messenger rescan of the run list first
               afterStart: false,  // a start requested on this page: the run screen opens once it is running
               auto: true,  // reload every 5 seconds
+              fix: null,  // the remedy being carried out ({id, code, run}): its button shows the progress, the others wait
+              failure: null,  // why the last remedy did not work; stays until it is dismissed or another remedy starts
+              newRun: null, base: null,  // new-run popup: what it offers (/api/new-run) and the base branch chosen in it
               layer: null, fresh: false };  // the open popup ({kind, ...}) and whether it was opened since the last render
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -307,6 +322,7 @@
   const short = (ts) => ts ? esc(ts.slice(5, 16).replace("T", " ")) : "";  // MM-DD HH:MM
   const clock = (ts) => ts ? esc(ts.slice(11, 19)) : "";  // HH:MM:SS
   const mark = (state) => (STATE_LABEL[state] || [state, "off"])[1];
+  const shownState = (r) => r.action_needed ? "action_needed" : r.state;
   const chip = (state, provider) => {
     const [label, cls, hint] = STATE_LABEL[state] || [state, "off"];
     return `<span class="chip ${cls}${hint ? " tip" : ""}"${tip(hint)}>${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`;
@@ -370,7 +386,7 @@
         S.afterStart = false;
         if (live) { history.replaceState(null, "", "#/runs"); parseRoute(); }
       }
-      if (!live) { S.overview = null; S.detail = null; dropModelResults(); if (S.layer && S.layer.kind === "start") S.layer = null; }
+      if (!live) { S.overview = null; S.detail = null; S.newRun = null; dropModelResults(); if (S.layer && S.layer.kind === "start") S.layer = null; }
       if (hasProject()) {
         // The address always names the screen on display, so that a later start or stop of the runtime does not
         // move the operator to another screen.
@@ -486,12 +502,24 @@
 
   // Conditions that need the operator, on every screen while they last.
   function renderBars() {
-    const a = S.app, bars = [];
+    const a = S.app, bars = [], problems = a.runtime.problems || [];
     if (a.config_error) bars.push(`설정 파일 오류: ${esc(a.config_error)}`);
-    if (a.runtime.error) bars.push(`런타임 시작 실패: ${esc(a.runtime.error)}`);
+    if (a.runtime.error && !problems.length) bars.push(`런타임 시작 실패: ${esc(a.runtime.error)}`);
     if (a.secrets_error) bars.push(`저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} <a href="#/settings/secrets">API 키·토큰</a>`);
-    return bars.map((b) => `<div class="msg err">${b}</div>`).join("");
+    // red: the runtime did not start; yellow: it runs, but a run would fail
+    return problems.map((g) => problemBar(g, g.blocking ? "런타임을 시작하지 못했습니다: " : "")).join("") +
+      bars.map((b) => `<div class="msg err">${b}</div>`).join("");
   }
+  // A diagnosed problem (src/diagnosis.py): its title, the cause in a sentence and one button for each remedy the
+  // operator may choose. The error's own text is a tooltip. `run` names the run whose stopped work a remedy is for.
+  const fixButtons = (g, run = "") => (g.actions || []).map((x, i) => {
+    const busy = !!S.fix && S.fix.id === x.id && S.fix.code === (g.code || "") && S.fix.run === run;
+    const cls = [i === 0 ? "primary" : "", busy ? "busy" : ""].filter(Boolean).join(" ");
+    return `<button class="${cls}" data-fix="${esc(x.id)}" data-code="${esc(g.code || "")}" data-run="${esc(run)}"${S.fix ? " disabled" : ""}${tip(x.tip)}>${esc(busy && x.busy ? x.busy : x.label)}</button>`;
+  }).join("");
+  const original = (g) => g.detail && g.detail !== g.cause ? g.detail.slice(0, ORIGINAL_CHARS) : "";
+  const problemBar = (g, lead = "") => `<div class="msg ${g.blocking ? "err" : "warn"} need"><div class="grow"><span class="what${original(g) ? " tip" : ""}"${tip(original(g))}>${esc(lead + g.title)}</span>
+      ${g.cause ? `<div class="why">${esc(g.cause)}</div>` : ""}</div>${fixButtons(g)}</div>`;
 
   function runtimePanel() {
     const a = S.app, o = S.overview, h = o && o.health;
@@ -534,9 +562,9 @@
   }
   function runItem(r) {
     const problems = (r.dead_letters || 0) + (r.errors || 0) + (r.checks_passed === false ? 1 : 0);
-    return `<a class="item t-${mark(r.state)}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
+    return `<a class="item t-${mark(shownState(r))}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
       <span class="ttl">${esc(r.title || r.run)}</span>
-      <span class="sub">${chip(r.state, r.paused_provider)}<span>${short(r.started_at)}</span>${problems ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
+      <span class="sub">${chip(shownState(r), r.paused_provider)}<span>${short(r.started_at)}</span>${problems && !r.action_needed ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
   }
   function renderRuns() {
     const o = S.overview; if (!o) return "";
@@ -555,7 +583,7 @@
     const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
                   `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : ""].filter(Boolean).join("\n");
     const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
-        <div class="meta">${chip(d.state, d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
+        <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
       <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
         <button data-action="resume" data-run="${esc(d.run)}"${tip("처리되지 않은 메시지를 에이전트에게 다시 전달하여 멈춘 작업을 이어서 진행한다.")}>재전달</button>
@@ -565,6 +593,12 @@
       <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}">${mdInput("answer-text", "답변", `${d.run}|${q.id}|answer-text`)}
         <label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
         <button class="primary" type="submit">답변</button></form></section>` : "";
+    // Stopped work with a diagnosed cause: one entry for each problem, with the messages it stopped and its remedies.
+    const stopped = (g) => g.messages.slice(0, STOPPED_SHOWN).map((m) => `<code${tip(`${when(m.ts)}\n작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${esc(m.to)}</code><span class="chip">${esc(m.type)}</span>`).join("") +
+      (g.messages.length > STOPPED_SHOWN ? `<span class="chip tip"${tip(g.messages.slice(STOPPED_SHOWN).map((m) => `${m.to} ${m.type}`).join("\n"))}>외 ${g.messages.length - STOPPED_SHOWN}건</span>` : "");
+    const need = (d.problems || []).length ? `<section class="ask"><h3>조치 필요</h3>` + d.problems.map((g) => `<div class="diag" data-problem="${esc(g.code)}"><div class="row"><span class="what">${esc(g.title)}</span>${stopped(g)}<span class="grow"></span>
+          ${original(g) ? `<span class="muted tip"${tip(original(g))}>오류 원문</span>` : ""}</div>
+        ${g.cause ? `<div>${esc(g.cause)}</div>` : ""}<div class="row">${fixButtons(g, d.run)}</div></div>`).join("") + "</section>" : "";
     const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("에이전트가 정해진 횟수만큼 시도했지만 처리하지 못한 메시지다. 자동으로는 다시 처리하지 않으므로 '마지막 오류'의 원인을 해결한 뒤 재전달을 누른다.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
       <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
       d.dead_letter_rows.map((m) => `<tr><td${tip(`작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
@@ -575,7 +609,7 @@
     const tab = tabs.some(([k]) => k === S.tab) ? S.tab : tabs[0][0];
     const bar = `<div class="tabs">${tabs.map(([k, l, n]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>`;
     const body = { report: tabReport, items: tabItems, messages: tabMessages, usage: tabUsage, records: tabRecords, instruction: tabInstruction, docs: tabDocs }[tab](d);
-    return `<div class="detail" data-run="${esc(d.run)}">${head}${question}${dead}<div>${bar}<div class="tabbody" style="padding-top:12px">${body}</div></div></div>`;
+    return `<div class="detail" data-run="${esc(d.run)}">${head}${question}${need}${dead}<div>${bar}<div class="tabbody" style="padding-top:12px">${body}</div></div></div>`;
   }
 
   function tabReport(d) {
@@ -872,10 +906,19 @@
     const o = S.overview; if (!o) return "";
     const providers = o.config.models.providers.map((p) => `${p.name} ${p.available ? "사용 가능" : "사용 불가"}`).join(", ");
     const info = `Management 모델 ${o.config.models.management_model} · 전략 ${o.config.models.strategy}\n예산 ${usd(o.config.workflow.budget_usd)}\n프로바이더 ${providers}`;
-    return `<h2><span class="tip"${tip(info)}>새 run</span></h2><form id="start-form" class="row">
+    // The base branch is chosen among the branches of the repository; nothing can be started until they are read,
+    // or while a problem (a repository without a commit) keeps every run from starting.
+    const n = S.newRun, branches = n ? n.branches : [], base = branches.includes(S.base) ? S.base : n && n.base_branch;
+    const blocked = !n || !!n.problem || !branches.length;
+    return `<h2><span class="tip"${tip(info)}>새 run</span></h2>${n && n.problem ? problemBar(n.problem) : ""}<form id="start-form" class="row">
         ${mdInput("start-instruction", "지시사항", "start-instruction", "data-focus")}
-        <label>기준 브랜치 <input id="start-base" value="main" size="16"></label><span class="grow"></span>
-        <button type="button" data-close>취소</button><button class="primary" type="submit">run 시작</button></form>`;
+        <label><span class="tip"${tip("작업의 출발점이 되는 브랜치다. 에이전트는 이 브랜치의 내용에서 작업을 시작하고, 결과를 병합해 달라는 요청(PR)도 이 브랜치로 보낸다.")}>기준 브랜치</span>
+          <select id="start-base">${branches.map((b) => `<option${b === base ? " selected" : ""}>${esc(b)}</option>`).join("")}</select></label><span class="grow"></span>
+        <button type="button" data-close>취소</button><button class="primary" type="submit"${blocked ? " disabled" : ""}>run 시작</button></form>`;
+  }
+  async function loadNewRun() {
+    try { S.newRun = await api("/api/new-run"); } catch (e) { S.error = e.message; }
+    render();
   }
   function openLayer(layer) { S.layer = layer; S.fresh = true; render(); }
   function closeLayer() {
@@ -893,7 +936,8 @@
     S.notice = text; clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => { if (S.notice === text) { S.notice = null; paint($("#toast"), renderToast()); } }, NOTICE_MS);
   }
-  const renderToast = () => (S.error ? `<div class="msg err" data-dismiss="error">${esc(S.error)}</div>` : "") +
+  const renderToast = () => (S.failure ? `<div class="msg err" data-dismiss="failure">${esc(S.failure)}</div>` : "") +
+    (S.error ? `<div class="msg err" data-dismiss="error">${esc(S.error)}</div>` : "") +
     (S.notice ? `<div class="msg ok" data-dismiss="notice">${esc(S.notice)}</div>` : "");
 
   // ------------------------------------------------------------------ tooltips
@@ -944,6 +988,27 @@
     S.notice = null; S.error = null;
     try { const r = await fn(); notify((message && message(r)) || `${label}: ${r.result || "완료"}`); await load(); }
     catch (e) { S.error = `${label} 실패: ${e.message}`; render(); }
+  }
+
+  // A remedy of a diagnosed problem. One that leads to a settings screen opens it. One the application carries out
+  // asks first when it changes something outside ADW, shows its progress on its button, and reports what it did; the
+  // reason of a remedy that did not work stays on screen until it is dismissed.
+  const remedies = () => [...((S.app && S.app.runtime.problems) || []), ...((S.detail && S.detail.problems) || []), S.newRun && S.newRun.problem]
+    .filter(Boolean).flatMap((g) => g.actions);
+  async function fix(id, code, run) {
+    const x = remedies().find((y) => y.id === id);
+    if (!x || S.fix) return;
+    if (x.href) { if (x.href.startsWith("#/")) { S.layer = null; location.hash = x.href; render(); } return; }  // a screen of this page only
+    const under = S.layer && S.layer.kind === "start" ? S.layer : null;  // the question takes the place of the new-run popup
+    const agreed = !x.confirm || await ask(x.confirm, x.label);
+    if (under) S.layer = under;
+    if (!agreed) { render(); return; }
+    S.fix = { id, code, run }; S.failure = null; S.notice = null; render();
+    try { notify((await api("/api/app/fix", { id, run: run || null, code: code || null })).result); }
+    catch (e) { S.failure = e.message; }
+    S.fix = null;
+    if (S.layer && S.layer.kind === "start") loadNewRun();  // a first commit gives the repository its first branch
+    await load();
   }
 
   function openProject(path) {
@@ -1019,7 +1084,8 @@
     "app-pick": pickFolder,
     "browse-up": () => browse(S.browse.parent),
     "browse-choose": () => openProject(S.browse.path),
-    "runs-new": () => { delete S.md["start-instruction"]; openLayer({ kind: "start" }); },  // opens on the write tab
+    // opens on the write tab, with the branches the repository has now
+    "runs-new": () => { delete S.md["start-instruction"]; S.newRun = null; S.base = null; openLayer({ kind: "start" }); loadNewRun(); },
     "org-history": () => openLayer({ kind: "history" }),
     "models-check": () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")),
     "models-sync": async () => {
@@ -1046,6 +1112,7 @@
       if (a === "cancel" && !(await ask(`run ${run}을(를) 취소합니까?`, "run 취소", true))) return;
       act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, el.dataset.message ? { message_id: el.dataset.message } : {}));
     }],
+    ["[data-fix]", (el) => fix(el.dataset.fix, el.dataset.code, el.dataset.run)],
     ["[data-prov-del]", (el) => { delete providers()[el.dataset.provDel]; render(); }],
     ["[data-secret-save]", (el) => { const name = el.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
       act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }],
@@ -1070,6 +1137,7 @@
     if (el.id === "rt-mode") S.modeChoice = el.value;
     else if (el.id === "auto") S.auto = el.checked;
     else if (el.id === "type-filter") { S.typeFilter = el.value; render(); }
+    else if (el.id === "start-base") S.base = el.value;
     else if (el.matches("[data-path]") && choice(el)) onField(el);
     else if (el.matches("select[data-prov]")) onProvider(el);
   });

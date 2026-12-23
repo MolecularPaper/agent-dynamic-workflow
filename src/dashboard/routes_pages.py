@@ -1,5 +1,5 @@
 """Read side of the dashboard's API: the page itself and the JSON its screens are drawn from (the overview of
-all runs, one run, the organization, the preview of a Markdown text).
+all runs, one run, the dialog of a new run, the organization, the preview of a Markdown text).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
@@ -128,6 +128,14 @@ class PageRoutes:
                                                  paused_for_limit=run in paused,
                                                  paused_provider=provider or None, paused_kind=kind,
                                                  paused_until=(health.get("paused_until") or {}).get(run)))
+
+    async def new_run(self, request: web.Request) -> web.Response:
+        """The branches a new run can start from and, for a repository without a commit, the problem that keeps
+        a run from starting."""
+        git = self._context.rt.git
+        has_commits = await git.has_commits()
+        branches = await git.list_branches("") if has_commits else []
+        return web.json_response(data.new_run(branches, await git.current_branch(), has_commits=has_commits))
 
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")

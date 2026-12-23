@@ -19,12 +19,16 @@ from pathlib import Path
 from typing import Any
 
 from src.config import CONFIG_PATH, AdwConfig
+from src.desktop.remedies import Remedies
+from src.diagnosis import AT_CHECK, AT_START, describe_unnamed, diagnose
 from src.errors import SetupError
 from src.explain import explain_read_failure
 from src.llm.optional import installed_sdks
 from src.paths import adw_home
+from src.preflight import login_warning, start_errors
 from src.project import init_project, is_git_root
 from src.secrets import SecretStore, load_config
+from src.tools.shell import ProgramRunner, run_program
 
 log = logging.getLogger(__name__)
 SERVE = "serve"  # mode: agents run in this process
@@ -51,10 +55,15 @@ def _directory(path: Path) -> Path:
 
 class AppController:
     def __init__(self, *, state_path: Path | None = None, secrets: SecretStore | None = None,
-                 messenger_factory: Callable[[AdwConfig, str], Any] | None = None):
+                 messenger_factory: Callable[[AdwConfig, str], Any] | None = None,
+                 programs: ProgramRunner = run_program, remedies: Remedies | None = None):
+        """``programs`` runs the programs of this machine the application asks (the ``claude`` CLI);
+        ``remedies`` carries out what the operator picks for a problem (default: with ``programs``)."""
         self.state_path = state_path or adw_home() / "desktop.json"
         self.secrets = secrets or SecretStore()
         self._messenger_factory = messenger_factory or self._discord_messenger
+        self._programs = programs
+        self.remedies = remedies or Remedies(self, programs=programs)
         self.project: Path | None = None
         self.auto_start = True
         self.mode = SERVE
@@ -69,6 +78,10 @@ class AppController:
         self._log_handler: Any = None
         self.state = STOPPED
         self.error: str | None = None
+        # What the page shows above every screen about the runtime: the problems the last start ended with
+        # (``blocking``) and the warnings of a runtime that runs. Each is ``Diagnosis.describe`` or
+        # ``describe_unnamed`` with ``blocking``.
+        self.problems: list[dict[str, Any]] = []
         self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
         self.created: list[str] = []  # files init_project created for the current project
         self._task: asyncio.Task | None = None
@@ -116,7 +129,7 @@ class AppController:
             "config_exists": config_exists, "config_ok": cfg_ok, "config_error": cfg_error,
             "created": self.created,
             "runtime": {"state": self.state, "mode": self.mode, "running": self.runtime is not None,
-                        "error": self.error},
+                        "error": self.error, "problems": self.problems},
             "auto_start": self.auto_start,
             "native_dialog": self.window is not None,
             "secrets_path": str(self.secrets.path), "secrets_error": self.secrets_error,
@@ -177,7 +190,7 @@ class AppController:
         async with self._lock:
             if self.runtime is not None or self.state == _STARTING:
                 return self.status()
-            self.state, self.error = _STARTING, None
+            self.state, self.error, self.problems = _STARTING, None, []
             self._task = asyncio.create_task(self._start())
         return self.status()
 
@@ -193,6 +206,11 @@ class AppController:
 
             disable_file(self._log_handler)
             self._log_handler = enable_file(cfg.log_file(self.project), cfg.logging.level)
+            if self.mode == SERVE:  # every problem of the start at once, not one per attempt
+                errors = start_errors(self.project, cfg)
+                if errors:
+                    self._failed(errors)
+                    return
             # The mode is part of the key: a file messenger built for observe mode is not exclusive (it never
             # takes the ledger lock) and one built for serve mode is, so a transport is only reused by the mode
             # it was built for.
@@ -213,9 +231,7 @@ class AppController:
             await self._close_quietly(messenger)
             raise
         except Exception as exc:  # noqa: BLE001 - shown in the app panel; the app itself stays up
-            self.state = _ERROR
-            self.error = str(exc) if isinstance(exc, SetupError) else _UNEXPECTED.format(kind=type(exc).__name__, detail=exc)
-            log.warning("runtime start failed: %s", self.error)
+            self._failed([exc])
             await self._close_quietly(messenger)
             return
         self.runtime, self.messenger = runtime, messenger
@@ -224,6 +240,47 @@ class AppController:
         self.save_state()
         if self.server is not None:
             self.server.attach(runtime, live=self.mode == SERVE)
+        await self.check_runtime()
+
+    def _failed(self, errors: list[Exception]) -> None:
+        """Record why the start ended: every error as a problem of the page, their texts as ``error``."""
+        texts = [str(exc) if isinstance(exc, SetupError) else _UNEXPECTED.format(kind=type(exc).__name__, detail=exc)
+                 for exc in errors]
+        self.state, self.error = _ERROR, " ".join(texts)
+        self.problems = [{**self._shown(exc, text, AT_START), "blocking": True}
+                         for exc, text in zip(errors, texts, strict=True)]
+        log.warning("runtime start failed: %s", self.error)
+
+    @staticmethod
+    def _shown(exc: BaseException, text: str, stage: str) -> dict[str, Any]:
+        found = diagnose(exc)
+        return found.describe(stage) if found is not None else describe_unnamed(text, stage)
+
+    def serving(self) -> bool:
+        """Whether agents run in this process (a runtime in serve mode)."""
+        return self.runtime is not None and self.mode == SERVE
+
+    def discord_token(self) -> str | None:
+        """The saved bot token of the project's Discord settings; None without a project or a token."""
+        if self.project is None:
+            return None
+        return load_config(self.project, self.secrets).messenger.discord.token()
+
+    async def fix(self, action: str, run: str | None = None, code: str | None = None) -> dict[str, Any]:
+        """Carry out the remedy the operator picked; ``result`` is the sentence the page shows."""
+        result = await self.remedies.apply(action, run, code)
+        return {"result": result, **self.status()}
+
+    async def check_runtime(self) -> dict[str, Any]:
+        """Look for what would fail the first model call of a serving runtime (no Claude Code login) and
+        show it as a warning; the runtime keeps running."""
+        runtime = self.runtime
+        if not self.serving():
+            return self.status()
+        warning = await login_warning(runtime.cfg, self._programs)
+        if self.runtime is runtime:  # not stopped or restarted meanwhile
+            self.problems = [{**warning.describe(AT_CHECK), "blocking": False}] if warning is not None else []
+        return self.status()
 
     @staticmethod
     async def _close_quietly(messenger) -> None:
@@ -255,7 +312,7 @@ class AppController:
                     log.warning("runtime stop: %s", exc)
                 if getattr(messenger, "reusable", False) and self._messenger_key is not None:
                     self._kept = (self._messenger_key, messenger)
-            self.state, self.error = STOPPED, None
+            self.state, self.error, self.problems = STOPPED, None, []
         return self.status()
 
     async def restart_runtime(self) -> dict[str, Any]:
