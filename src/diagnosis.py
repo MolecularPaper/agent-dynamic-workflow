@@ -99,7 +99,6 @@ class _Rule:
     causes: tuple[str, ...] = ()
     actions: tuple[Action, ...] = ()
     needs_operator: bool = True  # False: a later attempt may succeed on its own
-    retry_when: str = "문제를 직접 해결한 뒤에"  # when to press the retry button: the opening words of its tooltip
 
 
 @dataclass(frozen=True)
@@ -124,7 +123,7 @@ class Diagnosis:
         """What the page shows: ``title``, ``cause``, ``detail`` (the error itself) and ``actions``."""
         rule = _RULES[self.code]
         return {"code": self.code, "title": rule.title, "cause": _cause(rule, self.values, self.text),
-                "detail": self.text, "actions": [asdict(a) for a in (*rule.actions, *_closing(rule, stage))]}
+                "detail": self.text, "actions": [asdict(a) for a in (*rule.actions, *_closing(stage))]}
 
 
 def describe_record(record: Any, text: str = "", *, stage: str = AT_RUN) -> dict[str, Any] | None:
@@ -140,7 +139,7 @@ def describe_record(record: Any, text: str = "", *, stage: str = AT_RUN) -> dict
 def describe_unnamed(text: str, stage: str) -> dict[str, Any]:
     """What the page shows for a failure no rule names: its own text and the closing action of ``stage``."""
     return {"code": None, "title": text, "cause": "", "detail": "",
-            "actions": [asdict(a) for a in _closing(_UNNAMED, stage)]}
+            "actions": [asdict(a) for a in _closing(stage)]}
 
 
 def diagnose(exc: BaseException) -> Diagnosis | None:
@@ -196,9 +195,9 @@ def _cause(rule: _Rule, values: Mapping[str, str], text: str) -> str:
     return text
 
 
-def _closing(rule: _Rule, stage: str) -> tuple[Action, ...]:
+def _closing(stage: str) -> tuple[Action, ...]:
     if stage == AT_RUN:
-        return (Action(RETRY, "다시 시도", f"{rule.retry_when} 누르면 멈춘 작업을 다시 시도합니다."),)
+        return (Action(RETRY, "다시 시도", "멈춘 작업을 다시 시도합니다."),)
     if stage == AT_START:
         return (Action(RESTART, "다시 시작", "런타임을 다시 시작합니다."),)
     if stage == AT_CHECK:
@@ -210,67 +209,58 @@ def _settings(group: str, label: str, tip: str) -> Action:
     return Action(f"settings_{group}", label, tip, href=f"#/settings/{group}")
 
 
-_SECRETS = _settings("secrets", "API 키·토큰 설정 열기",
-                     "키나 토큰을 새로 저장할 수 있도록 설정의 'API 키·토큰' 화면을 엽니다.")
-_MODELS = _settings("models", "모델 설정 열기",
-                    "Management 모델이나 모델을 제공하는 서비스를 변경할 수 있도록 설정의 모델 화면을 엽니다.")
-_CHANGE_MODEL = _settings("models", "모델 변경", "Management 모델을 다른 모델로 변경할 수 있도록 설정의 모델 화면을 엽니다.")
-_MESSENGER = _settings("messenger", "메신저 설정 열기",
-                       "Discord 서버 id를 확인하거나 변경할 수 있도록 설정의 메신저 화면을 엽니다.")
-_TOOLS = _settings("tools", "도구 설정 열기",
-                   "명령의 실행 위치나 docker 프로그램의 경로를 변경할 수 있도록 설정의 도구 화면을 엽니다.")
+_SECRETS = _settings("secrets", "API 키·토큰 설정 열기", "설정의 'API 키·토큰' 화면을 엽니다.")
+_MODELS = _settings("models", "모델 설정 열기", "설정의 모델 화면을 엽니다.")
+_CHANGE_MODEL = _settings("models", "모델 변경", "설정의 모델 화면을 엽니다.")
+_MESSENGER = _settings("messenger", "메신저 설정 열기", "설정의 메신저 화면을 엽니다.")
+_TOOLS = _settings("tools", "도구 설정 열기", "설정의 도구 화면을 엽니다.")
 _UPDATE = Action(
-    CLAUDE_UPDATE, "Claude Code 업데이트", "이 PC에서 claude update 명령을 실행하고, 끝나면 멈춘 작업을 다시 시도합니다.",
+    CLAUDE_UPDATE, "Claude Code 업데이트", "Claude Code를 업데이트한 뒤 작업을 다시 시도합니다.",
     confirm="이 PC의 Claude Code를 최신 버전으로 업데이트합니다.\n업데이트가 끝나면 멈춘 작업을 다시 시도합니다.",
     busy="업데이트하는 중")
 _ENABLE_INTENT = Action(
-    DISCORD_ENABLE_INTENT, "권한 켜기",
-    "저장된 봇 토큰으로 Discord에 요청하여 Message Content Intent를 켜고, 끝나면 런타임을 다시 시작합니다.",
+    DISCORD_ENABLE_INTENT, "권한 켜기", "Message Content Intent를 켜고 런타임을 재시작합니다.",
     confirm="Discord에 이 봇의 Message Content Intent를 켜도록 요청합니다.\n끝나면 런타임을 다시 시작합니다.",
     busy="권한을 켜는 중")
 _FIRST_COMMIT = Action(
     GIT_FIRST_COMMIT, "첫 커밋 만들기", "파일을 변경하지 않는 빈 커밋을 하나 만듭니다.",
     confirm="이 저장소에 빈 커밋을 하나 만듭니다. 파일은 변경하지 않습니다.", busy="커밋을 만드는 중")
-_CLAUDE_INSTALL = Action(OPEN_CLAUDE_INSTALL, "설치 안내 열기", "기본 브라우저에서 Claude Code 설치 안내 페이지를 엽니다.")
-_DISCORD_PORTAL = Action(
-    OPEN_DISCORD_PORTAL, "Discord 개발자 포털 열기",
-    "봇 토큰을 다시 발급받거나 Message Content Intent를 직접 켤 수 있도록 기본 브라우저에서 Discord 개발자 포털을 엽니다.")
-_GIT_DOWNLOAD = Action(OPEN_GIT_DOWNLOAD, "Git 설치 페이지 열기", "기본 브라우저에서 Git 설치 페이지를 엽니다.")
+_CLAUDE_INSTALL = Action(OPEN_CLAUDE_INSTALL, "설치 안내 열기", "Claude Code 설치 안내 페이지를 엽니다.")
+_DISCORD_PORTAL = Action(OPEN_DISCORD_PORTAL, "Discord 개발자 포털 열기", "Discord 개발자 포털을 엽니다.")
+_GIT_DOWNLOAD = Action(OPEN_GIT_DOWNLOAD, "Git 설치 페이지 열기", "Git 설치 페이지를 엽니다.")
 
-_UNNAMED = _Rule("")  # stands for a failure no rule names: only the closing action of its stage
 _RULES: dict[str, _Rule] = {
     CLAUDE_CODE_OUTDATED: _Rule(
         "Claude Code 버전이 낮습니다",
         ("이 PC에 설치된 Claude Code는 {installed}입니다. 이 모델을 사용하려면 {required} 이상이 필요합니다.",
          "이 PC에 설치된 Claude Code가 이 모델을 지원하지 않습니다. 더 높은 버전이 필요합니다."),
-        (_UPDATE, _CHANGE_MODEL), retry_when="Claude Code를 직접 업데이트한 뒤에"),
+        (_UPDATE, _CHANGE_MODEL)),
     CLAUDE_CODE_BELOW_POLICY: _Rule(
         "Claude Code 버전이 조직의 최소 버전보다 낮습니다",
         ("이 PC에 설치된 Claude Code는 {installed}입니다. 소속 조직의 정책은 {required} 이상을 요구합니다.",
          "이 PC에 설치된 Claude Code가 소속 조직의 정책이 요구하는 최소 버전보다 낮습니다."),
-        (_UPDATE,), retry_when="Claude Code를 직접 업데이트한 뒤에"),
+        (_UPDATE,)),
     CLAUDE_CODE_MISSING: _Rule(
         "Claude Code를 찾을 수 없습니다",
         ("이 PC에서 claude 프로그램을 찾지 못했습니다. Claude Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 "
          "화면에서 'claude CLI 경로'에 프로그램의 위치를 적으세요.",),
-        (_CLAUDE_INSTALL, _MODELS), retry_when="Claude Code를 설치한 뒤에"),
+        (_CLAUDE_INSTALL, _MODELS)),
     CLAUDE_CODE_LOGIN: _Rule(
         "Claude Code 로그인이 필요합니다",
         ("Claude Code에 로그인되어 있지 않거나 로그인이 만료되어 에이전트가 모델을 호출하지 못합니다. 명령 프롬프트에서 "
-         "claude auth login을 실행해 로그인하세요.",),
-        retry_when="로그인한 뒤에"),
+         "claude auth login을 실행해 로그인하세요.",)),
     MODEL_UNAVAILABLE: _Rule(
         "선택한 모델을 사용할 수 없습니다",
         ("이 계정으로는 모델({model})을 사용할 수 없습니다. 모델 이름이 잘못되었거나 계정에 사용 권한이 없을 때 발생합니다.",
          "이 계정으로는 선택한 모델을 사용할 수 없습니다. 모델 이름이 잘못되었거나 계정에 사용 권한이 없을 때 발생합니다."),
-        (_CHANGE_MODEL,), retry_when="계정의 사용 권한을 확인한 뒤에"),
+        (_CHANGE_MODEL,)),
     PROVIDER_REJECTED: _Rule(
         "모델 서비스가 API 키나 계정을 거부했습니다",
         ("모델 서비스({provider})가 요청을 거부했습니다. API 키가 잘못되었거나 만료되었을 때, 또는 계정의 크레딧이 "
          "소진되었을 때 발생합니다.",
          "모델 서비스가 요청을 거부했습니다. API 키가 잘못되었거나 만료되었을 때, 또는 계정의 크레딧이 소진되었을 때 "
          "발생합니다."),
-        (_SECRETS,), retry_when="API 키를 다시 저장하거나 크레딧을 충전한 뒤에"),
+        (_SECRETS,)),
     PROVIDER_BUSY: _Rule(
         "모델 서비스가 응답하지 않습니다",
         ("서버 과부하나 네트워크 문제로 모델 호출이 여러 번 실패했습니다.",),
