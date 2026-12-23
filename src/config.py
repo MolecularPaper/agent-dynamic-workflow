@@ -24,11 +24,12 @@ from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_FAKE,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from src.paths import adw_home, claude_cli
+from src.paths import adw_home, claude_cli, codex_cli
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +40,11 @@ _WORKTREE_ROOT = ".adw/worktree"  # where Worker worktrees are created unless gi
 
 class ProviderConfig(BaseModel):
     # claude_code: Claude through the Claude Code CLI login (e.g. a Pro/Max subscription) instead of an API key
-    kind: Literal["anthropic", "claude_code", "openai_compat", "gemini", "fake"]
+    # codex: the models of the Codex CLI through its login (e.g. a ChatGPT plan)
+    kind: Literal["anthropic", "claude_code", "codex", "openai_compat", "gemini", "fake"]
     api_key_env: str | None = None
     base_url: str | None = None
-    cli_path: str | None = None  # claude_code: the `claude` executable (default: found on PATH)
+    cli_path: str | None = None  # claude_code, codex: the CLI executable (default: found on PATH)
     # OpenAI reasoning models require max_completion_tokens; many compatible servers only accept max_tokens.
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_completion_tokens"
     # false takes the provider out of the organization without removing its entry (the three default providers
@@ -59,6 +61,8 @@ class ProviderConfig(BaseModel):
             return True
         if self.kind == KIND_CLAUDE_CODE:
             return claude_cli(self.cli_path) is not None
+        if self.kind == KIND_CODEX:
+            return codex_cli(self.cli_path) is not None
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())

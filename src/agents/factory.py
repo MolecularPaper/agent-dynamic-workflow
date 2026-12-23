@@ -16,6 +16,7 @@ from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
     AgentLoopProvider,
@@ -61,6 +62,10 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
             from src.llm.claude_code_provider import ClaudeCodeProvider
 
             providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
+        elif pc.kind == KIND_CODEX:
+            from src.llm.codex_provider import CodexProvider
+
+            providers[name] = CodexProvider(cli_path=pc.cli_path)
         elif pc.kind == KIND_OPENAI_COMPAT:
             from src.llm.openai_compat_provider import OpenAICompatProvider
 
@@ -83,7 +88,7 @@ def require_management_provider(cfg: AdwConfig, providers: Collection[str]) -> N
     entry = cfg.models.providers.get(ANTHROPIC_PROVIDER)
     if entry is not None and entry.enabled and entry.kind == KIND_CLAUDE_CODE:
         raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 claude 프로그램을 찾을 수 없습니다. Claude "
-                         "Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 화면에서 'claude CLI 경로'에 프로그램의 "
+                         "Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 화면에서 'CLI 경로'에 프로그램의 "
                          "위치를 적으세요.", problem=CLAUDE_CODE_MISSING)
     raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 "
                      "'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 "

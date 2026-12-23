@@ -629,6 +629,18 @@ def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
         validate_config({"messenger": {"discord": {"category": "c" * 101}}})
 
 
+def test_the_key_variable_name_is_checked_only_for_the_kinds_that_read_a_key():
+    unused = "not a variable name"
+    logins = {"anthropic": {"kind": "claude_code", "api_key_env": unused},
+              "codex": {"kind": "codex", "api_key_env": unused}}
+    cfg = validate_config({"models": {"providers": logins}})  # a CLI login reads no key: the name is not checked
+    assert cfg.models.providers["codex"].kind == "codex"
+    keyed = {"local": {"kind": "openai_compat", "api_key_env": unused, "base_url": "http://localhost:1/v1"}}
+    with pytest.raises(ConfigInvalid) as refused:
+        validate_config({"models": {"providers": keyed}})
+    assert [e["loc"] for e in refused.value.errors] == ["models.providers.local.api_key_env"]
+
+
 async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_messages_is_stalled(repo):
     """The states the second test run had no name for: it showed "in progress" for runs that could not move."""
     async with _Server(repo, live=True) as s:

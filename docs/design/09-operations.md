@@ -10,6 +10,7 @@
 | uv(권장) 또는 pip | 의존성 설치. 워크플로(`claude-code-review.yml`, `desktop-build.yml`)와 로컬 검증은 `uv sync --frozen`으로 `uv.lock`을 고정한다 |
 | Docker(선택) | `tools.sandbox.kind: docker`일 때만(07 문서 1절) |
 | `claude` CLI(선택) | `models.providers.anthropic.kind: claude_code`일 때만(08 문서 5절) |
+| `codex` CLI(선택) | kind가 `codex`인 프로바이더를 사용할 때만(08 문서 6절) |
 
 ```bash
 uv sync                      # 또는 pip install -e .   (PyPI 배포는 없다. 소스 설치만 지원한다)
@@ -242,8 +243,8 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
   목록을 기다리는 동안 런타임이 정지되었거나 다른 런타임으로 교체되었으면 파일을 기록하지 않고 409로 응답한다.
   파일을 다시 기록하면 손으로 적은 주석은 남지 않으므로 페이지가 실행 전에 확인을 받는다.
   추가한 모델은 런타임을 재시작한 뒤 카탈로그에 미평가로 나타나며, 운영자가 점수와 가격을 입력해야 배정 대상이 된다(04 문서 3절).
-  모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API로 조회하며 LLM 추론은 호출하지 않는다.
-  Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고, Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
+  모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API, Codex 프로바이더의 `codex app-server`(`model/list`)로 조회하며 LLM 추론은 호출하지 않는다.
+  Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고 Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
 
 동작 원리: 대시보드는 run 목록의 짧은 캐시와 개요 행 캐시(메시지 수·마지막 메시지 id가 같으면 재계산하지 않음) 외에 자체 상태를 갖지 않는다. 작업 항목 상태는 이력을 한 번 순회하여 계산하므로(`RunView.latest_states`) 5,000개 메시지의 run 5개에서 개요 응답이 약 1.8초에서 0.16초로 줄었다(성능 감사 2026-09-30). run 목록(`list_runs`, Discord에서는 runs 포럼의 아카이브 스레드까지 읽는 REST 호출)은 30초 동안 캐시하고 '새로고침' 버튼(`POST /api/runs/refresh`, JSON 본문 필요)으로 강제 갱신하되 5초에 한 번을 넘지 않는다. run 목록은 GET 요청으로 강제 갱신할 수 없고, 존재하지 않는 run id는 길드 전체 스캔(`load_run`) 전에 404로 거부한다. 다만 이 프로세스가 아직 적재하지 않은 실제 run의 상세 조회(`GET /api/runs/<run>`)는 그 run의 이력을 처음 한 번 내려받으므로, 브라우저가 다른 사이트에서 보낸 요청임을 표시한 `/api/` 요청(`Sec-Fetch-Site: cross-site`·`same-site`. `no-cors` GET에는 `Origin` 헤더가 없어 이 값으로만 구분할 수 있다)은 403으로 거부한다. 대시보드 페이지 자신의 요청은 `same-origin`이고, curl처럼 이 헤더가 없는 클라이언트는 그대로 동작한다(출처: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site ). 모든 화면은 요청 시점에 메신저 이력(`RunView`)·레지스트리·카탈로그에서 도출하고, 조치는 `Runtime.start_run/answer/cancel`을 호출해 메신저에 게시한다. 따라서 Discord의 `/adw` 명령과 결과가 같고, 이력에도 같은 형태로 남는다(요청자는 `dashboard`로 기록된다). Discord에서는 이 프로세스가 열지 않은 run의 상태를 알 수 없으므로 run 목록에 "미로드"로 표시되고, 상세를 열면 그때 이력을 내려받는다.
 

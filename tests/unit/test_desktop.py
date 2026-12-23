@@ -123,7 +123,9 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         assert groups["messenger.file.mirror"] == ("messenger", "메신저") and groups["tools.sandbox"] == ("tools", "도구")
         providers = fields["models.providers"]
         assert providers["type"] == "providers" and set(providers["fixed"]) == {"anthropic", "openai", "gemini"}
-        assert "fake" not in next(f for f in providers["fields"] if f["path"] == "kind")["choices"]
+        kinds = next(f for f in providers["fields"] if f["path"] == "kind")["choices"]
+        assert "fake" not in kinds and "codex" in kinds
+        assert providers["login_kinds"] == ["claude_code", "codex"]  # the page gives these no API key variable
         assert "sk-" not in res.text
 
         # Large ids arrive as strings (JavaScript numbers round above 2^53) and are read back as ints.
