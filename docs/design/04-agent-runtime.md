@@ -40,6 +40,18 @@
   둘째 차단 장치로 sandbox는 `read-only`, `approvalPolicy`는 `never`로 지정하고 도구 호출이 아닌 서버의 요청(명령 실행 승인, 파일 변경 승인 등)은 모두 거절한다.
   2026-12-23에 Linux에서 codex-cli 0.180.0을 로컬 모의 모델 API에 연결하여 실행했고 모델 요청에 ADW의 도구만 전달되었으며 모델이 `shell`과 `apply_patch`를 호출하면 `unsupported call`이 응답됨을 확인했다.
   실제 ChatGPT 계정의 모델과 Windows에서는 확인하지 않았다.
+  `codex app-server` 프로세스는 `$ADW_HOME/codex`(`src/paths.py`의 `codex_working_dir`)에서 시작한다.
+  이 디렉터리가 없으면 소유자 전용 권한(0700)으로 생성한다.
+  Codex CLI는 실행 디렉터리와 그 상위 디렉터리의 설정(`.codex`, `AGENTS.md`)을 읽는다.
+  대상 프로젝트의 설정은 운영자의 설정이 아니다.
+  임시 디렉터리(Linux와 macOS의 `/tmp`)에는 같은 PC의 모든 계정이 파일을 생성할 수 있다.
+  그래서 대상 프로젝트의 디렉터리와 임시 디렉터리를 실행 디렉터리로 사용하지 않는다.
+  2026-12-23에 Linux에서 codex-cli 0.180.0을 로컬 모의 모델 API에 연결하여 실행한 결과는 다음과 같다.
+  격리하지 않은 thread는 실행 디렉터리의 `AGENTS.md`를 모델에 전달했다.
+  격리하지 않은 thread는 상위 디렉터리에 `.git`이 있으면 상위 디렉터리의 `AGENTS.md`도 모델에 전달했다.
+  격리하지 않은 thread는 신뢰하는 프로젝트로 등록한 디렉터리에서 `.codex/config.toml`에 적힌 MCP 서버의 명령을 실행했다.
+  격리한 thread(ADW가 시작하는 방식)는 같은 조건에서 `AGENTS.md`를 모델에 전달하지 않았고 MCP 서버의 명령을 실행하지 않았다.
+  따라서 실행 디렉터리의 지정은 격리 필드가 동작하지 않는 CLI 버전에 대비한 조치다.
 - Codex의 턴 한도: app-server에는 턴 한도 옵션이 없다.
   어댑터가 모델 응답 수를 센다.
   모델 응답마다 `thread/tokenUsage/updated` 알림이 한 번 온다.
