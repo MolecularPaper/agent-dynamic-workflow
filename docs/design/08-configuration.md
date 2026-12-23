@@ -42,7 +42,7 @@
 | `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도. 0이면 해당 한도를 적용하지 않는다(03 문서 5절) |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
-| `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값) |
+| `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값). 청구되는 비용만 집계하며 Claude Code 로그인(구독)으로 실행한 턴의 비용은 제외한다(07 문서 2절) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
 | `workflow.auto_resume` | true | 에이전트 실행 방식의 런타임이 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 전달한다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고 Discord에는 적용되지 않는다(06 문서 3절) |
 | `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
@@ -107,5 +107,8 @@ models:
 ```
 - 설치: `uv sync --extra claude-code`(또는 `pip install -e .[claude-code]`), 그리고 `claude` CLI 로그인. extras 표는 09 문서 1절에 있다.
 - 사용량은 Claude·Claude Code 전체 사용과 한도를 공유한다. 한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
-- `workflow.budget_usd`는 Claude Code가 보고하는 정가 추정 비용으로 계산된다(구독에서는 실제 청구액이 아니다).
+- run의 비용에는 Claude Code가 보고하는 정가 추정 비용을 기록한다(구독에서는 실제 청구액이 아니다).
+  이 금액은 `workflow.budget_usd`에 집계하지 않으므로, 구독 로그인만 사용하는 run은 예산으로 멈추지 않는다(사용자 결정, 2026-12-23).
+  Claude Code가 API 키로 인증한 세션(`ANTHROPIC_API_KEY` 환경 변수, `apiKeyHelper`, Console 계정 로그인이 만든 키)은 토큰 단위로 청구되므로 예산에 집계한다.
+  판정 방법과 구별하지 못하는 경우는 07 문서 2절에 있다.
 - 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처: [Claude Agent SDK 개요 문서](https://code.claude.com/docs/en/agent-sdk/overview)). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다.
