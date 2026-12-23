@@ -27,8 +27,10 @@ from src.dashboard.settings import json_safe
 from src.errors import SetupError
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
+    CLI_LOGIN_KINDS,
     KIND_ANTHROPIC,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_FAKE,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
@@ -306,8 +308,9 @@ def test_the_named_kinds_are_the_values_the_configuration_accepts():
     def allowed(model: type, field: str) -> set[str]:
         return set(get_args(model.model_fields[field].annotation))
 
-    assert allowed(ProviderConfig, "kind") == {KIND_ANTHROPIC, KIND_CLAUDE_CODE, KIND_OPENAI_COMPAT, KIND_GEMINI,
-                                               KIND_FAKE}
+    assert allowed(ProviderConfig, "kind") == {KIND_ANTHROPIC, KIND_CLAUDE_CODE, KIND_CODEX, KIND_OPENAI_COMPAT,
+                                               KIND_GEMINI, KIND_FAKE}
+    assert CLI_LOGIN_KINDS == {KIND_CLAUDE_CODE, KIND_CODEX}
     assert allowed(SandboxConfig, "kind") == {SANDBOX_NONE, SANDBOX_DOCKER}
     assert allowed(MessengerConfig, "type") == {MESSENGER_DISCORD, MESSENGER_MEMORY, MESSENGER_FILE}
     assert SandboxConfig().kind == SANDBOX_NONE and MessengerConfig().type == MESSENGER_DISCORD
