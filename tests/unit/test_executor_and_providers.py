@@ -38,6 +38,12 @@ async def test_executor_retries_invalid_submission_and_reports_cost():
     assert usage.input_tokens == 2000 and usage.usd == pytest.approx((2000 * 1 + 400 * 2) / 1e6)
 
 
+async def test_the_cost_of_a_provider_called_with_an_api_key_is_billed_in_full():
+    ex = AgentExecutor({"fake": FakeProvider(lambda req, step: [("submit", {"verdict": "APPROVE", "comments": ""})])}, CAT)
+    _, usage = await ex.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert usage.usd > 0 and usage.subscription_usd == 0 and usage.billed_usd == usage.usd
+
+
 async def test_executor_nudges_text_only_answers_and_enforces_check():
     calls = []
 
