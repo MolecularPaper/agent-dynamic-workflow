@@ -17,7 +17,14 @@ from typing import Any
 
 from src.agents.executor import ProviderExhausted, ProviderUnavailable
 from src.errors import SetupError
-from src.llm.base import SCOPE_MODEL, LLMError, ProviderExhaustedError, TransientLLMError
+from src.llm.base import (
+    SCOPE_MODEL,
+    LLMError,
+    ProviderExhaustedError,
+    RefusalError,
+    TransientLLMError,
+    TurnLimitError,
+)
 from src.problems import (
     CLAUDE_CODE_BELOW_POLICY,
     CLAUDE_CODE_LOGIN,
@@ -64,6 +71,9 @@ _VALUE_CHARS = 80  # of a value kept in a record
 
 _CAUSE_DEPTH = 8  # exceptions of a ``__cause__`` chain that are read
 _CLI_NOT_FOUND = "CLINotFoundError"  # claude-agent-sdk's error for a missing CLI (an optional package: by name)
+# How a turn of the agent itself ended, not a failed model call. The Claude Code provider words a session that
+# ran out of turns from the session's result, which may hold what the agent wrote last.
+_TURN_OUTCOMES = (TurnLimitError, RefusalError)
 _VERSION = r"\d+(?:\.\d+){1,3}"
 _MODEL_ID = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]*"
 
@@ -144,7 +154,8 @@ def diagnose(exc: BaseException) -> Diagnosis | None:
         return Diagnosis(CLAUDE_CODE_MISSING, text=text)
     named = {key: value for key in (MODEL, PROVIDER) if (value := _attribute(chain, key))}
     # only what a provider reported is matched: the text of an agent's own work never names a problem
-    reported = [str(error) for error in chain if isinstance(error, LLMError)]
+    reported = [str(error) for error in chain
+                if isinstance(error, LLMError) and not isinstance(error, _TURN_OUTCOMES)]
     for code, pattern in _TEXT_RULES:
         for message in reported:
             if found := pattern.search(message):
