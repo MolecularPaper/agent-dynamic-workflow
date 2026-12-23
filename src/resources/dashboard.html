@@ -281,16 +281,16 @@
   // what the operator does about it.
   const STATE_LABEL = {
     in_progress: ["진행 중", "normal", "에이전트가 작업을 처리하고 있습니다."],
-    waiting_answer: ["답변 대기", "mandatory", "에이전트의 질문에 답변해야 계속됩니다."],
+    waiting_answer: ["답변 대기", "mandatory", "에이전트의 질문에 답변해야 작업이 계속됩니다."],
     paused_budget: ["예산 승인 대기", "mandatory", "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."],
     paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달했습니다."],
-    paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스 오류로 다음 시도를 기다립니다."],
+    paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스 오류로 다음 재시도까지 대기 중입니다."],
     blocked: ["배달 실패로 정지", "fault", "에이전트가 메시지 처리에 실패하여 작업이 중단되었습니다."],
     // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
     action_needed: ["조치 필요", "mandatory", "확인이 필요한 작업이 있습니다."],
     stalled: ["멈춤", "abnormal", "처리할 메시지가 없어 작업이 중단되었습니다.\n작업을 취소하고 새로 시작해주세요."],
-    finished: ["완료", "neutral", "작업이 끝났습니다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했습니다."],
-    unknown: ["미로드", "off", "목록에서 선택하면 내용을 읽습니다."],
+    finished: ["완료", "neutral", "작업이 완료되었습니다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했습니다."],
+    unknown: ["미로드", "off", "목록에서 선택하면 내용을 불러옵니다."],
   };
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
@@ -662,7 +662,7 @@
   // ------------------------------------------------------------------ organization: division > department > team
   const UNASSIGNED_TIP = "모델 미정(작업을 시작할 때 배정)";  // a line of facts like the address, not a second sentence
   const ROLE_TIP = {  // what an agent of each role does
-    Division: "부서별 작업을 정하고 결과를 검토합니다.", Manager: "부서의 계획과 팀의 결과를 검토합니다.",
+    Division: "부서별 작업을 정하고 결과를 검토합니다.", Manager: "부서 계획과 팀의 작업 결과를 검토합니다.",
     Planner: "부서의 작업 계획을 작성합니다.", Leader: "작업을 나누어 Worker에게 맡깁니다.", Worker: "파일을 직접 작성하고 수정합니다.",
   };
   const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(`${role}: ${ROLE_TIP[role]}\n주소 ${a.id}\n` + (a.model ? `모델 ${a.model}${a.score != null ? ` · 점수 ${a.score}` : ""}` : UNASSIGNED_TIP))}><i>${role}</i>${esc(a.name)}</span>` : "";
