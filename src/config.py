@@ -329,7 +329,8 @@ class AdwConfig(BaseModel):
         """An operator directory or file named in the configuration: ``~`` expanded, a relative path relative to
         the project (git resolved such paths against the repository while Python used the process's working
         directory: the worktree landed in one place and the runtime looked in another). ``what`` names the files
-        that show up as untracked files when the path is inside the repository; None when they do not."""
+        that show up as untracked files when the path is inside the repository; None for the worktree root,
+        which ``GitService`` looks after."""
         path = Path(value).expanduser()
         path = path.resolve() if path.is_absolute() else (project_root / path).resolve()
         if what is not None and path.is_relative_to(project_root.resolve()):
@@ -338,7 +339,8 @@ class AdwConfig(BaseModel):
 
     def worktree_root(self, project_root: Path) -> Path:
         """Where Worker worktrees are created (default ``.adw/worktree`` in the project). ``GitService`` keeps a
-        root inside the repository out of the repository's status, so that case is not warned about."""
+        root inside the repository out of the repository's status and warns where it cannot, so no warning is
+        logged here."""
         return self._operator_path(self.git.worktree_root or _WORKTREE_ROOT, project_root, "git.worktree_root", None)
 
     def ledger_dir(self, project_root: Path) -> Path:
