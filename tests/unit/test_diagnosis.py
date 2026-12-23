@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from src import problems
-from src.agents.executor import AgentError, ProviderExhausted, ProviderUnavailable
+from src.agents.executor import AgentError, ProviderExhausted, ProviderUnavailable, TurnLimitReached
 from src.config import AdwConfig
 from src.dashboard.settings import form_sections
 from src.diagnosis import (
@@ -29,7 +29,14 @@ from src.diagnosis import (
 )
 from src.errors import SetupError
 from src.gitops.service import GitError
-from src.llm.base import SCOPE_MODEL, LLMError, ProviderExhaustedError, TransientLLMError
+from src.llm.base import (
+    SCOPE_MODEL,
+    LLMError,
+    ProviderExhaustedError,
+    RefusalError,
+    TransientLLMError,
+    TurnLimitError,
+)
 
 _TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
 _OUTDATED = ("claude code error_during_execution: ['API Error: 400 Claude Code 2.1.251 does not support this model; "
@@ -195,6 +202,26 @@ def test_only_what_a_provider_reported_is_matched(exc):
     """The output of an agent's own work (a test log, a git message) can quote any of the matched texts; a
     failure is diagnosed only from the error of the model call itself."""
     assert diagnose(exc) is None
+
+
+def _turn_limit(text: str) -> TurnLimitReached:
+    """The executor's error for a session that Claude Code stopped at its turn limit with ``text``."""
+    try:
+        raise TurnLimitReached(f"worker did not submit a valid result within 40 turns ({text})") from TurnLimitError(text)
+    except TurnLimitReached as exc:
+        return exc
+
+
+_LAST_WORDS = "claude code error_max_turns: The handler still returns Invalid API key for an expired token"
+
+
+@pytest.mark.parametrize("exc", [_turn_limit(_LAST_WORDS), _agent_failure(_LAST_WORDS, RefusalError)])
+def test_how_a_turn_ended_is_not_read_as_a_report_of_the_provider(exc):
+    """The error of a session that ran out of turns is worded from the session's result, which may hold what the
+    agent wrote last: a sentence about the code it works on must not stop the run as a refused key. The same
+    text from a failed model call is still the provider's report."""
+    assert diagnose(exc) is None
+    assert diagnose(_agent_failure(_LAST_WORDS)).code == problems.PROVIDER_REJECTED
 
 
 def test_the_closing_action_follows_the_place_the_problem_is_shown_at():
