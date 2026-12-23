@@ -29,7 +29,7 @@ from src.agents.executor import (
 )
 from src.agents.schemas import ReviewDecision
 from src.config import AdwConfig, ProviderConfig
-from src.domain.envelope import MsgType
+from src.domain.envelope import MsgType, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
 from src.llm.base import (
@@ -652,7 +652,6 @@ async def test_mailboxes_reaching_the_budget_together_ask_once(repo):
     await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
     await rt.idle()
     ctx = await rt.context("r1")
-    from src.domain.envelope import Usage
     await rt.send("r1", MsgType.STATUS, "runtime", "log", usage=Usage(usd=1.5))
     real_view = rt.view
 
@@ -666,6 +665,29 @@ async def test_mailboxes_reaching_the_budget_together_ask_once(repo):
     rt.view = real_view
     assert all(isinstance(o, BudgetPaused) for o in outcomes)
     assert len((await view_of(messenger)).open_questions(kind="budget")) == 1
+    await rt.stop()
+
+
+async def test_the_budget_leaves_out_the_cost_of_turns_on_a_subscription_login(repo):
+    """A subscription is not billed by the token. The estimated cost of its turns stays in the history, but it is
+    what an API key was billed that stops a run at its budget."""
+    rt, messenger, _, _ = build_runtime(repo, lambda *_: None, budget=1.0)
+    rt.handlers["director"] = Stub()
+    await rt.start()
+    await rt.send("r1", MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x", "base_branch": "main"})
+    await rt.idle()
+    ctx = await rt.context("r1")
+    await rt.send("r1", MsgType.STATUS, "runtime", "log", usage=Usage(usd=5.0, subscription_usd=5.0))
+    await rt._check_budget(ctx)  # five times the budget in estimates, nothing billed: the next turn runs
+    view = await view_of(messenger)
+    assert view.total_usage().usd == 5.0 and view.total_usage().billed_usd == 0.0
+    assert view.open_questions(kind="budget") == []
+    await rt.send("r1", MsgType.STATUS, "runtime", "log", usage=Usage(usd=1.5))
+    with pytest.raises(BudgetPaused):
+        await rt._check_budget(ctx)
+    question = (await view_of(messenger)).open_questions(kind="budget")[0]
+    assert (question.payload["spent_usd"], question.payload["limit_usd"]) == (1.5, 1.0)  # the billed part alone
+    assert "$1.50 of $1.00" in question.summary
     await rt.stop()
 
 
