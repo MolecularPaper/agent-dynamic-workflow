@@ -7,6 +7,7 @@
 | `.adw/org/registry.yaml` | 대상 프로젝트(커밋) | 조직 레지스트리 |
 | `.adw/models.yaml`(`models.catalog_path`로 변경 가능) | 대상 프로젝트(선택) | 추가 모델 카탈로그(대시보드 모델 화면의 '프로바이더 모델 동기화' 결과 + 운영자 점수, 09 문서 7절). 패키지 카탈로그 위에 병합된다 |
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙. 모든 에이전트 프롬프트에 주입(`rules.paths`) |
+| `.adw/worktree/`(`git.worktree_root`로 변경 가능) | 대상 프로젝트(커밋하지 않음) | Worker worktree. 런타임이 이 디렉터리에 `.gitignore`를 생성하여 git 추적에서 제외한다(05 문서 2절) |
 | `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
 
@@ -21,7 +22,7 @@
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
-| `project` | `project` | 프로젝트 이름. worktree 루트 경로(`$ADW_HOME/worktrees/<project>`), 대시보드 표시, Discord 카테고리의 기본 이름에 쓴다 |
+| `project` | `project` | 프로젝트 이름. 대시보드 표시, Discord 카테고리의 기본 이름에 쓴다 |
 | `messenger.type` | `discord` | 전송 계층. `discord`, `file`(run별 JSONL 이력 파일, 무인 운영·컨테이너용, 02 문서 7절), `memory`(테스트 전용, `messaging/factory.py`) |
 | `messenger.discord.guild_id` | 없음(필수) | Discord 서버 id |
 | `messenger.discord.token_env` | `DISCORD_BOT_TOKEN` | 봇 토큰 환경 변수 |
@@ -58,7 +59,7 @@
 | `git.push` / `git.create_pr` | true / true | 완료 시 push와 PR(MR) 생성 |
 | `git.hosting` / `git.gitlab_url` | `auto` / 없음 | PR을 만들 호스팅(`auto`·`github`·`gitlab`)과 자체 호스팅 GitLab 주소 |
 | `git.keep_branches` | true | false이면 run 종료 시 작업용 브랜치에 병합된 중간 브랜치를 삭제한다(05 문서 2절) |
-| `git.worktree_root` | 없음(`$ADW_HOME/worktrees/<project>`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다 |
+| `git.worktree_root` | 없음(프로젝트 폴더의 `.adw/worktree`) | Worker worktree를 둘 디렉터리. 상대 경로는 프로젝트 기준이다. 저장소 안의 경로이면 그 디렉터리를 git 추적에서 제외한다(05 문서 2절) |
 | `tools.allowed_commands` | pytest, ruff 등 | Worker 허용 명령 접두어. Director가 정하는 최종 검증 명령도 이 접두어로 시작해야 한다(03 문서 7절) |
 | `tools.command_timeout` | 600 | Worker 명령과 최종 검증 명령의 제한 시간(초) |
 | `tools.sandbox.kind` | `none` (도구를 담은 이미지를 준비한 뒤 `docker`로 전환) | `docker`이면 Worker 명령과 최종 검증을 컨테이너에서 실행한다(07 문서 참고) |
@@ -80,7 +81,7 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): worktree 루트(`worktrees/<project>`), 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 | `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CLAUDE.md '검증'의 브라우저 테스트 명령이 설정한다) |
 
