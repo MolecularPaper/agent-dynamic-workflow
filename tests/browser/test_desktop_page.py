@@ -204,17 +204,17 @@ async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, deskto
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.locator(".fields label small").count() == 0
     budget = "label[for='f-workflow-budget_usd'] .tip"
-    assert (await page.get_attribute(budget, "data-tip")).startswith("작업 한 건(run)에 사용할 수 있는 금액(미국 달러)이다.")
+    assert (await page.get_attribute(budget, "data-tip")).startswith("작업 한 건(run)에 사용할 수 있는 금액(미국 달러)으로,")
     await page.hover(budget)
     await page.wait_for_function("document.querySelector('#tipbox').textContent.startsWith('작업 한 건(run)에 사용할 수 있는 금액')")
     await page.evaluate("""() => { window.redrawn = 0;
         new MutationObserver(() => { window.redrawn += 1; }).observe(document.querySelector('#main'), { childList: true }); }""")
     await page.wait_for_function("window.redrawn > 0", timeout=15000)  # the 5-second refresh replaced the label
-    assert await page.is_visible("#tipbox") and "추가 승인을 요청한다" in await page.inner_text("#tipbox")
+    assert await page.is_visible("#tipbox") and "추가 승인을 요청합니다." in await page.inner_text("#tipbox")
     # every item is explained, and so is the section; the tooltip of a section does not show its configuration path
     assert await page.locator(".fields label").count() == await page.locator(".fields label .tip").count()
     section = await page.get_attribute(".panel h2 .tip", "data-tip")
-    assert section == "작업을 진행하는 방식과 한도를 정한다."
+    assert section == "작업을 진행하는 방식과 한도를 정합니다."
 
 
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
