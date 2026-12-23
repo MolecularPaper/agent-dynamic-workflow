@@ -16,6 +16,7 @@ from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
     AgentLoopProvider,
@@ -61,6 +62,10 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
             from src.llm.claude_code_provider import ClaudeCodeProvider
 
             providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
+        elif pc.kind == KIND_CODEX:
+            from src.llm.codex_provider import CodexProvider
+
+            providers[name] = CodexProvider(cli_path=pc.cli_path)
         elif pc.kind == KIND_OPENAI_COMPAT:
             from src.llm.openai_compat_provider import OpenAICompatProvider
 
