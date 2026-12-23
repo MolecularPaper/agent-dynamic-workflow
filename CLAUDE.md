@@ -282,10 +282,10 @@ git switch -c feat/prompt-form origin/dev
   요청은 Google의 서버로 전송되고, Gemini API의 무료 등급에서는 전달한 내용이 Google의 제품 개선에 사용되기 때문이다(출처: [Gemini API 가격 문서](https://ai.google.dev/gemini-api/docs/pricing), 2026-10-28 기준).
 - 요청 경로는 Antigravity SDK와 Antigravity CLI 두 가지이며, SDK를 먼저 사용한다(사용자 결정, 2026-12-23).
   SDK로 요청할 수 없고 Google 계정으로 로그인한 PC에서 명령을 실행할 수 있을 때만 CLI를 사용한다.
-  SDK로 요청할 수 없는 경우는 두 가지다: 환경 변수 `GEMINI_API_KEY`가 없다, SDK의 모델이 모두 429 응답(한도 초과)이나 503 응답(과부하)을 반환한다.
+  SDK로 요청할 수 없는 경우는 두 가지다: 환경 변수 `GEMINI_API_KEY`가 없다, SDK의 모든 모델에서 호출이 실패한다.
 - SDK는 Python 패키지 `google-antigravity`이며 환경 변수 `GEMINI_API_KEY`의 값으로 인증한다(출처: [Antigravity SDK 인증 문서](https://antigravity.google/docs/sdk/authentication/), 2026-12-23 기준).
   Google 계정 로그인을 사용하지 않으므로 로그인한 PC에 연결할 수 없는 환경에서도 요청할 수 있다.
-  모델은 `gemini-4-hydrogen`을 먼저 사용하고, 429 응답이나 503 응답이 오면 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` 순서로 다시 호출한다.
+  모델은 `gemini-4-hydrogen`을 먼저 사용하고, 호출이 실패하면 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` 순서로 다시 호출한다.
   2026-12-23 기준으로 무료 등급의 키에서 `gemini-4-hydrogen`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`가 SDK로 호출되는 것을 확인했다.
   같은 날 기준으로 `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`의 무료 등급 한도는 각각 하루 20회다.
 - CLI는 `agy` 명령이며 Google 계정으로 로그인한 PC에서 호출한다.
@@ -308,7 +308,8 @@ git switch -c feat/prompt-form origin/dev
 API 키는 코드와 명령 인자에 적지 않으며, SDK가 환경 변수 `GEMINI_API_KEY`의 값을 읽는다.
 `deny_all()`은 에이전트의 도구 호출을 모두 거부하는 정책이며, 작업 폴더로는 빈 임시 폴더를 지정한다.
 에이전트가 파일을 변경하거나 명령을 실행하지 않고 글만 답하게 하기 위해서다.
-SDK는 호출 오류를 `AntigravityExecutionError`로 전달하며, 429 응답과 503 응답은 오류 메시지의 `Error 429`와 `Error 503`으로 구분한다.
+SDK는 호출 오류를 `AntigravityExecutionError`나 `AntigravityConnectionError`로 전달하며, 예시 코드는 두 오류 가운데 어느 것이 발생해도 원인과 관계없이 다음 모델로 다시 호출한다.
+오류 메시지에 들어 있는 `Error 429`는 한도 초과를 나타내고, `Error 401`은 유효하지 않은 API 키를 나타낸다.
 이 코드는 `google-antigravity` 0.1.24에서 실행하여 확인했다(2026-12-23 기준).
 
 ```python
@@ -319,7 +320,7 @@ from pathlib import Path
 
 from google.antigravity import Agent, LocalAgentConfig
 from google.antigravity.hooks.policy import deny_all
-from google.antigravity.types import AntigravityExecutionError
+from google.antigravity.types import AntigravityConnectionError, AntigravityExecutionError
 
 MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 REQUEST = (
@@ -337,6 +338,11 @@ async def write(prompt: str, model: str) -> str:
             return await response.text()
 
 
+def cause(error: Exception) -> str:
+    # The first part of the message names the cause: "Error 429" is a spent quota, "Error 401" an invalid key.
+    return (str(error).splitlines() or [""])[0].split(",")[0]
+
+
 async def main(context_path: str, placement_path: str) -> None:
     context = Path(context_path).read_text(encoding="utf-8")
     placement = Path(placement_path).read_text(encoding="utf-8")
@@ -348,11 +354,10 @@ async def main(context_path: str, placement_path: str) -> None:
         try:
             print(await write(prompt, model))
             return
-        except AntigravityExecutionError as error:
-            # The message carries the HTTP status: 429 is a spent quota and 503 an overloaded model.
-            if "Error 429" not in str(error) and "Error 503" not in str(error):
-                raise
-    sys.exit("every model is over its quota or overloaded")
+        except (AntigravityConnectionError, AntigravityExecutionError) as error:
+            # Any failed call moves on to the next model, whatever the cause.
+            print(f"{model}: {cause(error)}", file=sys.stderr)
+    sys.exit("every model failed")
 
 
 asyncio.run(main(sys.argv[1], sys.argv[2]))
