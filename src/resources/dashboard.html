@@ -582,7 +582,7 @@
     if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">DIRECTIVE 없음 · 메시지 ${d.messages}건</p></div>`;
     const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
                   `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : "",
-                  d.subscription_usd ? `예산에서 제외한 Claude Code 로그인 사용분 ${usd(d.subscription_usd)}` : ""].filter(Boolean).join("\n");
+                  d.subscription_usd ? `예산에서 제외한 구독 로그인 사용분 ${usd(d.subscription_usd)}` : ""].filter(Boolean).join("\n");
     const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
         <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
@@ -1046,15 +1046,17 @@
     if (save) { save.disabled = !n; save.innerHTML = saveLabel(n); }
     if (reset) reset.disabled = !n;
   }
+  const providersField = () => S.settings.form.flatMap((s) => s.fields).find((x) => x.type === "providers");
   function providers() {
-    if (!S.provEdits) { const f = S.settings.form.flatMap((s) => s.fields).find((x) => x.type === "providers"); S.provEdits = JSON.parse(JSON.stringify(f.value)); }
+    if (!S.provEdits) S.provEdits = JSON.parse(JSON.stringify(providersField().value));
     return S.provEdits;
   }
   function addProvider() {
     const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 영문 소문자로 시작하고 영문 소문자, 숫자, -, _만 사용할 수 있습니다."; render(); return; }
     if (Object.hasOwn(providers(), name)) { S.error = "같은 이름의 프로바이더가 이미 있습니다. 다른 이름을 입력하세요."; render(); return; }
-    providers()[name] = { kind, api_key_env: kind === "claude_code" ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
+    // a kind that runs a logged-in CLI reads no API key: the server names those kinds (login_kinds)
+    providers()[name] = { kind, api_key_env: providersField().login_kinds.includes(kind) ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
                           max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
     S.error = null; render();
   }

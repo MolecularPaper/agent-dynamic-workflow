@@ -29,6 +29,10 @@ models:
     # Run Claude on the Claude Code login (e.g. a Pro/Max subscription) instead of ANTHROPIC_API_KEY:
     # anthropic:
     #   kind: claude_code
+    # Run the models of the Codex CLI on its login (e.g. a ChatGPT plan) instead of an API key. The sync
+    # button of the model page adds its models to the catalog; they serve the Department and Team tiers:
+    # codex:
+    #   kind: codex
     # anthropic, openai and gemini are configured by default from ANTHROPIC_API_KEY, OPENAI_API_KEY and
     # GEMINI_API_KEY. Any OpenAI-compatible server can be added:
     deepseek:

@@ -10,6 +10,7 @@
 | `.adw/worktree/`(`git.worktree_root`로 변경 가능) | 대상 프로젝트(커밋하지 않음) | Worker worktree. 런타임이 이 디렉터리에 `.gitignore`를 생성하여 git 추적에서 제외한다(05 문서 2절) |
 | `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`) |
 | `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 앱이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부 |
+| `$ADW_HOME/codex/` | 사용자 홈(소유자 전용 권한 0700) | `codex` 프로바이더가 `codex app-server`를 시작하는 실행 디렉터리다. ADW는 이 디렉터리에 파일을 저장하지 않는다. 이유는 04 문서 2절의 'Codex thread의 격리' 항목에 있다 |
 
 ## 2. 설정 항목 전체(`src/config.py`)
 `AdwConfig`의 모든 키이다. 허용값이 정해진 항목은 설명에 적었다. 모르는 키는 기동 시 경고로 보고된다(`unknown_keys`, 대시보드 설정 화면에도 표시).
@@ -39,11 +40,12 @@
 | `models.management_effort` | `high` | Management effort. `low`·`medium`·`high`·`xhigh`·`max` |
 | `models.strategy` | `balanced` | 하위 계층 선택 전략. `cost_efficient`·`balanced`·`quality_first` |
 | `models.catalog_path` | 없음(`.adw/models.yaml`) | 패키지 카탈로그 위에 병합할 추가 카탈로그 경로 |
-| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path`, `enabled`(기본 true. false이면 항목을 삭제하지 않고 그 프로바이더를 배정에서 제외한다. 기본 프로바이더 세 개는 설정을 읽을 때 항상 병합되므로 항목 삭제로는 제외할 수 없다) |
+| `models.providers.<name>` | anthropic, openai, gemini | `kind`(`anthropic`·`claude_code`·`codex`·`openai_compat`·`gemini`·`fake`(테스트 전용)), `api_key_env`, `base_url`, `max_tokens_param`(`max_tokens`·`max_completion_tokens`), `cli_path`, `enabled`(기본 true. false이면 항목을 삭제하지 않고 그 프로바이더를 배정에서 제외한다. 기본 프로바이더 세 개는 설정을 읽을 때 항상 병합되므로 항목 삭제로는 제외할 수 없다) |
 | `models.providers.anthropic.kind: claude_code` | 사용 안 함 | Claude를 API 키 대신 Claude Code 로그인(구독)으로 실행한다. `claude` CLI가 설치·로그인되어 있어야 한다 |
+| `models.providers.<name>.kind: codex` | 사용 안 함 | Codex CLI의 모델을 API 키 대신 Codex 로그인(ChatGPT 요금제)으로 실행한다. `codex` CLI가 설치되어 있고 로그인되어 있어야 한다. 자세한 내용은 6절에 있다 |
 | `workflow.max_feedback_rounds` / `max_rejects` | 3 / 2 | 검토 루프 한도. 0이면 해당 한도를 적용하지 않는다(03 문서 5절) |
 | `workflow.max_agent_turns` | 40 | 에이전트 턴당 도구 루프 상한 |
-| `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값). 청구되는 비용만 집계하며 Claude Code 로그인(구독)으로 실행한 턴의 비용은 제외한다(07 문서 2절) |
+| `workflow.budget_usd` | 20 | run 예산(USD, 0보다 큰 유한값). 청구되는 비용만 집계하며 Claude Code 로그인과 Codex 로그인(구독)으로 실행한 턴의 비용은 제외한다(07 문서 2절) |
 | `workflow.max_parallel_llm` | 8 | 프로바이더별 동시 LLM 호출 수(세마포어, 07 문서 2절) |
 | `workflow.auto_resume` | true | 에이전트 실행 방식의 런타임이 시작할 때 끝나지 않은 run의 미처리 메시지를 자동으로 다시 전달한다. 이력이 로컬인 메신저(`file`·`memory`)에서만 동작하고 Discord에는 적용되지 않는다(06 문서 3절) |
 | `workflow.retry_backoff_minutes` | `[1, 2, 4, 8, 16, 30]` | 프로바이더의 일시 오류 재시도가 소진된 뒤 n회차에 기다릴 분(양수 유한값, 마지막 값 반복). 빈 목록이면 `/adw resume`까지 기다린다 |
@@ -81,7 +83,7 @@
 | `DISCORD_BOT_TOKEN` | Discord 봇 |
 | `GITHUB_TOKEN` | GitHub PR 생성 |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위) |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json` |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`): 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json`, Codex CLI의 실행 디렉터리(`codex`) |
 | `ADW_TEST_CHROMIUM` | 개발 전용. 브라우저 테스트가 쓸 Chromium 실행 파일 |
 | `ADW_REQUIRE_BROWSER` | 개발 전용. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CLAUDE.md '검증'의 브라우저 테스트 명령이 설정한다) |
 
@@ -113,3 +115,40 @@ models:
   Claude Code가 API 키로 인증한 세션(`ANTHROPIC_API_KEY` 환경 변수, `apiKeyHelper`, Console 계정 로그인이 만든 키)은 토큰 단위로 청구되므로 예산에 집계한다.
   판정 방법과 구별하지 못하는 경우는 07 문서 2절에 있다.
 - 이용 정책: Agent SDK 문서는 "제3자 개발자가 자신의 제품에 claude.ai 로그인을 제공하는 것"을 사전 승인 없이 허용하지 않는다고 명시한다(출처: [Claude Agent SDK 개요 문서](https://code.claude.com/docs/en/agent-sdk/overview)). 본인 구독으로 본인이 실행하는 경우의 허용 여부는 확인하지 못했다.
+
+## 6. Codex 로그인으로 실행
+```yaml
+# .adw/config.yaml
+models:
+  providers:
+    codex:
+      kind: codex            # API 키 대신 `codex` CLI 로그인 사용
+      # cli_path: /usr/local/bin/codex   # PATH에 없을 때만
+```
+- 설치: Codex CLI를 설치하고 `codex login`으로 로그인한다.
+  추가로 설치할 extra는 없다.
+  단일 실행 파일에는 어댑터가 포함되므로 실행 파일 밖의 `codex` CLI만 있으면 된다.
+  `codex` 프로그램은 PATH에서 찾으며 PATH에 없으면 `cli_path`에 위치를 적는다.
+- 프로바이더 이름과 모델: 프로바이더 이름은 운영자가 정한다.
+  설정의 모델 화면에서 '프로바이더 모델 동기화'를 실행하면 Codex CLI가 제공하는 모델 ID가 운영자 카탈로그(`.adw/models.yaml`)에 미평가 상태로 추가된다.
+  운영자가 점수와 가격을 입력해야 배정 대상이 된다(04 문서 3절).
+  카탈로그는 모델 ID 하나를 프로바이더 하나에만 등록하므로 같은 ID를 OpenAI API 키 프로바이더와 `codex` 프로바이더에 함께 등록할 수 없다.
+- 배정 범위: Codex의 모델은 Management 역할에 배정되지 않는다.
+  Management 모델은 kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델만 허용하기 때문이다(01 문서 6절).
+- 사용량 한도: 사용량은 Codex의 요금제 사용량과 한도를 공유한다.
+  요금제 문서는 로컬 메시지와 클라우드 채팅이 요금제의 사용량을 공유하고 주간 한도가 적용될 수 있다고 적는다(출처: [Codex 요금제 문서](https://learn.chatgpt.com/docs/pricing.md), 2026-12-23 확인).
+  한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
+- 비용: Codex는 토큰 수만 보고하므로 run의 비용에는 카탈로그에 입력한 가격으로 계산한 추정 비용을 기록한다.
+  ChatGPT 요금제 로그인으로 실행한 턴의 비용은 `workflow.budget_usd`에 집계하지 않는다.
+  API 키로 로그인한 Codex CLI의 턴은 토큰 단위로 청구되므로 예산에 집계한다.
+  판정 방법은 07 문서 2절에 있다.
+- 격리: 에이전트는 Codex의 내장 도구, MCP 서버, `AGENTS.md`와 스킬을 사용하지 않고 ADW의 프롬프트와 도구만 사용한다(04 문서 2절).
+  이 격리를 지원하지 않는 버전의 Codex CLI에서는 턴을 시작하지 않고 프로바이더를 배정에서 제외하므로 CLI를 업데이트한다.
+  동작을 확인한 버전은 codex-cli 0.180.0이다.
+- 로그인 점검: 런타임을 시작할 때 Codex의 로그인 상태는 점검하지 않는다.
+  로그인되어 있지 않으면 첫 턴에서 프로바이더가 배정에서 제외되고 오류 문구가 `codex login` 실행을 안내한다.
+- 확인하지 않은 범위: 2026-12-23에 Linux에서 codex-cli 0.180.0을 로컬 모의 모델 API에 연결하여 확인했다.
+  실제 ChatGPT 계정으로 실행한 턴, Windows에서의 동작, 단일 실행 파일로 빌드한 프로그램에서의 실행은 확인하지 않았다.
+- 이용 정책: 요금제 문서의 기능 표는 'Codex SDK, `codex exec`, 스크립트 워크플로'를 Plus, Pro, Business, Enterprise, API Key에서 사용할 수 있다고 표시한다(출처: [Codex 요금제 문서](https://learn.chatgpt.com/docs/pricing.md), 2026-12-23 확인).
+  app-server 문서는 app-server 인증이 상업용 서비스와 호스팅 서비스에는 허용된 적이 없으며 로컬 앱과 오픈소스 앱은 계속 사용할 수 있다고 적는다(출처: [app-server 문서](https://developers.openai.com/codex/app-server), 2026-12-23 확인).
+  본인의 PC에서 본인의 계정으로 ADW를 실행하는 경우를 직접 다룬 문구는 확인하지 못했다.

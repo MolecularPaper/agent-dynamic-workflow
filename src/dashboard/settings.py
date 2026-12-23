@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from src.config import CONFIG_PATH, AdwConfig, default_providers
 from src.explain import validation_problems
-from src.llm.base import KIND_CLAUDE_CODE, KIND_FAKE
+from src.llm.base import CLI_LOGIN_KINDS, KIND_FAKE
 from src.secrets import SecretStore
 
 # Korean labels and help texts by dotted path (the schema carries the English field names only). The page shows
@@ -51,10 +51,10 @@ _LABELS: dict[str, tuple[str, str]] = {
     "models.strategy": ("하위 계층 선택 전략", "부서와 팀 에이전트의 모델을 고르는 기준이다. cost_efficient는 가격, quality_first는 성능을 우선하고 balanced는 둘을 함께 본다."),
     "models.catalog_path": ("추가 카탈로그 경로", "기본 목록에 없는 모델을 등록하는 파일의 위치다. 비우면 프로젝트 폴더의 .adw/models.yaml을 사용한다."),
     "models.providers": ("프로바이더", "AI 모델을 제공하는 서비스의 목록이다. API 키가 없는 서비스는 사용하지 않는다. 기본 서비스(anthropic, openai, gemini)는 삭제할 수 없다."),
-    "models.providers.*.kind": ("종류", "서비스에 접속하는 방식이다. claude_code는 API 키 대신 이 PC의 Claude Code 로그인을 사용한다. openai_compat는 OpenAI와 같은 방식의 서버다."),
+    "models.providers.*.kind": ("종류", "서비스에 접속하는 방식입니다.\n- claude_code: API 키 대신 Claude Code 로그인\n- codex: API 키 대신 Codex 로그인"),
     "models.providers.*.api_key_env": ("API 키 환경 변수", "API 키를 보관하는 항목의 이름이다. 키는 이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다. 키가 필요 없는 서버는 비운다."),
     "models.providers.*.base_url": ("기본 URL", "서비스의 접속 주소다. 종류가 openai_compat인 서비스에 적는다. 예: https://api.deepseek.com"),
-    "models.providers.*.cli_path": ("claude CLI 경로", "claude 프로그램의 위치다. 종류가 claude_code이고 프로그램을 자동으로 찾지 못할 때만 적는다."),
+    "models.providers.*.cli_path": ("CLI 경로", "claude 프로그램 또는 codex 프로그램의 위치입니다.\n비우면 자동으로 찾습니다."),
     "models.providers.*.max_tokens_param": ("max tokens 파라미터", "응답 길이 제한을 전달할 때 사용하는 이름이다. OpenAI는 max_completion_tokens, 그 밖의 호환 서버는 대부분 max_tokens다."),
     "models.providers.*.enabled": ("사용 여부", "true이면 이 서비스를 사용하고 false이면 사용하지 않는다."),
     "workflow": ("워크플로우", "작업을 진행하는 방식과 한도를 정한다."),
@@ -214,6 +214,7 @@ def form_sections(cfg: AdwConfig, data: dict[str, Any] | None = None) -> list[di
                     "path": sub, "label": plabel, "help": phelp, "type": "providers", "value": providers,
                     "fields": [_provider_field(schema, sub, k, p) for k, p in item["properties"].items()],
                     "fixed": sorted(n for n in providers if n in default_providers()),
+                    "login_kinds": sorted(CLI_LOGIN_KINDS),  # kinds that take no API key variable
                 })
             elif resolved.get("type") == "object" and "properties" in resolved:
                 child = value.get(key)
@@ -266,7 +267,7 @@ def _secret_name_errors(cfg: AdwConfig) -> list[dict[str, str]]:
     errors = []
     fields = [("messenger.discord.token_env", cfg.messenger.discord.token_env)]
     fields += [(f"{_PROVIDERS_PATH}.{n}.api_key_env", p.api_key_env) for n, p in cfg.models.providers.items()
-               if p.api_key_env and p.kind != KIND_CLAUDE_CODE]
+               if p.api_key_env and p.kind not in CLI_LOGIN_KINDS]
     for loc, name in fields:
         try:
             SecretStore.check_name(name)

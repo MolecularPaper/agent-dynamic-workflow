@@ -130,7 +130,7 @@ def test_a_missing_claude_program_is_named_by_the_sdk_error_behind_the_failure()
         found = diagnose(exc)
     assert found is not None and found.code == problems.CLAUDE_CODE_MISSING and found.needs_operator
     shown = found.describe(AT_RUN)
-    assert "claude CLI 경로" in shown["cause"] and _ids(shown) == [OPEN_CLAUDE_INSTALL, "settings_models", RETRY]
+    assert "'CLI 경로'" in shown["cause"] and _ids(shown) == [OPEN_CLAUDE_INSTALL, "settings_models", RETRY]
     assert _ids(found.describe(AT_START)) == [OPEN_CLAUDE_INSTALL, "settings_models", RESTART]
 
 

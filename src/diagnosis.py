@@ -252,7 +252,7 @@ _RULES: dict[str, _Rule] = {
     CLAUDE_CODE_MISSING: _Rule(
         "Claude Code를 찾을 수 없습니다",
         ("이 PC에서 claude 프로그램을 찾지 못했습니다. Claude Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 "
-         "화면에서 'claude CLI 경로'에 프로그램의 위치를 적으세요.",),
+         "화면에서 'CLI 경로'에 프로그램의 위치를 적으세요.",),
         (_CLAUDE_INSTALL, _MODELS), retry_when="Claude Code를 설치한 뒤에 사용한다."),
     CLAUDE_CODE_LOGIN: _Rule(
         "Claude Code 로그인이 필요합니다",

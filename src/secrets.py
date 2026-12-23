@@ -36,7 +36,7 @@ from src.config import (
 )
 from src.errors import SetupError
 from src.explain import explain_read_failure
-from src.llm.base import KIND_CLAUDE_CODE
+from src.llm.base import CLI_LOGIN_KINDS
 from src.paths import adw_home
 from src.secret_names import SECRET_HINTS, is_scrubbed
 
@@ -89,7 +89,7 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
     through the dashboard: the process environment holds more than secrets (PATH, LD_PRELOAD, ...)."""
     uses: dict[str, list[str]] = {}
     for name, provider in cfg.models.providers.items():
-        if provider.api_key_env and provider.kind != KIND_CLAUDE_CODE:
+        if provider.api_key_env and provider.kind not in CLI_LOGIN_KINDS:
             uses.setdefault(provider.api_key_env, []).append(_USED_BY_PROVIDER.format(name=name))
     if cfg.messenger.type == MESSENGER_DISCORD:
         uses.setdefault(cfg.messenger.discord.token_env, []).append(_USED_BY_DISCORD)

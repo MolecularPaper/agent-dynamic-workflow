@@ -57,9 +57,12 @@ def keep_pictures(source: str, text: str) -> str:
 # ``models.providers.<name>.kind`` of the configuration: which adapter serves the provider entry.
 KIND_ANTHROPIC: Final = "anthropic"
 KIND_CLAUDE_CODE: Final = "claude_code"  # Claude through the login of the Claude Code CLI
+KIND_CODEX: Final = "codex"  # the models of the Codex CLI through its login
 KIND_OPENAI_COMPAT: Final = "openai_compat"
 KIND_GEMINI: Final = "gemini"
 KIND_FAKE: Final = "fake"  # the test double
+# Kinds whose provider runs a CLI that is logged in on this machine: such an entry reads no API key variable.
+CLI_LOGIN_KINDS: Final = frozenset({KIND_CLAUDE_CODE, KIND_CODEX})
 # The provider entry the packaged catalog lists the Claude models under.
 ANTHROPIC_PROVIDER: Final = "anthropic"
 # Key a provider puts in ``ToolCall.arguments`` (with the raw text as value) when the model's arguments were
