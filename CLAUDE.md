@@ -293,17 +293,25 @@ git switch -c feat/prompt-form origin/dev
   어긋난 곳이 있으면 직접 수정하지 않고, 어긋난 내용을 맥락에 추가하여 다시 요청한다.
 - 키가 없거나 두 모델 모두 한도를 초과했거나 장애가 계속되어 호출할 수 없으면 직접 작성하고, 보고에 Gemini가 작성하지 않은 부분을 밝힌다.
 
-아래 명령은 `context.md`와 `placement.md` 두 파일을 전달하고 응답의 글만 출력하는 예시다.
+아래 명령은 `context.md`와 `placement.md` 두 파일을 전달하는 예시다.
+응답의 HTTP 상태 코드가 200이면 응답의 글만 출력하고 200이 아니면 상태 코드와 응답 본문을 표준 오류로 출력한다.
+429 응답과 503 응답은 이 상태 코드로 구분하는데, 오류 본문의 `code`는 `service_unavailable`과 같은 문자열이어서 숫자 상태 코드가 들어 있지 않기 때문이다.
+API 키는 명령 인자에 적지 않고 `-H @-`로 표준 입력에서 읽는데, 명령 인자가 프로세스 목록에 표시되기 때문이다.
 
 ```bash
 jq -n --rawfile context context.md --rawfile placement placement.md '{
   model: "gemini-3.8-flash",
   store: false,
   input: "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요.\n\n<내용의 맥락>\n\($context)</내용의 맥락>\n\n<내용의 배치 위치>\n\($placement)</내용의 배치 위치>"
-}' |
-  curl -sS -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
-    -H "x-goog-api-key: $GEMINI_API_KEY" -H "Content-Type: application/json" -d @- |
-  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text'
+}' > request.json
+status=$(curl -sS -m 300 -o response.json -w '%{http_code}' -X POST "https://generativelanguage.googleapis.com/v1beta/interactions" \
+  -H @- -H "Content-Type: application/json" -d @request.json <<< "x-goog-api-key: $GEMINI_API_KEY")
+if [ "$status" = 200 ]; then
+  jq -r '.steps[] | select(.type == "model_output") | .content[] | select(.type == "text") | .text' response.json
+else
+  echo "HTTP $status" >&2
+  cat response.json >&2
+fi
 ```
 
 ### 문체
