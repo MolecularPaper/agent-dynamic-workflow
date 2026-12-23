@@ -418,7 +418,10 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
   이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
   ARM64 파일은 아티팩트 `adw-desktop-ubuntu-22.04-arm`의 `adw-desktop-linux-arm64.tar.gz`이고, x64 파일은 아티팩트 `adw-desktop-ubuntu-22.04`의 `adw-desktop-linux.tar.gz`다.
-  ARM64 러너에서의 빌드와 스모크 테스트는 이 변경 뒤의 첫 실행에서 확인해야 한다.
+  작업 브랜치에서 워크플로를 실행하여 ARM64 job의 빌드, 스모크 테스트(`frozen: true`, `optional_sdks.claude_agent_sdk: true`), 아티팩트 업로드가 성공하는 것을 확인했다(run 51322671556, 커밋 `8073ad3`, 2026-12-23, 출처: 해당 run의 job 로그).
+  ARM64 job의 빌드 환경은 Python 3.12.16, PyInstaller 6.22.3, `Linux-6.8.0-1077-azure-aarch64-with-glibc2.35`이고, `adw-desktop-linux-arm64.tar.gz`는 46,303,149 B이며 job 소요 시간은 59초다.
+  같은 run의 x64 job은 `adw-desktop-linux.tar.gz`(47,467,260 B)를 77초에 생성했다.
+  ARM64 실행 파일을 러너가 아닌 ARM64 기기에서 실행하지는 않았다.
 - 워크플로의 실행 제목은 `run-name`에 따라 `Desktop build v<버전>` 형식으로 표시된다.
   `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
