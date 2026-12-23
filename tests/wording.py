@@ -5,22 +5,35 @@ from __future__ import annotations
 import re
 
 TOOLTIP_MAX_CHARS = 120  # of the sentence of a tooltip
+TOOLTIP_NOTE_MAX_CHARS = 60  # of the value in brackets after the sentence
 _SENTENCE_END = re.compile(r"[.?!](?=\s|$)")  # not the dot inside a file name, an address or a number
 _POLITE_ENDINGS = ("니다.", "세요.")
+_NOTE = re.compile(r"(?<=[.?!]) \((?P<note>.+)\)$")  # "sentence. (value)"
+
+
+def _parts(line: str) -> tuple[str, str]:
+    """The sentence of ``line`` and the value in brackets after it ("" when there is none)."""
+    found = _NOTE.search(line)
+    return (line[:found.start()], found["note"]) if found else (line, "")
 
 
 def tooltip_faults(text: str, *, facts: bool = False) -> list[str]:
     """Why ``text`` breaks the rule; empty when it keeps it. A tooltip is one sentence that ends in a polite
-    ending and is at most ``TOOLTIP_MAX_CHARS`` characters long. With ``facts`` the lines that are no sentence
-    (a path, an address, counts) are left out, and a tooltip of such lines alone keeps the rule."""
-    sentences = [line for line in text.split("\n") if _SENTENCE_END.search(line)] if facts else [text]
-    if facts and not sentences:
+    ending and is at most ``TOOLTIP_MAX_CHARS`` characters long. A value the reader needs (an example, what 0
+    means, how long ago) may follow the sentence in brackets: no sentence itself, at most
+    ``TOOLTIP_NOTE_MAX_CHARS`` characters. With ``facts`` the lines that are no sentence (a path, an address,
+    counts) are left out, and a tooltip of such lines alone keeps the rule."""
+    lines = [line for line in text.split("\n") if _SENTENCE_END.search(line)] if facts else [text]
+    if facts and not lines:
         return []
+    sentences, notes = zip(*map(_parts, lines), strict=True)
     faults = []
-    if len(sentences) != 1 or len(_SENTENCE_END.findall(sentences[0])) != 1:
+    if len(sentences) != 1 or len(_SENTENCE_END.findall(sentences[0])) != 1 or any(map(_SENTENCE_END.search, notes)):
         faults.append("is not one sentence")
     if not all(sentence.endswith(_POLITE_ENDINGS) for sentence in sentences):
         faults.append("does not end in the polite form")
     if any(len(sentence) > TOOLTIP_MAX_CHARS for sentence in sentences):
         faults.append(f"is longer than {TOOLTIP_MAX_CHARS} characters")
+    if any(len(note) > TOOLTIP_NOTE_MAX_CHARS for note in notes):
+        faults.append(f"has a value longer than {TOOLTIP_NOTE_MAX_CHARS} characters")
     return faults
