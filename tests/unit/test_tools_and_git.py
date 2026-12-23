@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import shutil
 from pathlib import Path
 
 import pytest
@@ -253,6 +254,26 @@ async def test_a_reset_reaches_a_worktree_made_under_an_earlier_root(repo: Path,
     assert await git.rev(unused) == sha != await git.rev("main")
     await git.reset_branch(unused, "main")
     assert await git.rev(unused) == await git.rev("main") and await git.worktree_of(unused) is None
+
+
+async def test_a_reset_moves_a_branch_whose_checkout_was_deleted(repo: Path, tmp_path: Path):
+    """git lists a worktree until ``worktree prune``, also when its directory is gone (the earlier worktree root
+    was deleted, or the project was cleaned with ``git clean -xffd``). A REJECT still resets the branch: there
+    is no checkout to reset, so its ref moves and the next task starts from a new checkout."""
+    branch = "adw/r1/d.w1/t/a.k1"
+    earlier = GitService(repo, tmp_path / "home" / "worktrees" / "project")
+    await earlier.create_branch(branch, "main")
+    gone = await earlier.ensure_worktree(branch)
+    (gone / "README.md").write_text("rejected\n")
+    assert await earlier.commit_all(gone, "attempt", "adw test")
+    shutil.rmtree(gone)
+    git = GitService(repo, repo / ".adw" / "worktree")
+    assert await git.worktree_of(branch) == gone and await git.checkout_of(branch) is None
+    await git.reset_branch(branch, "main")
+    assert await git.rev(branch) == await git.rev("main")
+    wt = await git.ensure_worktree(branch)
+    assert wt == git.worktree_path(branch) and (wt / "README.md").read_text() == "# demo\n"
+    assert await git.worktree_of(branch) == await git.checkout_of(branch) == wt
 
 
 async def test_a_reset_leaves_the_working_tree_of_the_repository_itself_alone(git: GitService, repo: Path):
