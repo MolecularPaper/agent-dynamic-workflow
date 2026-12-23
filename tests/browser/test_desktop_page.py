@@ -199,7 +199,7 @@ async def test_explanations_are_hover_tooltips_not_text_in_the_page(page, deskto
     assert await page.is_hidden("#tipbox")
     await page.hover("label.mode")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert "관찰 전용: 진행 상황만 보여 준다." in await page.inner_text("#tipbox")
+    assert "'관찰 전용'은 다른 프로그램이 처리하는 작업의 진행 상황만 보여 줍니다." in await page.inner_text("#tipbox")
 
     await open_settings(page, "workflow", "#f-workflow-budget_usd")
     assert await page.locator(".fields label small").count() == 0

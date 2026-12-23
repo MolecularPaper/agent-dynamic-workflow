@@ -206,7 +206,7 @@ async def test_the_base_branch_of_a_new_run_is_chosen_among_the_branches_of_the_
         await page.wait_for_selector("#start-base option", state="attached")
         assert await page.locator("#start-base option").all_inner_texts() == ["dev", "main"]
         assert await page.input_value("#start-base") == "main"  # the branch that is checked out
-        assert "작업의 출발점이 되는 브랜치다." in await page.get_attribute("#start-form label .tip", "data-tip")
+        assert (await page.get_attribute("#start-form label .tip", "data-tip")).startswith("작업의 출발점이 되는 브랜치로,")
         await page.select_option("#start-base", "dev")
         await page.fill("#start-instruction", "add a page")
         await page.click("#start-instruction-preview")  # the popup is drawn again: the choice stays

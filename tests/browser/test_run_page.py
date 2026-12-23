@@ -424,5 +424,5 @@ async def test_the_write_tab_says_how_the_box_helps_without_explaining_markdown(
     await _new_run_dialog(page, live)
     await page.hover("#start-instruction-write")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성한다.\n"
-                                                "목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 쓴다.")
+    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성하며, "
+                                                "목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 씁니다.")

@@ -275,22 +275,22 @@
   const ROUTES = [["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
   const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
   const RT_LABEL = { stopped: "중지됨", starting: "시작 중", stopping: "중지 중", error: "오류" };
-  const MODE_TIP = "에이전트 실행: 이 프로그램이 에이전트를 실행하여 작업(run)을 처리한다.\n관찰 전용: 진행 상황만 보여 준다. 작업은 '에이전트 실행'으로 시작한 다른 프로그램이 처리한다.";
+  const MODE_TIP = "'에이전트 실행'은 이 프로그램이 에이전트를 실행하여 작업(run)을 처리하고, '관찰 전용'은 다른 프로그램이 처리하는 작업의 진행 상황만 보여 줍니다.";
   // state -> [label, mark, tooltip]; the mark is an IEC 60073 meaning: mandatory (blue), normal (green),
   // abnormal (yellow), fault (red), neutral (grey) or off (no fill). The tooltip says what the state means and
   // what the operator does about it.
   const STATE_LABEL = {
-    in_progress: ["진행 중", "normal", "에이전트가 작업을 처리하고 있다."],
-    waiting_answer: ["답변 대기", "mandatory", "에이전트가 사용자에게 질문했다. 질문에 답변해야 작업이 계속된다."],
-    paused_budget: ["예산 승인 대기", "mandatory", "정해 둔 예산을 모두 사용했다. 추가 예산을 승인해야 작업이 계속된다."],
-    paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달하여 기다리는 중이다."],
-    paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스의 오류가 계속되어 다음 시도를 기다리는 중이다."],
-    blocked: ["배달 실패로 정지", "fault", "에이전트가 처리하지 못한 메시지가 있어 멈췄다. '배달 실패' 목록의 원인을 해결한 뒤 재전달한다."],
+    in_progress: ["진행 중", "normal", "에이전트가 작업을 처리하고 있습니다."],
+    waiting_answer: ["답변 대기", "mandatory", "에이전트의 질문에 사용자가 답변해야 작업이 계속됩니다."],
+    paused_budget: ["예산 승인 대기", "mandatory", "정해 둔 예산을 모두 사용하여 추가 예산을 승인해야 작업이 계속됩니다."],
+    paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달하여 기다리는 중입니다."],
+    paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스의 오류가 계속되어 다음 시도를 기다리는 중입니다."],
+    blocked: ["배달 실패로 정지", "fault", "에이전트가 처리하지 못한 메시지가 있어 멈췄으며, '배달 실패' 목록의 원인을 해결한 뒤 재전달하면 계속됩니다."],
     // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
-    action_needed: ["조치 필요", "mandatory", "원인을 해결해야 계속할 수 있는 작업이 있다. 작업을 열어 '조치 필요'에 표시된 조치를 선택한다."],
-    stalled: ["멈춤", "abnormal", "작업이 끝나지 않았는데 처리할 메시지가 없다."],
-    finished: ["완료", "neutral", "작업이 끝났다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했다."],
-    unknown: ["미로드", "off", "아직 내용을 읽지 않은 작업이다. 목록에서 선택하면 읽는다."],
+    action_needed: ["조치 필요", "mandatory", "원인을 해결해야 계속할 수 있는 작업이 있으므로, 작업을 열어 '조치 필요'에 표시된 조치를 선택하세요."],
+    stalled: ["멈춤", "abnormal", "작업이 끝나지 않았는데 처리할 메시지가 없습니다."],
+    finished: ["완료", "neutral", "작업이 끝났습니다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했습니다."],
+    unknown: ["미로드", "off", "아직 내용을 읽지 않은 작업이며, 목록에서 선택하면 읽습니다."],
   };
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
@@ -570,7 +570,7 @@
     const o = S.overview; if (!o) return "";
     const t = o.totals;
     const side = `<aside class="side"><div class="row"><button id="runs-new" class="primary grow">새 run</button>
-        <button data-refresh${tip(`작업 목록을 지금 다시 읽는다. 자동으로는 30초에 한 번 읽으며, 마지막으로 읽은 것은 ${Math.round(o.runs_age_seconds)}초 전이다.`)}>새로고침</button></div>
+        <button data-refresh${tip(`자동으로는 30초에 한 번 읽는 작업 목록을 지금 다시 읽으며, 마지막으로 읽은 것은 ${Math.round(o.runs_age_seconds)}초 전입니다.`)}>새로고침</button></div>
       <span class="sum tip"${tip(`진행 중 ${t.in_progress} · 대기·정지 ${t.waiting} · 완료 ${t.finished}`)}>run ${t.runs}개 · ${usd(t.cost_usd)}</span>
       <div class="list" data-keep-scroll="runs">${o.runs.map(runItem).join("")}</div></aside>`;
     return `<div class="split">${side}<div class="pane">${renderDetail()}</div></div>`;
@@ -587,7 +587,7 @@
         <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
       <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
-        <button data-action="resume" data-run="${esc(d.run)}"${tip("처리되지 않은 메시지를 에이전트에게 다시 전달하여 멈춘 작업을 이어서 진행한다.")}>재전달</button>
+        <button data-action="resume" data-run="${esc(d.run)}"${tip("처리되지 않은 메시지를 에이전트에게 다시 전달하여 멈춘 작업을 이어서 진행합니다.")}>재전달</button>
         <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button></div></div>`;
     const q = d.open_question;
     const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre data-keep-scroll="ask:${esc(d.run)}">${esc(q.summary)}</pre>
@@ -600,7 +600,7 @@
     const need = (d.problems || []).length ? `<section class="ask"><h3>조치 필요</h3>` + d.problems.map((g) => `<div class="diag" data-problem="${esc(g.code)}"><div class="row"><span class="what">${esc(g.title)}</span>${stopped(g)}<span class="grow"></span>
           ${original(g) ? `<span class="muted tip"${tip(original(g))}>오류 원문</span>` : ""}</div>
         ${g.cause ? `<div>${esc(g.cause)}</div>` : ""}<div class="row">${fixButtons(g, d.run)}</div></div>`).join("") + "</section>" : "";
-    const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("에이전트가 정해진 횟수만큼 시도했지만 처리하지 못한 메시지다. 자동으로는 다시 처리하지 않으므로 '마지막 오류'의 원인을 해결한 뒤 재전달을 누른다.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
+    const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("에이전트가 정해진 횟수만큼 시도했지만 처리하지 못한 메시지로, 자동으로는 다시 처리하지 않으므로 '마지막 오류'의 원인을 해결한 뒤 재전달을 누르세요.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
       <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
       d.dead_letter_rows.map((m) => `<tr><td${tip(`작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
         <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
@@ -634,7 +634,7 @@
     const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
       (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
     return `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 메시지 ${d.messages.length}건만 표시한다.`)}>${msgs.length}/${d.messages.length}</span></div>
+      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 메시지 ${d.messages.length}건만 표시합니다.`)}>${msgs.length}/${d.messages.length}</span></div>
       <table><thead><tr><th>시각</th><th>유형</th><th>발신 → 수신</th><th>요약</th></tr></thead><tbody>` +
       msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " fault" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
         <td><code>${esc(m.sender)}</code> → <code>${esc(m.to)}</code></td>
@@ -660,15 +660,15 @@
   }
 
   // ------------------------------------------------------------------ organization: division > department > team
-  const UNASSIGNED_TIP = "아직 모델이 정해지지 않았다. 모델은 작업(run)을 시작할 때 배정하며, 배정 결과는 실행 화면의 '문서' 탭에 표시된다.";
+  const UNASSIGNED_TIP = "모델 미정(작업을 시작할 때 배정)";  // a line of facts like the address, not a second sentence
   const ROLE_TIP = {  // what an agent of each role does
-    Division: "부서별 작업을 정하고 부서의 결과를 검토하여 병합한다.", Manager: "부서의 계획을 검토하고 팀에 작업을 맡기며 팀의 결과를 검토한다.",
-    Planner: "부서의 작업 계획을 작성한다.", Leader: "작업을 과제로 나누어 Worker에게 맡기고 결과를 검토한다.", Worker: "파일을 직접 작성하고 수정한다.",
+    Division: "부서별 작업을 정하고 부서의 결과를 검토하여 병합합니다.", Manager: "부서의 계획을 검토하고 팀에 작업을 맡기며 팀의 결과를 검토합니다.",
+    Planner: "부서의 작업 계획을 작성합니다.", Leader: "작업을 과제로 나누어 Worker에게 맡기고 결과를 검토합니다.", Worker: "파일을 직접 작성하고 수정합니다.",
   };
   const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(`${role}: ${ROLE_TIP[role]}\n주소 ${a.id}\n` + (a.model ? `모델 ${a.model}${a.score != null ? ` · 점수 ${a.score}` : ""}` : UNASSIGNED_TIP))}><i>${role}</i>${esc(a.name)}</span>` : "";
   function renderOrg() {
     const o = S.org; if (!o) return "";
-    const meta = o.from_registry ? `저장소의 ${o.ref}에 등록된 조직이다.` : "저장소에 등록된 조직이 없어 기본 조직을 표시한다.";
+    const meta = o.from_registry ? `저장소의 ${o.ref}에 등록된 조직입니다.` : "저장소에 등록된 조직이 없어 기본 조직을 표시합니다.";
     const divisions = o.divisions.map((d) => `<section class="division"><header><h2 class="tip"${tip(`담당 분야: ${d.specialty}\n책임자: ${d.head}`)}>${esc(d.name)}</h2>${agent(d.agent, "Division")}</header>
       ${d.departments.map((p) => `<div class="dept"><h3 class="tip"${tip(`부서 id ${p.id}\n담당 분야: ${p.specialty}`)}>${esc(p.name)}</h3><div class="agents">${agent(p.manager, "Manager")}${agent(p.planner, "Planner")}</div>
         ${p.teams.map((t) => `<div class="team"><span class="tip"${tip(`팀 id ${t.id}\n담당 분야: ${t.specialty}`)}>${esc(t.name)}</span>${agent(t.leader, "Leader")}${t.workers.map((w) => agent(w, "Worker")).join("")}</div>`).join("")}</div>`).join("")}</section>`).join("");
@@ -677,10 +677,10 @@
 
   // ------------------------------------------------------------------ models: the catalog by provider
   const MODEL_COLUMNS = [  // [label, tooltip] of the numeric columns
-    ["점수", "모델의 성능을 나타내는 점수다. 높을수록 성능이 좋으며 상위 역할의 에이전트에 배정한다."],
-    ["입력 $/MTok", "모델에 보내는 글 100만 토큰의 가격(미국 달러)이다. 토큰은 AI 모델이 글의 양을 세는 단위다."],
-    ["출력 $/MTok", "모델이 작성하는 글 100만 토큰의 가격(미국 달러)이다."],
-    ["컨텍스트", "모델이 한 번에 읽을 수 있는 글의 최대 양(토큰)이다."],
+    ["점수", "모델의 성능을 나타내는 점수로, 높을수록 성능이 좋아 상위 역할의 에이전트에 배정합니다."],
+    ["입력 $/MTok", "모델에 보내는 글 100만 토큰(AI 모델이 글의 양을 세는 단위)의 가격(미국 달러)입니다."],
+    ["출력 $/MTok", "모델이 작성하는 글 100만 토큰의 가격(미국 달러)입니다."],
+    ["컨텍스트", "모델이 한 번에 읽을 수 있는 글의 최대 양(토큰)입니다."],
   ];
   function modelCheckResult() {
     const c = S.modelCheck; if (!c) return "";
@@ -704,14 +704,14 @@
     const providers = [...new Set(m.models.map((r) => r.provider))];
     const groups = providers.map((p) => {
       const rows = m.models.filter((r) => r.provider === p), on = rows.some((r) => r.available);
-      return `<section class="panel grp${on ? "" : " off"}"><h2><i class="sq${on ? " normal" : ""}"></i><span class="tip"${tip(on ? "사용할 수 있는 AI 서비스다." : "사용할 수 없는 AI 서비스다. 설정의 'API 키·토큰'에 이 서비스의 키가 없거나 '사용 여부'가 false다.")}>${esc(p)}</span><span class="muted">${rows.length}</span></h2>
+      return `<section class="panel grp${on ? "" : " off"}"><h2><i class="sq${on ? " normal" : ""}"></i><span class="tip"${tip(on ? "사용할 수 있는 AI 서비스입니다." : "설정의 'API 키·토큰'에 이 서비스의 키가 없거나 '사용 여부'가 false여서 사용할 수 없는 AI 서비스입니다.")}>${esc(p)}</span><span class="muted">${rows.length}</span></h2>
         <table><thead><tr><th>모델</th>${MODEL_COLUMNS.map(([label, text]) => `<th class="num"><span class="tip"${tip(text)}>${label}</span></th>`).join("")}</tr></thead><tbody>` +
         rows.map((r) => `<tr><td><code${tip([[r.tool_calling ? "도구 사용" : "", r.vision ? "그림 입력" : "", r.supports_effort ? "검토 깊이 조절" : ""].filter(Boolean).join(", "), `분야: ${r.domains.join(", ")}`].filter(Boolean).join("\n"))}>${esc(r.id)}</code></td>
-          <td class="num">${r.score ?? `<span class="muted tip"${tip("성능 점수가 없어 에이전트에 배정하지 않는 모델이다. 추가 카탈로그 파일에 점수(performance_score)와 가격을 적으면 배정한다.")}>미평가</span>`}</td>
+          <td class="num">${r.score ?? `<span class="muted tip"${tip("성능 점수가 없어 에이전트에 배정하지 않는 모델이며, 추가 카탈로그 파일에 점수(performance_score)와 가격을 적으면 배정합니다.")}>미평가</span>`}</td>
           <td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td></tr>`).join("") + "</tbody></table></section>";
     }).join("");
-    return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip("지금 설정으로 모든 에이전트에 모델을 배정할 수 있는지 미리 확인한다. 하위 역할에 상위 역할보다 성능이 높은 모델이 배정되는 문제(계층 위반)도 찾는다. 결과는 저장하지 않는다.")}>모델 배정 점검</button>
-        <button id="models-sync" class="${S.modelBusy === "modelSync" ? "busy" : ""}" ${busy}${tip("각 AI 서비스가 제공하는 모델 목록을 받아 와서 아직 목록에 없는 모델을 추가 카탈로그 파일에 추가한다. 추가한 모델은 점수를 적어야 배정한다.")}>프로바이더 모델 동기화</button>
+    return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip("지금 설정으로 모든 에이전트에 모델을 배정할 수 있는지와 하위 역할에 상위 역할보다 성능이 높은 모델이 배정되는 문제(계층 위반)가 없는지를 저장하지 않고 미리 확인합니다.")}>모델 배정 점검</button>
+        <button id="models-sync" class="${S.modelBusy === "modelSync" ? "busy" : ""}" ${busy}${tip("각 AI 서비스가 제공하는 모델 가운데 아직 목록에 없는 모델을 추가 카탈로그 파일에 추가하며, 추가한 모델은 점수를 적어야 배정합니다.")}>프로바이더 모델 동기화</button>
         <span class="grow"></span><span class="muted tip"${tip(`Management 모델 ${m.management_model}\n하위 계층 선택 전략 ${m.strategy}`)}>Management <code>${esc(m.management_model)}</code></span></div>
       <div class="pane">${groups}</div>`;
   }
@@ -765,7 +765,7 @@
     return `<div class="wide"><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
       names.map((n) => `<tr><td><code>${esc(n)}</code></td>${f.fields.map((k) => `<td>${cell(n, k, provs[n][k.path])}</td>`).join("")}
         <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">삭제</button>`}</td></tr>`).join("") +
-      `<tr><td${tip("추가할 AI 서비스의 이름이다. 영문 소문자로 시작하고 영문 소문자, 숫자, -, _만 사용할 수 있다.")}><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+      `<tr><td${tip("추가할 AI 서비스의 이름으로, 영문 소문자로 시작하고 영문 소문자, 숫자, -, _만 사용할 수 있습니다.")}><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
         <td colspan="${f.fields.length - 1}"></td><td><button id="prov-add">추가</button></td></tr></tbody></table></div>`;
   }
 
@@ -779,7 +779,8 @@
     for (const loc of Object.keys(S.fieldErrors)) { const g = groupOf(groups, loc); if (g) rejected[g.key] = (rejected[g.key] || 0) + 1; }
     const entry = (key, label, count) => `<a href="#/settings/${esc(key)}" class="${current === key ? "active" : ""}${q && !count ? " dim" : ""}">${esc(label)}<span>${
       rejected[key] ? `<span class="chip fault">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
-    const saveTip = `변경한 값을 설정 파일에 저장한다.\n저장 위치: ${st.path}${st.exists ? "" : " (저장하면 새로 만든다)"}` + (st.restart_required ? "\n런타임이 실행 중이므로 재시작해야 저장한 값이 적용된다." : "");
+    const saveTip = (st.restart_required ? "변경한 값을 설정 파일에 저장하며, 런타임이 실행 중이므로 재시작해야 저장한 값이 적용됩니다." : "변경한 값을 설정 파일에 저장합니다.")
+      + `\n저장 위치: ${st.path}${st.exists ? "" : " (저장하면 새로 생성)"}`;
     const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="설정 검색" value="${esc(S.query)}">
       <nav class="menu" data-keep-scroll="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</nav>
       <div class="save"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${tip(saveTip)}>${saveLabel(dirty)}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></aside>`;
@@ -806,18 +807,18 @@
 
   function renderSecrets(q) {
     const sc = S.secrets; if (!sc) return "";
-    const src = (r) => !r.set ? `<span class="chip off tip"${tip("값이 없다. 값을 입력하고 저장을 누른다.")}>없음</span>`
-      : r.source === "store" ? `<span class="chip normal tip"${tip("이 화면에서 저장한 값을 사용한다. 뒤의 글자는 값의 끝 4자다.")}>저장됨 ${esc(r.hint || "")}</span>`
-      : `<span class="chip normal tip"${tip("이 PC의 환경 변수에 설정된 값을 사용한다. 이 화면에서 값을 저장하면 저장한 값을 사용한다.")}>환경 변수 ${esc(r.hint || "")}</span>`;
+    const src = (r) => !r.set ? `<span class="chip off tip"${tip("값이 없으므로 값을 입력하고 저장을 누르세요.")}>없음</span>`
+      : r.source === "store" ? `<span class="chip normal tip"${tip("이 화면에서 저장한 값을 사용하며, 뒤의 글자는 값의 끝 4자입니다.")}>저장됨 ${esc(r.hint || "")}</span>`
+      : `<span class="chip normal tip"${tip("이 PC의 환경 변수에 설정된 값을 사용하며, 이 화면에서 값을 저장하면 저장한 값을 대신 사용합니다.")}>환경 변수 ${esc(r.hint || "")}</span>`;
     const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code class="tip"${tip(`이 값을 사용하는 곳: ${r.used_by.join(", ")}`)}>${esc(r.name)}</code></td><td>${src(r)}</td>
       <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
       <td class="acts"><button data-secret-save="${esc(r.name)}" class="primary">저장</button><button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
-    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("읽을 수 없는 파일의 이름을 secrets.yaml.broken-<시각>으로 바꾸어 보관하고 빈 상태에서 다시 시작한다. 저장했던 값은 다시 입력해야 한다.")}>깨진 파일 치우기</button></div>` : "";
+    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("읽을 수 없는 파일의 이름을 secrets.yaml.broken-<시각>으로 바꾸어 보관하고 빈 상태에서 다시 시작하므로, 저장했던 값은 다시 입력해야 합니다.")}>깨진 파일 치우기</button></div>` : "";
     // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
     // shown here so the operator quotes them or saves the value again from this page.
     const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
-    const storage = `AI 서비스의 API 키와 Discord 봇 토큰처럼 외부에 알려지면 안 되는 값을 저장한다. 값은 이 PC의 ${sc.path}에 암호화하지 않고 보관하며, 화면에는 값을 표시하지 않는다.`
-      + (sc.restart_required ? "\n런타임이 실행 중이므로 재시작해야 새 값을 사용한다." : "");
+    const storage = "AI 서비스의 API 키와 Discord 봇 토큰처럼 외부에 알려지면 안 되는 값을 이 PC에 암호화하지 않고 저장하며, "
+      + (sc.restart_required ? "런타임이 실행 중이므로 재시작해야 새 값을 사용합니다." : "화면에는 값을 표시하지 않습니다.") + `\n저장 위치: ${sc.path}`;
     return `<section class="panel"><h2><span class="tip"${tip(storage)}>${SECRETS_LABEL}</span></h2>${broken}${problems}
       <table><thead><tr><th>변수</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">없음</td></tr>'}</tbody></table></section>`;
   }
@@ -825,7 +826,7 @@
   // ------------------------------------------------------------------ Markdown input
   // A text box for Markdown with two tabs: the box itself and the text as the server renders it (POST
   // /api/markdown). `key` is the draft key of the box, so the tab on display survives redraws like the draft does.
-  const MD_TIP = "Markdown 서식으로 작성한다.\n목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 쓴다.";
+  const MD_TIP = "Markdown 서식으로 작성하며, 목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 씁니다.";
   const MD_INDENT = "    ";  // one list level: enough for a nested item under any bullet or number marker
   const MD_OUTDENT = new RegExp(`^ {1,${MD_INDENT.length}}`);  // what one level out removes from a line
   // indent, then a bullet, a number with its delimiter or a quote mark, spaces, and the box of a task item
@@ -913,7 +914,7 @@
     const blocked = !n || !!n.problem || !branches.length;
     return `<h2><span class="tip"${tip(info)}>새 run</span></h2>${n && n.problem ? problemBar(n.problem) : ""}<form id="start-form" class="row">
         ${mdInput("start-instruction", "지시사항", "start-instruction", "data-focus")}
-        <label><span class="tip"${tip("작업의 출발점이 되는 브랜치다. 에이전트는 이 브랜치의 내용에서 작업을 시작하고, 결과를 병합해 달라는 요청(PR)도 이 브랜치로 보낸다.")}>기준 브랜치</span>
+        <label><span class="tip"${tip("작업의 출발점이 되는 브랜치로, 에이전트는 이 브랜치의 내용에서 작업을 시작하고 결과를 병합해 달라는 요청(PR)도 이 브랜치로 보냅니다.")}>기준 브랜치</span>
           <select id="start-base">${branches.map((b) => `<option${b === base ? " selected" : ""}>${esc(b)}</option>`).join("")}</select></label><span class="grow"></span>
         <button type="button" data-close>취소</button><button class="primary" type="submit"${blocked ? " disabled" : ""}>run 시작</button></form>`;
   }
