@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from src.gitops.service import GitService
@@ -205,6 +206,33 @@ async def test_a_branch_checked_out_under_an_earlier_worktree_root_is_not_moved_
     assert sh("git", "rev-parse", branch, cwd=repo) == ours != theirs
     assert sh("git", "status", "--porcelain", cwd=wt) == ""  # the checkout still matches its branch
     assert list(mirror.held) == [branch] and sh("git", "rev-parse", branch, cwd=remote) == theirs
+    await mirror.stop()
+
+
+async def test_a_branch_whose_checkout_was_deleted_takes_over_the_commits_of_the_remote(repo, tmp_path):
+    """git lists a worktree until ``worktree prune``, also when its directory is gone. Such a branch has no files
+    that could fall behind its ref: the mirror fast-forwards it like a branch that was never checked out."""
+    branch = "adw/r1/develop.w1/core/alice.k1"
+    git = GitService(repo, repo / ".adw" / "worktree")
+    await git.create_branch(branch, "main")
+    shutil.rmtree(await git.ensure_worktree(branch))
+    assert await git.worktree_of(branch) is not None
+    remote = repo.parent / "remote.git"
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n', encoding="utf-8")
+    errors: list[str] = []
+    mirror = _mirror(git, ledger, errors)
+    await mirror.start()
+    await mirror.sync()
+    ours = sh("git", "rev-parse", branch, cwd=repo)
+    operator = tmp_path / "operator"
+    sh("git", "clone", "-q", str(remote), str(operator), cwd=tmp_path)
+    theirs = _commit_on(operator, branch, "fix.txt")
+    (ledger / "r1.jsonl").write_text('{"k": "msg"}\n{"k": "ack"}\n', encoding="utf-8")  # something to sync
+    await mirror.sync()
+    assert sh("git", "rev-parse", branch, cwd=repo) == theirs != ours
+    assert mirror.held == {} and errors == []
     await mirror.stop()
 
 
