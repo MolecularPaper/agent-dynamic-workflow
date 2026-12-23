@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
+from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
 from tests.wording import tooltip_faults
 
@@ -611,6 +613,12 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
     # the name fields say where the value itself is entered
     for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
         assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력합니다." in helps[path]
+
+
+def test_the_page_words_no_sentence_in_the_plain_form():
+    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
+    the documents (-한다, -이다)."""
+    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
 
 
 def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
