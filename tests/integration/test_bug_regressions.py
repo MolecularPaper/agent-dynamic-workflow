@@ -14,6 +14,7 @@ from src.config import DiscordConfig
 from src.domain.envelope import Envelope, MsgType, Verdict, is_run_id
 from src.domain.work import RunView
 from src.gitops.service import GitError, GitService
+from src.i18n import t
 from src.llm.base import TransientLLMError
 from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
@@ -173,8 +174,8 @@ async def test_the_discord_run_list_contains_run_threads_only():
                    SimpleNamespace(name="zzz")]
 
         async def archived_threads(self, limit=None):
-            for t in [SimpleNamespace(name="r20260901-000000 · W1/dev")]:
-                yield t
+            for thread in [SimpleNamespace(name="r20260901-000000 · W1/dev")]:
+                yield thread
 
     m._guild = SimpleNamespace(id=1)
     m._channels["adw-runs"] = Forum()
@@ -191,7 +192,7 @@ async def test_budget_answers_must_be_positive_finite_amounts(repo):
         with pytest.raises(ValueError, match="0보다 큰 금액"):
             await rt.answer(run, "ok", bad)
     assert RunView(await messenger.history(run)).of_type(MsgType.ANSWER) == []
-    assert "answer recorded" in await rt.answer(run, "ok", 5.0)
+    assert await rt.answer(run, "ok", 5.0) == t("commands.answer_recorded", run=run)
 
 
 async def test_an_unknown_base_branch_is_explained_with_the_branch_the_repository_has(repo, tmp_path):

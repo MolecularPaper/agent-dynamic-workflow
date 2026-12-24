@@ -17,6 +17,7 @@ from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
@@ -170,7 +171,7 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
             assert res.status_code == 400 and "추가 예산은 숫자로 입력하세요" in res.json()["error"]
         assert (await s.messenger.history(run))[-1].envelope.id == question.id
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
-        assert res.status_code == 200 and "answer recorded" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.answer_recorded", run=run)
         answer = (await s.messenger.history(run))[-1].envelope
         assert answer.type == MsgType.ANSWER and answer.reply_to == question.id
         assert answer.payload["approve_budget_usd"] == 5.0
@@ -666,9 +667,9 @@ async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_m
 
         rt.handlers["director"] = Accepts()  # the cause is fixed: the next attempt goes through
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": "nope"}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.status_code == 200 and "is not an undeliverable message" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.not_undeliverable", message="nope", run="r1")
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": directive.id}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.json()["result"] == "redelivered 1 message(s) of run `r1`"
+        assert res.json()["result"] == t("commands.redelivered", count=1, run="r1")
         await rt.idle()
         # the message is processed now, and (with this stub) nothing followed: the run can never move again
         row = (await s.client.get("/api/overview")).json()["runs"][0]

@@ -71,6 +71,12 @@
       "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
       "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen."
     },
+    "run": {
+      "no_commits": "The repository has no commits, so a run cannot start. Make the first commit in the project folder, then start again (git add -A, then git commit -m \"first commit\").",
+      "budget_positive": "The extra budget must be an amount greater than 0.",
+      "unknown_base": "The base branch cannot be found ({{base}}). The repository has no branch with this name. Give a branch that exists in the repository as the base branch.",
+      "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch."
+    },
     "secrets": {
       "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
       "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
@@ -83,6 +89,17 @@
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",
+    "answer_recorded": "answer recorded for run `{{run}}`",
+    "no_open_question": "no open question",
+    "no_open_question_latest": "no open question in the latest run ({{run}}); pass run:<id> for another run",
+    "none": "none",
+    "cancelled": "run `{{run}}` cancelled",
+    "no_runs": "no runs",
+    "resumed": "re-dispatched {{count}} pending messages of run `{{run}}`",
+    "resumed_but": "re-dispatched {{count}} pending messages of run `{{run}}` ({{reason}})",
+    "not_undeliverable": "message `{{message}}` of run `{{run}}` is not an undeliverable message",
+    "no_undeliverable": "run `{{run}}` has no undeliverable messages",
+    "redelivered": "redelivered {{count}} message(s) of run `{{run}}`",
     "wait": {
       "finished": "the run has already finished",
       "cancelled": "the run was cancelled",
