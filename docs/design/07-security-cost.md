@@ -43,6 +43,8 @@
     Claude Code 로그인(구독)으로 실행한 턴의 비용은 Claude Code가 계산한 정가 추정치이며 청구되지 않으므로, 봉투의 `usage.subscription_usd`에 따로 기록하고 예산 판정에서 제외한다(`Usage.billed_usd`, `Runtime._check_budget`).
     Codex 로그인(ChatGPT 요금제)으로 실행한 턴의 비용은 실행기가 카탈로그의 가격으로 계산한 추정치이다.
     이 비용도 청구되지 않으므로 같은 방식으로 `usage.subscription_usd`에 기록하고 예산 판정에서 제외한다.
+    Antigravity 로그인(Google 계정의 요금제)으로 실행한 턴의 비용도 실행기가 카탈로그의 가격으로 계산한 추정치다.
+    이 비용도 `usage.subscription_usd`에 기록하고 예산 판정에서 제외한다.
     대시보드의 run 비용에는 이 금액이 포함되며, 비용의 툴팁이 '예산에서 제외한 구독 로그인 사용분'으로 그 금액을 표시한다.
     `subscription_usd`가 없는 이전 버전의 이력은 비용 전액을 예산에 집계한다.
     검증: `test_the_budget_leaves_out_the_cost_of_turns_on_a_subscription_login`
@@ -57,6 +59,16 @@
     값이 `chatgpt`이면 ChatGPT 요금제 로그인으로 판정한다.
     값이 `apiKey`(API 키 로그인)이거나 계정이 없으면 비용을 예산에 집계하고 로그에 경고를 한 번 기록한다.
     검증: `test_only_the_login_of_a_chatgpt_plan_is_a_subscription`
+  - Antigravity의 구독 로그인 판정: `AntigravityProvider`가 첫 세션을 시작하기 전에 `agy login --status`를 실행하여 출력을 읽는다.
+    출력에 `(Google OAuth)`가 있으면 Google 계정 로그인으로 판정한다.
+    2026-12-24에 `agy` 1.6.3에서 Google 계정 로그인의 출력이 이 문구를 포함함을 확인했다.
+    이 문구가 없으면 비용을 예산에 집계하고 로그에 경고를 한 번 기록한다.
+    이 출력에는 계정의 이메일 주소가 있으므로 로그와 오류 문구에 기록하지 않는다.
+    Antigravity 요금제 문서는 AI 크레딧 초과 사용을 켜면 모델 한도를 다 쓴 뒤 구매한 AI 크레딧을 사용하고, 끄면 크레딧을 사용하지 않으며 한도가 재설정될 때까지 기다려야 한다고 적는다(출처: [Antigravity 요금제 문서](https://antigravity.google/docs/plans/), 2026-12-23 확인).
+    ADW는 세션의 설정에서 `useG1Credits`를 `false`로 지정한다.
+    이 키가 요금제 문서의 AI 크레딧 설정에 해당한다는 것은 키의 이름으로 판단한 것이며, 한도가 소진된 상태에서의 동작은 확인하지 않았다.
+    AI 크레딧으로 청구된 사용은 구별하지 못한다.
+    검증: `test_only_the_login_of_an_account_is_a_subscription`
   - 구독 로그인만 사용하는 run은 예산으로 멈추지 않는다.
     이 경우 run을 멈추는 장치는 검토 루프 한도(03 문서 5절)와 구독 플랜의 사용량 한도(04 문서 2절)다.
     사용량 한도로 멈춘 run은 재설정 시각에 자동으로 재개되므로, 사용량 한도는 run 하나가 사용하는 총량을 제한하지 않는다.
