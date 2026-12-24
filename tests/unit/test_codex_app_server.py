@@ -8,14 +8,9 @@ import textwrap
 
 import pytest
 
-from src.llm import codex_app_server
-from src.llm.codex_app_server import (
-    AppServerClosed,
-    AppServerConnection,
-    AppServerError,
-    ServerMessage,
-    open_app_server,
-)
+from src.llm import cli_process, codex_app_server
+from src.llm.cli_process import CliProcess, CliProcessClosed
+from src.llm.codex_app_server import AppServerConnection, AppServerError, ServerMessage, open_app_server
 from src.paths import codex_working_dir
 
 # Plays ``codex app-server`` on its standard streams: one JSON message per line, the request's method says what
@@ -57,7 +52,7 @@ async def serve(*args: str) -> tuple[AppServerConnection, asyncio.subprocess.Pro
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-c", SERVER, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE)
-    return AppServerConnection(process), process
+    return AppServerConnection(CliProcess(process, "codex app-server")), process
 
 
 async def test_a_request_returns_its_result_and_keeps_what_the_server_sent_meanwhile():
@@ -92,9 +87,9 @@ async def test_an_error_response_names_the_method_and_the_servers_message():
 async def test_a_process_that_ends_closes_the_connection_with_its_last_error_output():
     connection, _ = await serve()
     try:
-        with pytest.raises(AppServerClosed, match="fatal: the reason"):
+        with pytest.raises(CliProcessClosed, match="fatal: the reason"):
             await connection.request("die")
-        with pytest.raises(AppServerClosed):
+        with pytest.raises(CliProcessClosed):
             await connection.request("echo")
     finally:
         await connection.aclose()
@@ -104,7 +99,7 @@ async def test_a_request_that_gets_no_response_is_given_up(monkeypatch):
     monkeypatch.setattr(codex_app_server, "_REQUEST_TIMEOUT", 0.2)
     connection, _ = await serve()
     try:
-        with pytest.raises(AppServerClosed, match="did not answer silent"):
+        with pytest.raises(CliProcessClosed, match="did not answer silent"):
             await connection.request("silent")
         assert await connection.request("echo", {"still": "usable"}) == {"still": "usable"}
     finally:
@@ -116,7 +111,7 @@ async def test_closing_ends_the_process_and_terminates_one_that_stays(monkeypatc
     await connection.aclose()
     assert process.returncode == 0  # it ended by itself when its input closed
 
-    monkeypatch.setattr(codex_app_server, "_EXIT_TIMEOUT", 0.3)
+    monkeypatch.setattr(cli_process, "_EXIT_TIMEOUT", 0.3)
     connection, process = await serve("--stay")
     await connection.aclose()
     assert process.returncode not in (None, 0)
@@ -146,12 +141,12 @@ async def test_the_cli_is_started_in_the_operators_own_directory_with_room_for_l
 
 async def test_a_cli_that_cannot_be_started_is_a_closed_connection(tmp_path, monkeypatch):
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
-    with pytest.raises(AppServerClosed, match="could not be started"):
+    with pytest.raises(CliProcessClosed, match="could not be started"):
         await open_app_server(str(tmp_path / "no-such-codex"))
 
 
 async def test_a_directory_to_start_in_that_cannot_be_made_is_a_closed_connection(tmp_path, monkeypatch):
     (tmp_path / "home").write_text("a file where the ADW directory should be")
     monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
-    with pytest.raises(AppServerClosed, match="could not be started"):
+    with pytest.raises(CliProcessClosed, match="could not be started"):
         await open_app_server(sys.executable)

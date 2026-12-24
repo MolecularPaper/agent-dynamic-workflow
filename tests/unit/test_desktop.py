@@ -124,8 +124,9 @@ async def test_settings_are_read_from_and_written_to_the_config_file(tmp_path, m
         providers = fields["models.providers"]
         assert providers["type"] == "providers" and set(providers["fixed"]) == {"anthropic", "openai", "gemini"}
         kinds = next(f for f in providers["fields"] if f["path"] == "kind")["choices"]
-        assert "fake" not in kinds and "codex" in kinds
-        assert providers["login_kinds"] == ["claude_code", "codex"]  # the page gives these no API key variable
+        assert "fake" not in kinds and "codex" in kinds and "antigravity" in kinds
+        # the page gives these no API key variable
+        assert providers["login_kinds"] == ["antigravity", "claude_code", "codex"]
         assert "sk-" not in res.text
 
         # Large ids arrive as strings (JavaScript numbers round above 2^53) and are read back as ints.
