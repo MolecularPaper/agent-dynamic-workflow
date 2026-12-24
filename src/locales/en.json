@@ -55,6 +55,17 @@
     "catalog": {
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
     },
+    "discord": {
+      "token_rejected": "Discord rejected the bot token. Issue a new token in the Bot menu of the Discord Developer Portal and save it in 'API keys & tokens' of the settings.",
+      "intent_disabled": "The bot is not allowed to read message content. Turn on Message Content Intent in the Bot menu of the Discord Developer Portal.",
+      "guild_not_found": "The configured Discord server cannot be found. Check that 'Server (guild) id' in the settings is correct.",
+      "forbidden": "Discord refused the bot's request. Check that the bot was invited to the server of 'Server (guild) id', and that the bot and applications.commands scopes and the Manage Channels and Manage Webhooks permissions were selected when inviting it.",
+      "not_ready": "The Discord connection could not be prepared ({{detail}}).",
+      "guild_missing": "There is no Discord server id. Enter 'Server (guild) id' in the Messenger menu of the settings.",
+      "token_missing": "There is no Discord bot token. Save the bot token in 'API keys & tokens' of the settings.",
+      "category_missing": "There is no Discord category name. Enter 'Category' in the Messenger menu of the settings.",
+      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again."
+    },
     "messenger": {
       "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
       "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
@@ -70,11 +81,24 @@
       "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
     }
   },
+  "commands": {
+    "started": "run `{{run}}` started on base `{{base}}`"
+  },
   "app": {
     "title": "ADW Admin Dashboard"
   },
   "language": {
     "name": "English"
+  },
+  "discord": {
+    "commands": {
+      "run": "Start a workflow run",
+      "answer": "Answer the pending question of a run",
+      "cancel": "Cancel a run",
+      "resume": "Re-dispatch the unprocessed messages of a run",
+      "status": "Show run status"
+    },
+    "error": "error: {{cause}}"
   },
   "common": {
     "save": "Save"

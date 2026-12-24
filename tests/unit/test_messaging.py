@@ -7,6 +7,7 @@ import pytest
 
 from src.config import DiscordConfig
 from src.domain.envelope import Envelope, MsgType, Usage
+from src.i18n import t
 from src.messaging.discord_transport import resolve_destination, run_of_thread
 from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
 from src.messaging.memory_transport import InMemoryMessenger
@@ -173,8 +174,8 @@ async def test_archived_threads_are_reused_and_reopened():
 
         async def archived_threads(self, limit=None):
             scans.append(limit)
-            for t in (Thread(name="old"), Thread(name="dept-w1")):
-                yield t
+            for thread in (Thread(name="old"), Thread(name="dept-w1")):
+                yield thread
 
     cache: dict = {}
     channel = Channel()
@@ -204,8 +205,8 @@ async def test_a_thread_archived_after_the_scan_is_still_found():
 
         async def archived_threads(self, limit=None):
             scans.append(limit)
-            for t in self.archive:
-                yield t
+            for thread in self.archive:
+                yield thread
 
     cache: dict = {}
     channel = Channel()
@@ -324,7 +325,7 @@ async def test_a_failing_slash_command_reports_the_error_to_the_user():
     await report_command_error(deferred, wrapped)
     fresh = SimpleNamespace(response=Response(False), followup=Followup())
     await report_command_error(fresh, app_commands.AppCommandError("x" * 3000))
-    assert sent[0] == ("followup", "error: run r9 has no DIRECTIVE")
+    assert sent[0] == ("followup", t("discord.error", cause="run r9 has no DIRECTIVE"))
     assert sent[1][0] == "response" and sent[1][2] is True and len(sent[1][1]) == 1990
 
 
