@@ -35,10 +35,10 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - 명령은 허용목록 방식으로만 실행된다.
   - 검토 루프에 한도를 두고, 초과하면 에스컬레이션한다(한도를 0으로 지정하면 적용하지 않는다).
   - 모든 작업지시가 승인되면 Director가 정한 테스트·린트 명령으로 결과를 검증하고, 실패하면 수정을 지시한다([워크플로우 문서 7절](docs/design/03-workflow.md)).
-  - 예산에 도달하면 run을 일시정지한다(Claude Code 로그인과 Codex 로그인으로 사용한 비용은 예산에 집계하지 않는다).
+  - 예산에 도달하면 run을 일시정지한다(Claude Code 로그인, Codex 로그인, Antigravity 로그인으로 사용한 비용은 예산에 집계하지 않는다).
 
 ## 빠른 시작
-1. **사전 요구사항**: Python 3.11 이상, git 2.38 이상, [uv](https://docs.astral.sh/uv/). 선택: Docker(샌드박스), `claude` CLI(Claude Code 로그인), `codex` CLI(Codex 로그인). 자세한 표는 [운영 문서 1절](docs/design/09-operations.md)에 있다.
+1. **사전 요구사항**: Python 3.11 이상, git 2.38 이상, [uv](https://docs.astral.sh/uv/). 선택: Docker(샌드박스), `claude` CLI(Claude Code 로그인), `codex` CLI(Codex 로그인), `agy` CLI(Antigravity 로그인). 자세한 표는 [운영 문서 1절](docs/design/09-operations.md)에 있다.
 2. **Discord 봇 준비**: 애플리케이션·봇 생성, MESSAGE_CONTENT intent, 서버 초대, 서버 id 확인. 절차는 [운영 문서 2절](docs/design/09-operations.md)을 따른다.
    Discord 서버 하나에서 여러 프로젝트를 실행할 수 있으며, 채널은 프로젝트마다 하나씩 두는 카테고리 안에 만든다.
 3. **설치와 실행**
@@ -75,6 +75,17 @@ Codex CLI를 설치하고 `codex login`으로 로그인한다.
 Codex의 모델은 Department 계층과 Team 계층에만 배정된다.
 관리 역할은 Claude만 사용하기 때문이다.
 자세한 내용은 [설정 문서 6절](docs/design/08-configuration.md)에 있다.
+
+Antigravity CLI의 모델을 API 키 대신 Antigravity 로그인(Google 계정의 요금제)으로 실행할 수 있다.
+Antigravity CLI를 설치하고 `agy login`으로 로그인한다.
+대상 프로젝트의 `.adw/config.yaml`에서 `models.providers`에 `kind: antigravity`인 프로바이더를 추가한다.
+추가로 설치할 extra는 없다.
+모델은 설정의 모델 화면에서 '프로바이더 모델 동기화'로 카탈로그에 추가한다.
+카탈로그에 점수와 가격을 입력해야 모델이 배정된다.
+Antigravity의 모델은 Department 계층과 Team 계층에만 배정된다.
+관리 역할은 Claude만 사용하기 때문이다.
+사용량은 요금제의 주간 한도에서 차감되며 run 하나가 주간 한도를 모두 사용할 수 있다.
+자세한 내용은 [설정 문서 7절](docs/design/08-configuration.md)에 있다.
 
 ## 문서
 - [설계 개요](docs/design/00-overview.md): 조직, 메신저 프로토콜, 워크플로우, 런타임, Git, 재개, 보안·비용, 설정, 운영
