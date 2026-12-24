@@ -40,7 +40,6 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from importlib import metadata
 from typing import Any
 
 from src.llm.base import (
@@ -63,6 +62,7 @@ from src.llm.base import (
 from src.llm.cli_process import CliProcessClosed
 from src.llm.codex_app_server import AppServerConnection, AppServerError, open_app_server
 from src.paths import CODEX_COMMAND, codex_cli
+from src.version import package_version
 
 log = logging.getLogger(__name__)
 
@@ -70,8 +70,6 @@ Connect = Callable[[str], Awaitable[AppServerConnection]]
 
 _CLIENT_NAME = "adw"
 _CLIENT_TITLE = "ADW"
-_DISTRIBUTION = "agent-dynamic-workflow"  # the installed package whose version the client reports
-_UNKNOWN_VERSION = "0"  # reported where the package metadata is not installed (a bundled executable)
 _NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
 _MAX_NUDGES = 2
 # The isolation requires developer instructions besides the base instructions (ADW's system prompt).
@@ -101,13 +99,6 @@ _REJECTED = frozenset({"unauthorized", "apiKeySpendLimitExceeded", "projectSpend
                        "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded"})
 _OVERLOADS = frozenset({"rateLimitExceeded", "serverOverloaded", "internalServerError"})
 _HTTP_STATUS = "httpStatusCode"  # member of the values that describe a failed connection to the model API
-
-
-def _client_version() -> str:
-    try:
-        return metadata.version(_DISTRIBUTION)
-    except metadata.PackageNotFoundError:
-        return _UNKNOWN_VERSION
 
 
 def _usage(total: dict[str, Any]) -> TokenUsage:
@@ -244,7 +235,7 @@ class CodexProvider(AgentLoopProvider):
         connection = await self._connect(codex_cli(self.cli_path) or CODEX_COMMAND)
         try:
             await connection.request("initialize", {
-                "clientInfo": {"name": _CLIENT_NAME, "title": _CLIENT_TITLE, "version": _client_version()},
+                "clientInfo": {"name": _CLIENT_NAME, "title": _CLIENT_TITLE, "version": package_version()},
                 "capabilities": {"experimentalApi": True}})
             await connection.notify("initialized")
             yield connection
