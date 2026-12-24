@@ -125,6 +125,10 @@
     "delivery": {
       "base_not_branch": "The value given as the base branch ({{base}}) is not a branch. A PR must target a branch. Give a branch, or turn off 'Create PR/MR on completion' in the settings to run from a commit or tag."
     },
+    "page": {
+      "unreachable": "Cannot connect to the program. Check that adw-desktop is running.",
+      "bad_response": "{{status}}: the answer could not be read as JSON ({{detail}})"
+    },
     "secrets": {
       "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
       "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
@@ -478,6 +482,30 @@
     "root": {
       "label": "General",
       "help": "Settings that apply to the whole project."
+    },
+    "save_tip": "Saves the changed values to the configuration file.",
+    "restart_applies": "It applies after the runtime restarts.",
+    "saved_at": "Location: {{path}}",
+    "created_at": "File to be created: {{path}}",
+    "one_per_line": "One per line",
+    "providers": {
+      "new_tip": "The name of the AI service to add.\nAllowed characters: lowercase letters, digits, -, _",
+      "new_name": "New name",
+      "bad_name": "A provider name must start with a lowercase letter and may contain only lowercase letters, digits, - and _.",
+      "duplicate": "A provider with the same name already exists. Enter another name."
+    },
+    "rejected": "Errors",
+    "search": "Search settings",
+    "reset": "Discard changes",
+    "unreadable": "The file cannot be read, so the defaults are shown:",
+    "no_match": "No setting matches.",
+    "overwrite_confirm": "{{error}}\n\nSaving replaces the whole file with the values of this screen. Save?",
+    "overwrite": "Replace",
+    "language": {
+      "title": "Language",
+      "tip": "The language of this program's screens.",
+      "label": "Display language",
+      "label_tip": "Choose the language to show the screens in.\nThe change applies at once to every project."
     }
   },
   "app": {
@@ -675,10 +703,250 @@
     "gave_up": "It failed after several attempts, so automatic retries were stopped. Redeliver it from the dashboard or retry with the `/adw resume` command.",
     "summary": "{{agent}} could not handle the {{type}} message. {{title}}. {{cause}} {{told}}"
   },
+  "bars": {
+    "not_started": "The runtime did not start: {{title}}",
+    "config_error": "Configuration file error: {{error}}",
+    "start_failed": "Runtime start failed: {{error}}",
+    "secrets_unreadable": "The saved secrets file cannot be read:"
+  },
+  "runtime": {
+    "paused_until": "until {{time}}",
+    "states": {
+      "stopped": "Stopped",
+      "starting": "Starting",
+      "stopping": "Stopping",
+      "error": "Error"
+    },
+    "mode_tip": "Selects how the runtime runs.\n- Run agents: the agents do the work\n- Observe only: only progress is shown",
+    "modes": {
+      "serve": "Run agents",
+      "observe": "Observe only"
+    },
+    "restart": "Restart",
+    "stop": "Stop",
+    "start": "Start",
+    "panel": {
+      "inflight": "Messages in progress",
+      "mailboxes": "Mailboxes",
+      "queued": "queued",
+      "pauses": "Provider pauses",
+      "usage_limit": "usage limit",
+      "retry": "retry {{attempt}}",
+      "mirror": "History mirror",
+      "last_sync": "last sync {{time}}",
+      "not_synced": "not synced yet",
+      "loaded_runs": "Loaded runs",
+      "recent_errors": "Recent errors",
+      "updated": "Updated",
+      "auto_refresh": "Refresh every 5 seconds"
+    },
+    "title": "Runtime"
+  },
+  "runs": {
+    "total": "{{count}} runs · {{cost}}",
+    "resumes": "resumes {{time}}",
+    "tip": {
+      "unloaded": "{{run}}\nMessages {{count}}",
+      "dead_letters": "Delivery failures {{count}}",
+      "checks_failed": "Verification failed",
+      "unresolved": "Unresolved {{count}}",
+      "errors": "Errors {{count}}",
+      "escalations": "Escalations {{count}}",
+      "base": "Base branch {{base}} · requested by {{requester}}",
+      "started": "Started {{time}}",
+      "totals": "Messages {{messages}} · work items {{approved}}/{{total}} · cost {{cost}}"
+    },
+    "new": "New run",
+    "refresh_tip": "Refreshes the run list.\nIt was refreshed {{seconds}} seconds ago.",
+    "refresh": "Refresh",
+    "summary_tip": "In progress {{in_progress}} · waiting or stopped {{waiting}} · finished {{finished}}",
+    "new_tip": "Management model {{model}} · strategy {{strategy}}\nBudget {{budget}}\nProviders {{providers}}",
+    "base_tip": "The branch the run starts from.",
+    "base": "Base branch",
+    "start": "Start run"
+  },
+  "run": {
+    "not_loaded": "No DIRECTIVE · {{count}} messages",
+    "more_messages": "+{{count}} more",
+    "meta": {
+      "requester": "Requested by {{requester}}",
+      "updated": "Updated {{time}}",
+      "tokens": "Input {{input}} · output {{output}} tokens",
+      "extra_budget": "Approved extra budget {{amount}}",
+      "subscription": "Subscription login use excluded from the budget {{amount}}"
+    },
+    "resume_tip": "Delivers the unprocessed messages again.",
+    "redeliver": "Redeliver",
+    "cancel": "Cancel run",
+    "question": {
+      "budget": "Budget approval",
+      "confirm": "Confirmation request"
+    },
+    "answer": "Answer",
+    "extra_budget": "Extra budget (USD)",
+    "stopped_tip": "{{time}}\nWork item {{item}} · {{attempts}} attempts",
+    "original_error": "Original error",
+    "dead_letters_tip": "Messages the agents could not handle.",
+    "dead_letters": "Delivery failures",
+    "recipient": "To",
+    "last_error": "Last error",
+    "attempts_tip": "Work item {{item}} · {{attempts}} attempts",
+    "tabs": {
+      "report": "Report",
+      "items": "Work items",
+      "messages": "Messages",
+      "usage": "Usage",
+      "records": "Records",
+      "instruction": "Instruction",
+      "docs": "Documents"
+    },
+    "report": {
+      "risks": "Risks",
+      "final_check": "Final verification",
+      "checks_failed": "The run ended with the final verification commands failing.",
+      "unresolved": "Work orders closed at the review limit with unresolved points:",
+      "check_commands": "Final verification commands",
+      "delivery_failed": "Delivery failed:"
+    },
+    "items": {
+      "owner": "Owner",
+      "branch_tip": "Branch {{branch}}\nUpdated {{time}}",
+      "branches": "Branches"
+    },
+    "messages": {
+      "all_types": "All types",
+      "recent_tip": "Only the latest {{count}} messages are shown.",
+      "route": "From → To",
+      "summary": "Summary",
+      "item_tip": "Work item {{item}}",
+      "cost_tip": "Cost {{cost}}"
+    },
+    "usage": {
+      "agent": "Agent",
+      "tip": "Turns {{turns}} · input {{input}} · output {{output}} tokens"
+    },
+    "records": {
+      "arbitration": "Review limit arbitration",
+      "errors": "Errors",
+      "escalations": "Escalations",
+      "notes": "Director notes"
+    },
+    "docs": {
+      "status": "Status document",
+      "org": "Organization of this run"
+    },
+    "cancel_confirm": "Cancel run {{run}}?"
+  },
+  "org": {
+    "agents": "{{count}} agents",
+    "roles": {
+      "division": "Sets the work of each department and reviews the results.",
+      "manager": "Reviews the department plan and the teams' results.",
+      "planner": "Writes the department's work plan.",
+      "leader": "Divides the work and assigns it to Workers.",
+      "worker": "Writes and edits the files."
+    },
+    "address": "Address {{address}}",
+    "unassigned": "The model is assigned when work starts.",
+    "model": "Model {{model}}",
+    "model_scored": "Model {{model}} · score {{score}}",
+    "registered": "The organization registered at {{ref}} of the repository.",
+    "default": "No organization is registered, so the default organization is shown.",
+    "division_tip": "Specialty: {{specialty}}\nHead: {{head}}",
+    "department_tip": "Department id {{id}}\nSpecialty: {{specialty}}",
+    "team_tip": "Team id {{id}}\nSpecialty: {{specialty}}",
+    "history": "Change history",
+    "history_title": "Organization change history"
+  },
+  "models": {
+    "check": {
+      "registry": "registry of {{ref}}",
+      "default_org": "default organization (no registry)",
+      "no_violation": "No tier violation",
+      "violations": "{{count}} tier violations",
+      "summary": "{{verdict}} · target {{org}} · usable providers {{providers}} · {{count}} assignments",
+      "failed": "Cannot assign: {{error}}",
+      "violation_list": "Tier violations",
+      "assigned": "Assigned models",
+      "tip": "Checks whether models can be assigned with the current settings.",
+      "title": "Model assignment check"
+    },
+    "sync": {
+      "added": "Added {{count}} models to the catalog file {{path}}.",
+      "restart": "They appear in the table after the runtime restarts.",
+      "failed_providers": "Providers whose model list could not be read:",
+      "tip": "Adds new models that are not in the list to the catalog file.",
+      "title": "Provider model sync",
+      "confirm": "If there are models that are not in the catalog, the operator's catalog file is rewritten and its comments are not kept. Continue?",
+      "ok": "Sync"
+    },
+    "columns": {
+      "score": {
+        "label": "Score",
+        "tip": "The score that shows the model's performance."
+      },
+      "price_in": {
+        "label": "Input $/MTok",
+        "tip": "The price per 1 million tokens of text sent to the model.\nThe unit is US dollars."
+      },
+      "price_out": {
+        "label": "Output $/MTok",
+        "tip": "The price per 1 million tokens of text the model generates.\nThe unit is US dollars."
+      },
+      "context": {
+        "label": "Context",
+        "tip": "The amount of text the model can process at once.\nThe unit is tokens."
+      }
+    },
+    "provider_on": "An AI service that can be used.",
+    "provider_off": "A service with no API key or with 'Enabled' set to false.",
+    "features": {
+      "tools": "Tool use",
+      "vision": "Image input",
+      "effort": "Adjustable review depth"
+    },
+    "domains": "Domains: {{domains}}",
+    "unscored_tip": "A model without a performance score is not assigned.",
+    "unscored": "Unscored",
+    "settings_tip": "Management model {{model}}\nLower-tier selection strategy {{strategy}}",
+    "available": "available",
+    "unavailable": "unavailable"
+  },
   "common": {
-    "save": "Save"
+    "save": "Save",
+    "no_value": "(none)",
+    "state": "State",
+    "none": "None",
+    "time": "Time",
+    "type": "Type",
+    "search": "Search",
+    "model": "Model",
+    "cost": "Cost",
+    "name": "Name",
+    "delete": "Delete",
+    "add": "Add",
+    "close": "Close",
+    "cancel": "Cancel",
+    "done": "Done"
   },
   "secrets": {
+    "storage_tip": "API keys and tokens are stored on this PC without encryption.",
+    "title": "API keys & tokens",
+    "unset_tip": "Enter a value and press Save.",
+    "stored_tip": "The value saved on this screen is used.\nOnly the last 4 characters of the value are shown.",
+    "stored": "Saved",
+    "env_tip": "The value set in an environment variable of this PC is used.",
+    "env": "Environment variable",
+    "used_by_tip": "Used by: {{users}}",
+    "replace": "Replace with a new value",
+    "enter": "Enter a value",
+    "discard_tip": "Keeps the unreadable file under another name.\nEnter the values again.",
+    "discard": "Move the broken file aside",
+    "variable": "Variable",
+    "value": "Value",
+    "discard_confirm": "Move the unreadable secrets file aside and continue with an empty store?",
+    "discard_ok": "Move aside",
+    "delete_confirm": "Delete the saved value of {{name}}?",
     "used_by": {
       "provider": "Provider {{name}}",
       "discord": "Discord bot",
@@ -686,8 +954,86 @@
       "gitlab": "MR creation (GitLab)"
     }
   },
+  "markdown": {
+    "write": "Write",
+    "write_tip": "Write in Markdown.\n- Enter in a list: next item\n- Tab in a list: indent",
+    "preview": "Preview",
+    "preview_failed": "Preview failed: {{error}}"
+  },
+  "nav": {
+    "runs": "Runs",
+    "org": "Organization",
+    "models": "Models",
+    "settings": "Settings"
+  },
+  "states": {
+    "in_progress": {
+      "label": "In progress",
+      "tip": "The agents are working on the run."
+    },
+    "waiting_answer": {
+      "label": "Waiting for an answer",
+      "tip": "The run continues after you answer the agent's question."
+    },
+    "paused_budget": {
+      "label": "Waiting for budget approval",
+      "tip": "The whole budget has been used.\nTo continue, raise the budget under 'Budget approval' of the run."
+    },
+    "paused_usage_limit": {
+      "label": "Stopped at the usage limit",
+      "tip": "The usage limit of the AI service was reached."
+    },
+    "paused_provider_retry": {
+      "label": "Waiting for a provider retry",
+      "tip": "Waiting for the next retry after an AI service error."
+    },
+    "blocked": {
+      "label": "Stopped by a delivery failure",
+      "tip": "The run stopped because an agent failed to handle a message."
+    },
+    "action_needed": {
+      "label": "Action needed",
+      "tip": "Some work needs your attention."
+    },
+    "stalled": {
+      "label": "Stalled",
+      "tip": "The run stopped because there is no message to process.\nCancel the run and start a new one."
+    },
+    "finished": {
+      "label": "Finished",
+      "tip": "The run is finished."
+    },
+    "cancelled": {
+      "label": "Cancelled",
+      "tip": "The user cancelled the run."
+    },
+    "unknown": {
+      "label": "Not loaded",
+      "tip": "Select it in the list to load its content."
+    }
+  },
+  "project": {
+    "path_placeholder": "Path of a git repository folder",
+    "pick": "Choose folder…",
+    "close_browse": "Close browser",
+    "browse": "Browse folders…",
+    "open": "Open",
+    "git_repo": "git repository",
+    "parent": "Parent folder",
+    "open_this": "Open this folder",
+    "no_subfolders": "There are no subfolders.",
+    "open_title": "Open project",
+    "created": "{{files}} was newly created.",
+    "pick_failed": "Choosing a folder failed: {{error}}",
+    "browse_failed": "Browsing folders failed: {{error}}"
+  },
   "actions": {
     "failed": "{{label}} failed: {{error}}",
-    "save_secret": "Save {{name}}"
+    "save_settings": "Save settings",
+    "start_runtime": "Start runtime",
+    "stop_runtime": "Stop runtime",
+    "restart_runtime": "Restart runtime",
+    "save_secret": "Save {{name}}",
+    "delete_secret": "Delete {{name}}"
   }
 }

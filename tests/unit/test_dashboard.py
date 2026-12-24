@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from types import SimpleNamespace
 
@@ -22,7 +21,6 @@ from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
-from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
 from tests.wording import tooltip_faults
 
@@ -146,7 +144,7 @@ async def test_overview_lists_runs_and_exposes_no_secret(repo, monkeypatch):
         assert body["totals"]["in_progress"] == 1
         assert "sk-must-not-appear" not in res.text
         page = await s.client.get("/")
-        assert page.status_code == 200 and "ADW 관리자 대시보드" in page.text
+        assert page.status_code == 200 and "<title>ADW</title>" in page.text
 
 
 async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(repo):
@@ -616,12 +614,6 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
         assert helps[path].endswith("'API 키·토큰'에 입력해주세요.")
 
 
-def test_the_page_words_no_sentence_in_the_plain_form():
-    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
-    the documents (-한다, -이다)."""
-    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
-
-
 def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
     fields = {f["path"]: f for section in form_sections(AdwConfig()) for f in section["fields"]}
     category = fields["messenger.discord.category"]
@@ -692,7 +684,8 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         assert row["state"] == "paused_usage_limit" and row["paused_until"] == body["health"]["paused_until"]["r1"]
         assert (await s.client.get("/api/runs/r1")).json()["paused_until"] == row["paused_until"]
         page = (await s.client.get("/")).text
-        assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
+        assert 'tx("run.dead_letters")' in page and 'stalled: "abnormal"' in page and 'data-action="redeliver"' in page
+        assert t("run.dead_letters") == "배달 실패" and t("states.stalled.label") == "멈춤"
         s.rt._pauses["fake"].timer.cancel()
 
 
