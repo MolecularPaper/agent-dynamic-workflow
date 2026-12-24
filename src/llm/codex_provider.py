@@ -44,8 +44,10 @@ from typing import Any
 
 from src.llm.base import (
     INVALID_JSON,
+    MAX_NUDGES,
     REJECTED_CREDENTIAL_STATUSES,
     SCOPE_MODEL,
+    SUBMIT_NUDGE,
     AgentLoopOutcome,
     AgentLoopProvider,
     LLMError,
@@ -70,10 +72,8 @@ Connect = Callable[[str], Awaitable[AppServerConnection]]
 
 _CLIENT_NAME = "adw"
 _CLIENT_TITLE = "ADW"
-_NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
-_MAX_NUDGES = 2
 # The isolation requires developer instructions besides the base instructions (ADW's system prompt).
-_DEVELOPER_INSTRUCTIONS = "Work only with the tools you are given. " + _NUDGE
+_DEVELOPER_INSTRUCTIONS = "Work only with the tools you are given. " + SUBMIT_NUDGE
 _SANDBOX = "read-only"
 _APPROVAL_POLICY = "never"
 _CONFIG = {"features": {"unbounded_connection_retries": False}}  # see the module docstring
@@ -279,7 +279,7 @@ class CodexProvider(AgentLoopProvider):
                 thread = _Thread(connection, handlers, max_turns)
                 await thread.start(system)
                 message = prompt
-                for _ in range(1 + _MAX_NUDGES):
+                for _ in range(1 + MAX_NUDGES):
                     try:
                         turn = await thread.turn(message, model, effort)
                     finally:
@@ -296,7 +296,7 @@ class CodexProvider(AgentLoopProvider):
                         raise _turn_error(error, usage)
                     if turn.get("status") != _TURN_OK:
                         raise LLMError(f"codex ended the turn as {turn.get('status')!r}", usage=usage)
-                    message = _NUDGE
+                    message = SUBMIT_NUDGE
         except (LLMError, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - the session broke outside the model: see the module docstring
