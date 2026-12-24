@@ -45,6 +45,8 @@
       "bad_fix_request": "The action request is not in the right form. Open the screen again, then choose again.",
       "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
       "provider_timeout": "It did not answer within {{seconds}} seconds",
+      "preview_text": "The content to preview (text) must be a string.",
+      "bad_git_ref": "The git reference is not in the right form. Enter a branch name, a tag name or a commit hash.",
       "no_project": "No project is open. Open a project folder first.",
       "config_unreadable": "The current configuration file cannot be read. {{reason}}",
       "secret_name_unused": "The variable name is not used by the settings, so it cannot be saved. Names that can be saved: {{names}}.",
