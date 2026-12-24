@@ -42,6 +42,17 @@ def sh(*args: str, cwd: Path) -> str:
                           env=_git_env()).stdout.strip()
 
 
+def stand_in_program(directory: Path, name: str) -> str:
+    """The path of an empty file in ``directory`` that the system takes for the program ``name``. It stands for
+    a CLI where a test only needs the file to be there: the checks of a configured CLI path look at the file,
+    and a test that runs the CLI passes its own double."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (f"{name}.exe" if os.name == "nt" else name)  # Windows knows a program by its extension
+    path.write_bytes(b"")
+    path.chmod(0o755)
+    return str(path)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "project"
