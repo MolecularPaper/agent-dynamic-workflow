@@ -136,8 +136,10 @@ def test_status_names_only_the_variables_the_configuration_uses_and_never_values
     cfg.models.providers["ollama"] = ProviderConfig(kind="openai_compat", base_url="http://localhost:11434/v1")
     cfg.models.providers["anthropic"] = ProviderConfig(kind="claude_code", api_key_env="ANTHROPIC_API_KEY")
     cfg.models.providers["codex"] = ProviderConfig(kind="codex", api_key_env="CODEX_API_KEY")
+    cfg.models.providers["antigravity"] = ProviderConfig(kind="antigravity", api_key_env="ANTIGRAVITY_API_KEY")
     names = secret_names(cfg)
     assert "ANTHROPIC_API_KEY" not in names and "CODEX_API_KEY" not in names  # a CLI login needs no key
+    assert "ANTIGRAVITY_API_KEY" not in names
     assert names["DEEPSEEK_API_KEY"] == ["프로바이더 deepseek"]
     assert names["DISCORD_BOT_TOKEN"] == ["Discord 봇"]
     assert (names["GITHUB_TOKEN"], names["GITLAB_TOKEN"]) == (["PR 생성(GitHub)"], ["MR 생성(GitLab)"])
