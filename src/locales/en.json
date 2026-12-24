@@ -1,5 +1,34 @@
 {
   "errors": {
+    "validation": {
+      "integer": "Enter a whole number.",
+      "number": "Enter a number.",
+      "boolean": "Enter true or false.",
+      "mapping": "Enter pairs of a name and a value.",
+      "missing": "The value is missing. Enter a value.",
+      "finite_number": "Enter a finite number. inf and nan cannot be used.",
+      "string": "Enter text.",
+      "list": "Enter several values as a list.",
+      "greater_than": "Enter a value greater than {{gt}}.",
+      "greater_than_equal": "Enter a value of {{ge}} or more.",
+      "less_than": "Enter a value less than {{lt}}.",
+      "less_than_equal": "Enter a value of {{le}} or less.",
+      "string_too_short": "Enter at least {{min_length}} characters.",
+      "string_too_long": "Enter at most {{max_length}} characters.",
+      "choices": "Enter one of these values: {{choices}}.",
+      "unknown": "The value is not valid ({{detail}})."
+    },
+    "read": {
+      "missing": "The file or folder does not exist.",
+      "permission": "There is no permission to read or write it.",
+      "is_directory": "It is a folder, not a file.",
+      "not_directory": "It is not a folder.",
+      "encoding": "It contains characters that are not UTF-8. Save the file again as UTF-8.",
+      "os": "The operating system refused the request ({{detail}}).",
+      "format": "The format is not valid ({{detail}}).",
+      "yaml": "The YAML syntax is not valid.",
+      "yaml_at": "The YAML syntax is not valid near line {{line}}, column {{column}}."
+    },
     "catalog": {
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
     }
