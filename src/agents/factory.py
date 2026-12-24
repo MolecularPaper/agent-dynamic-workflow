@@ -15,6 +15,7 @@ from src.gitops.service import GitService, require_git
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
+    KIND_ANTIGRAVITY,
     KIND_CLAUDE_CODE,
     KIND_CODEX,
     KIND_GEMINI,
@@ -66,6 +67,10 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
             from src.llm.codex_provider import CodexProvider
 
             providers[name] = CodexProvider(cli_path=pc.cli_path)
+        elif pc.kind == KIND_ANTIGRAVITY:
+            from src.llm.antigravity_provider import AntigravityProvider
+
+            providers[name] = AntigravityProvider(cli_path=pc.cli_path)
         elif pc.kind == KIND_OPENAI_COMPAT:
             from src.llm.openai_compat_provider import OpenAICompatProvider
 
