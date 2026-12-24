@@ -284,7 +284,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
         assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
-        assert body["result"].startswith(f"added 2 models to {path}")
+        assert body["result"] == t("results.models_added", count=2, path=path)
         assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
         # the runtime keeps the catalog it started with: the new ids are listed after a restart
         assert "new-a" not in [m["id"] for m in (await s.client.get("/api/models")).json()["models"]]
@@ -292,7 +292,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         written = path.read_bytes()
         body = (await s.client.post("/api/models/sync", json={})).json()
         assert body["added"] == [] and body["restart_required"] is False and path.read_bytes() == written
-        assert body["result"] == f"added 0 models to {path}"
+        assert body["result"] == t("results.no_models_added", path=path)
 
         path.write_text("models: [unclosed\n", encoding="utf-8")
         res = await s.client.post("/api/models/sync", json={})

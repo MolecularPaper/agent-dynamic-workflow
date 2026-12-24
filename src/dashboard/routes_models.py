@@ -19,13 +19,13 @@ from src.dashboard import data
 from src.dashboard.context import DashboardContext
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
+from src.i18n import t
 from src.llm.catalog import add_unscored_models
 from src.secrets import redact
 
 _CHECKED_REF = "HEAD"  # the registry the check staffs: the one the organization screen shows by default
 _LIST_MODELS_TIMEOUT = 30.0  # seconds a provider has to answer its model listing
-_RUNTIME_CHANGED = ("프로바이더의 응답을 기다리는 동안 런타임이 중지되었거나 다시 시작되었습니다. 저장한 내용이 없으므로 "
-                    "동기화를 다시 실행하세요.")
+_RUNTIME_CHANGED = "errors.api.runtime_changed"
 
 
 class ModelRoutes:
@@ -60,12 +60,12 @@ class ModelRoutes:
         providers = rt.executor.providers
         answers = await asyncio.gather(*(self._listed(p) for p in providers.values()), return_exceptions=True)
         if self._context.rt is not rt:  # the catalog file of the runtime attached now is not this request's
-            return web.json_response({"error": _RUNTIME_CHANGED}, status=409)
+            return web.json_response({"error": t(_RUNTIME_CHANGED)}, status=409)
         discovered: dict[str, list[str]] = {}
         errors: dict[str, str] = {}
         for name, answer in zip(providers, answers, strict=True):
             if isinstance(answer, TimeoutError):
-                errors[name] = f"{_LIST_MODELS_TIMEOUT:g}초 안에 응답하지 않았습니다"
+                errors[name] = t("errors.api.provider_timeout", seconds=format(_LIST_MODELS_TIMEOUT, "g"))
             elif isinstance(answer, Exception):
                 errors[name] = redact(str(answer)) or type(answer).__name__
             elif isinstance(answer, BaseException):  # a cancelled request
@@ -75,6 +75,6 @@ class ModelRoutes:
         root = Path(rt.git.repo)
         path = catalog_file(AdwConfig.load(root), root)  # the file the next start reads, not the running one's
         added = add_unscored_models(path, discovered)
-        hint = ": set performance_score, prices and context there, then restart the runtime" if added else ""
-        return web.json_response({"result": f"added {len(added)} models to {path}{hint}", "path": str(path),
+        result = t("results.models_added" if added else "results.no_models_added", count=len(added), path=path)
+        return web.json_response({"result": result, "path": str(path),
                                  "added": added, "errors": errors, "restart_required": bool(added)})

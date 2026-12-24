@@ -40,6 +40,8 @@
       "question_changed": "This question was already answered and another question is open now (run {{run}}). Check the question shown on the screen, then answer again.",
       "resume_needs_serve": "Only the program that runs the agents can redeliver. Use the screen of the program whose run mode is 'Run agents', or enter /adw resume in Discord.",
       "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
+      "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
+      "provider_timeout": "It did not answer within {{seconds}} seconds",
       "bad_run_id": "The run id is not in the right form.",
       "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again."
     },
@@ -115,7 +117,9 @@
     }
   },
   "results": {
-    "runs_listed": "{{count}} runs listed"
+    "runs_listed": "{{count}} runs listed",
+    "models_added": "added {{count}} models to {{path}}: set performance_score, prices and context there, then restart the runtime",
+    "no_models_added": "no models were added to {{path}}"
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",

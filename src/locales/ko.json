@@ -40,6 +40,8 @@
       "question_changed": "이 질문은 이미 답변되었고 지금은 다른 질문이 열려 있습니다(run {{run}}). 화면에 표시된 질문을 확인한 뒤 다시 답변하세요.",
       "resume_needs_serve": "재전달은 에이전트를 실행하는 프로그램에서만 할 수 있습니다. 실행 방식이 '에이전트 실행'인 프로그램의 화면을 사용하거나 Discord에서 /adw resume을 입력하세요.",
       "redeliver_needs_serve": "배달 실패 메시지의 재전달은 에이전트를 실행하는 프로그램에서만 할 수 있습니다. 실행 방식이 '에이전트 실행'인 프로그램의 화면을 사용하세요.",
+      "runtime_changed": "프로바이더의 응답을 기다리는 동안 런타임이 중지되었거나 다시 시작되었습니다. 저장한 내용이 없으므로 동기화를 다시 실행하세요.",
+      "provider_timeout": "{{seconds}}초 안에 응답하지 않았습니다",
       "bad_run_id": "run id의 형식이 올바르지 않습니다.",
       "unknown_run": "목록에 없는 run입니다({{run}}). 목록을 새로고침한 뒤 다시 시도하세요."
     },
@@ -115,7 +117,9 @@
     }
   },
   "results": {
-    "runs_listed": "run {{count}}개의 목록을 조회했습니다."
+    "runs_listed": "run {{count}}개의 목록을 조회했습니다.",
+    "models_added": "파일 {{path}}에 모델 {{count}}개가 추가되었습니다. 해당 파일에서 performance_score, 가격, context 값을 입력한 뒤 런타임을 다시 시작해주세요.",
+    "no_models_added": "파일 {{path}}에 새로 추가된 모델이 없습니다."
   },
   "commands": {
     "started": "기준 브랜치 `{{base}}`에서 run `{{run}}`의 작업이 시작되었습니다.",
