@@ -15,9 +15,10 @@ from aiohttp import web
 from src.dashboard.settings import ConfigInvalid
 from src.errors import SetupError
 from src.gitops.service import GitError
+from src.i18n import t
 
 log = logging.getLogger(__name__)
-_INTERNAL = "프로그램 내부에서 오류가 발생했습니다({kind}: {detail})."
+_INTERNAL = "errors.api.internal"
 
 
 def error_text(message: str) -> str:
@@ -31,10 +32,10 @@ async def json_object(request: web.Request) -> dict[str, Any]:
     try:
         body = await request.json()
     except ValueError as exc:
-        raise web.HTTPBadRequest(text=error_text("요청 내용을 JSON으로 읽을 수 없습니다."),
+        raise web.HTTPBadRequest(text=error_text(t("errors.api.body_not_json")),
                                  content_type="application/json") from exc
     if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text=error_text("요청 내용은 JSON 객체여야 합니다."), content_type="application/json")
+        raise web.HTTPBadRequest(text=error_text(t("errors.api.body_not_object")), content_type="application/json")
     return body
 
 
@@ -55,4 +56,4 @@ async def errors_as_json(request: web.Request, handler: Callable[[web.Request], 
         return web.json_response({"error": str(exc)}, status=400)
     except Exception as exc:  # noqa: BLE001 - the page shows the error instead of a blank panel
         log.exception("dashboard request %s failed", request.path)
-        return web.json_response({"error": _INTERNAL.format(kind=type(exc).__name__, detail=exc)}, status=500)
+        return web.json_response({"error": t(_INTERNAL, kind=type(exc).__name__, detail=exc)}, status=500)

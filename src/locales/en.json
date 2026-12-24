@@ -23,7 +23,10 @@
       "not_loopback": "The dashboard can be opened only on this PC. Open it with an address that starts with http://127.0.0.1 or http://localhost.",
       "cross_site": "The request came from another site, so it was not handled (Sec-Fetch-Site: {{site}}).",
       "not_json": "The content of an action request must be JSON (Content-Type: application/json).",
-      "runtime_stopped": "The runtime is not running. Open a project and start the runtime, then try again."
+      "runtime_stopped": "The runtime is not running. Open a project and start the runtime, then try again.",
+      "internal": "An error occurred inside the program ({{kind}}: {{detail}}).",
+      "body_not_json": "The request content cannot be read as JSON.",
+      "body_not_object": "The request content must be a JSON object."
     },
     "validation": {
       "integer": "Enter a whole number.",
