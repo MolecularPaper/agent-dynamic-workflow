@@ -31,6 +31,7 @@ from src.problems import (
     CLAUDE_CODE_MISSING,
     CLAUDE_CODE_OUTDATED,
     CLAUDE_UNAVAILABLE,
+    CLI_PATH_INVALID,
     DISCORD_GUILD_UNREACHABLE,
     DISCORD_INTENT_DISABLED,
     DISCORD_TOKEN_MISSING,
@@ -281,6 +282,7 @@ _RULES: dict[str, _Rule] = {
     DISCORD_GUILD_UNREACHABLE: _Rule("Discord 서버에 접근할 수 없습니다", actions=(_MESSENGER,)),
     MANAGEMENT_MODEL_INVALID: _Rule("Management 모델 설정이 올바르지 않습니다", actions=(_MODELS,)),
     CLAUDE_UNAVAILABLE: _Rule("Claude를 사용할 준비가 되지 않았습니다", actions=(_SECRETS, _MODELS)),
+    CLI_PATH_INVALID: _Rule("CLI 경로가 올바르지 않습니다", actions=(_MODELS,)),
     DOCKER_MISSING: _Rule("Docker를 찾을 수 없습니다", actions=(_TOOLS,)),
     GIT_MISSING: _Rule("git을 사용할 수 없습니다", actions=(_GIT_DOWNLOAD,)),
     REPO_WITHOUT_COMMIT: _Rule(
