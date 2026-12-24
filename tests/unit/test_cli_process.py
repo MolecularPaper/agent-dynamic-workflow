@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import sys
 import textwrap
 
@@ -31,12 +33,13 @@ PROGRAM = textwrap.dedent("""
         time.sleep(60)
 """)
 
-# Ends at once and leaves a process behind that keeps the error output open for a while.
+# Ends at once and leaves a process behind that keeps the error output open; it tells the id of that process.
 HEIR = textwrap.dedent("""
-    import subprocess, sys
+    import json, subprocess, sys
 
-    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    heir = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    print(json.dumps({"heir": heir.pid}), flush=True)
 """)
 
 
@@ -91,12 +94,22 @@ async def test_closing_terminates_a_process_that_stays_and_kill_ends_it_at_once(
 async def test_a_process_is_ended_twice_while_its_error_output_stays_open(tmp_path, monkeypatch):
     """A session is closed after a failed prompt and ended again when the turn is left. The first end stops the
     reader of an error output that never ended; the second must not raise for that."""
+    # Where the wait for the end of a process lasts until its pipes are closed (asyncio before gh-119710), the
+    # waits are cut short of the time the error output stays open: the first end finds the reader still reading.
+    monkeypatch.setattr(cli_process, "_EXIT_TIMEOUT", 0.2)
     monkeypatch.setattr(cli_process, "_STDERR_GRACE", 0.05)
     process = await start_cli_process("the tool", (sys.executable, "-c", HEIR), tmp_path)
-    await process.aclose()
-    await process.kill()
-    await process.aclose()
-    assert process.returncode == 0
+    heir = (await process.read())["heir"]
+    try:
+        await process.aclose()
+        await process.kill()
+        await process.aclose()
+        assert process.returncode is not None
+        assert process._stderr_reader.cancelled()  # the reader was stopped: it did not read to the end by itself
+    finally:
+        os.kill(heir, signal.SIGTERM)  # the error output closes with the process that held it
+        await process.aclose()
+
 
 async def test_a_program_that_cannot_be_started_is_a_closed_process(tmp_path):
     with pytest.raises(CliProcessClosed, match=r"the tool could not be started \(.*no-such-program\)"):
