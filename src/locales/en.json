@@ -12,6 +12,8 @@
       "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file."
     },
     "models": {
+      "no_providers": "No provider can be used. Save a provider's API key in 'API keys & tokens' of the settings. The management agents (Director, Division, HR) need a provider that offers Claude.",
+      "cannot_staff": "The models of the usable providers ({{providers}}) cannot staff every agent of the organization. No model meets the conditions ({{reason}}).",
       "pick_one": "Enter one of these: {{choices}}.",
       "no_claude_models": "The model list has no Claude model.",
       "unknown_kind": "unknown",
