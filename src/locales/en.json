@@ -113,6 +113,137 @@
   "app": {
     "title": "ADW Admin Dashboard"
   },
+  "diagnosis": {
+    "actions": {
+      "retry": {
+        "label": "Retry",
+        "tip": "Retries the stopped work."
+      },
+      "restart": {
+        "label": "Restart",
+        "tip": "Restarts the runtime."
+      },
+      "recheck": {
+        "label": "Check again",
+        "tip": "Checks again whether the problem is resolved."
+      },
+      "settings_secrets": {
+        "label": "Open API keys & tokens",
+        "tip": "Opens the 'API keys & tokens' screen of the settings."
+      },
+      "settings_models": {
+        "label": "Open model settings",
+        "tip": "Opens the 'Models' screen of the settings."
+      },
+      "change_model": {
+        "label": "Change model",
+        "tip": "Opens the 'Models' screen of the settings."
+      },
+      "settings_messenger": {
+        "label": "Open messenger settings",
+        "tip": "Opens the 'Messenger' screen of the settings."
+      },
+      "settings_tools": {
+        "label": "Open tool settings",
+        "tip": "Opens the 'Tools' screen of the settings."
+      },
+      "claude_update": {
+        "label": "Update Claude Code",
+        "tip": "Updates Claude Code, then retries the work.",
+        "confirm": "Claude Code on this PC is updated to the latest version.\nWhen the update is done, the stopped work is retried.",
+        "busy": "Updating"
+      },
+      "discord_enable_intent": {
+        "label": "Turn on the permission",
+        "tip": "Turns on Message Content Intent and restarts the runtime.",
+        "confirm": "Discord is asked to turn on Message Content Intent for this bot.\nWhen it is done, the runtime restarts.",
+        "busy": "Turning on the permission"
+      },
+      "git_first_commit": {
+        "label": "Make the first commit",
+        "tip": "Makes one empty commit that changes no file.",
+        "confirm": "One empty commit is made in this repository. No file is changed.",
+        "busy": "Making the commit"
+      },
+      "open_claude_install": {
+        "label": "Open the install guide",
+        "tip": "Opens the Claude Code install guide page."
+      },
+      "open_discord_portal": {
+        "label": "Open the Discord Developer Portal",
+        "tip": "Opens the Discord Developer Portal."
+      },
+      "open_git_download": {
+        "label": "Open the Git install page",
+        "tip": "Opens the Git install page."
+      }
+    },
+    "rules": {
+      "claude_code_outdated": {
+        "title": "The Claude Code version is too low",
+        "cause": "The Claude Code installed on this PC is {{installed}}. This model needs {{required}} or later.",
+        "cause_plain": "The Claude Code installed on this PC does not support this model. A higher version is needed."
+      },
+      "claude_code_below_policy": {
+        "title": "The Claude Code version is below the organization's minimum",
+        "cause": "The Claude Code installed on this PC is {{installed}}. The policy of your organization requires {{required}} or later.",
+        "cause_plain": "The Claude Code installed on this PC is below the minimum version that the policy of your organization requires."
+      },
+      "claude_code_missing": {
+        "title": "Claude Code cannot be found",
+        "cause": "The claude program was not found on this PC. Install Claude Code. If it is installed but still not found, enter the program's location in 'CLI path' on the Models screen of the settings."
+      },
+      "claude_code_login": {
+        "title": "A Claude Code login is needed",
+        "cause": "Claude Code is not logged in or the login has expired, so the agents cannot call the model. Run claude auth login in a command prompt to log in."
+      },
+      "model_unavailable": {
+        "title": "The selected model cannot be used",
+        "cause": "This account cannot use the model ({{model}}). This happens when the model name is wrong or the account has no permission to use it.",
+        "cause_plain": "This account cannot use the selected model. This happens when the model name is wrong or the account has no permission to use it."
+      },
+      "provider_rejected": {
+        "title": "The model service rejected the API key or the account",
+        "cause": "The model service ({{provider}}) refused the request. This happens when the API key is wrong or expired, or when the account has run out of credit.",
+        "cause_plain": "The model service refused the request. This happens when the API key is wrong or expired, or when the account has run out of credit."
+      },
+      "provider_busy": {
+        "title": "The model service is not answering",
+        "cause": "Model calls failed several times because of server overload or a network problem."
+      },
+      "discord_token_missing": {
+        "title": "There is no Discord bot token",
+        "cause": "A bot token is needed to connect to Discord. Save the bot token in 'API keys & tokens' of the settings."
+      },
+      "discord_token_rejected": {
+        "title": "Discord rejected the bot token",
+        "cause": "The saved bot token is wrong or was reissued and cannot be used. Issue a new token in the Bot menu of the Discord Developer Portal and save it in 'API keys & tokens' of the settings."
+      },
+      "discord_intent_disabled": {
+        "title": "The 'read message content' permission of the Discord bot is off",
+        "cause": "The Message Content Intent setting of Discord must be on for the bot to read messages."
+      },
+      "discord_guild_unreachable": {
+        "title": "The Discord server cannot be reached"
+      },
+      "management_model_invalid": {
+        "title": "The Management model setting is not valid"
+      },
+      "claude_unavailable": {
+        "title": "Claude is not ready to use"
+      },
+      "docker_missing": {
+        "title": "Docker cannot be found"
+      },
+      "git_missing": {
+        "title": "git cannot be used"
+      },
+      "repo_without_commit": {
+        "title": "This repository has no commit yet",
+        "cause": "A run creates its work branch from a commit of the base branch, so at least one commit is needed."
+      }
+    }
+  },
   "language": {
     "name": "English"
   },
