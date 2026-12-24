@@ -114,9 +114,11 @@ class CliProcess:
             self._stderr_reader.cancel()
 
     async def _settle_stderr(self) -> None:
-        """Let the reader of the error output take what a process that ended still wrote."""
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(asyncio.shield(self._stderr_reader), _STDERR_GRACE)
+        """Let the reader of the error output take what a process that ended still wrote. A reader that an
+        earlier end of the process stopped has nothing more to take: the process may be ended twice."""
+        done, _ = await asyncio.wait({self._stderr_reader}, timeout=_STDERR_GRACE)
+        if done and not self._stderr_reader.cancelled():
+            self._stderr_reader.result()  # raises what broke the reading, if anything did
 
     async def _read_stderr(self) -> None:
         stderr = self._process.stderr
