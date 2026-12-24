@@ -12,6 +12,7 @@ from src.config import MODELS_PATH, SANDBOX_DOCKER, SANDBOX_NONE, AdwConfig
 from src.errors import SetupError
 from src.gitops.pr import HostedPullRequests
 from src.gitops.service import GitService, require_git
+from src.i18n import t
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
@@ -92,21 +93,15 @@ def require_management_provider(cfg: AdwConfig, providers: Collection[str]) -> N
         return
     entry = cfg.models.providers.get(ANTHROPIC_PROVIDER)
     if entry is not None and entry.enabled and entry.kind == KIND_CLAUDE_CODE:
-        raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 claude 프로그램을 찾을 수 없습니다. Claude "
-                         "Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 화면에서 'CLI 경로'에 프로그램의 "
-                         "위치를 적으세요.", problem=CLAUDE_CODE_MISSING)
-    raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 "
-                     "'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 "
-                     "프로바이더 anthropic의 '종류'를 claude_code로 변경하세요(로그인한 claude 프로그램과 "
-                     "'claude-code' 추가 구성 요소가 필요합니다).", problem=CLAUDE_UNAVAILABLE)
+        raise SetupError(t("errors.setup.claude_code_missing"), problem=CLAUDE_CODE_MISSING)
+    raise SetupError(t("errors.setup.claude_unavailable"), problem=CLAUDE_UNAVAILABLE)
 
 
 def require_sandbox(cfg: AdwConfig) -> None:
     """Refuse to start when Worker commands are to run in Docker and this machine has no docker program."""
     sandbox = cfg.tools.sandbox
     if sandbox.kind == SANDBOX_DOCKER and shutil.which(sandbox.docker_path) is None:
-        raise SetupError(f"설정의 '실행 위치'가 docker인데 docker 프로그램({sandbox.docker_path})을 찾을 수 없습니다. "
-                         "Docker를 설치하거나 '실행 위치'를 none으로 변경하세요.", problem=DOCKER_MISSING)
+        raise SetupError(t("errors.setup.docker_missing", path=sandbox.docker_path), problem=DOCKER_MISSING)
 
 
 def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None, *,
