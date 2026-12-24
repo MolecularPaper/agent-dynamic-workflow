@@ -95,6 +95,23 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
   Linux에서 실행한 결과는 PR의 리뷰 워크플로(`claude-code-review.yml`)에서 확인한다.
   리뷰어가 `ubuntu-latest`에서 `ruff`와 `pytest`를 실행하여 요약의 Verification에 결과를 적는다.
 
+### 브랜치
+
+- `dev`와 `main`에 직접 커밋하거나 push하지 않고, `dev`에서 분기한 작업 브랜치에서 작업한다(사용자 결정, 2026-12-22).
+- 작업 브랜치의 이름은 `<type>/<subject>` 형식으로 적는다.
+  `feat/prompt-form`과 `docs/branch-rule`이 그 예다.
+- type에는 '커밋'의 type 표에서 작업의 목적에 해당하는 값을 적는다.
+  새 기능을 추가하는 작업은 테스트와 문서의 커밋이 함께 있어도 `feat`으로 적는다.
+- subject에는 작업 대상을 영어 소문자와 숫자로 적고, 단어 사이는 하이픈(`-`)으로 잇는다.
+  버전 번호의 마침표는 그대로 적는다(`build/version-0.6.0`).
+- 작업 하나에 브랜치 하나를 사용하며, 관련이 없는 작업의 변경을 한 브랜치에 함께 커밋하지 않는다.
+- 분기하기 직전에 원격의 `dev`를 가져와 `origin/dev`에서 분기한다.
+
+```bash
+git fetch origin dev
+git switch -c feat/prompt-form origin/dev
+```
+
 ### 커밋
 
 - 코드나 문서를 변경했으면 별도 지시를 기다리지 않고 커밋한다.
@@ -133,16 +150,22 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 ### push와 PR
 
-- 작업 브랜치는 `dev`이며, `main`에 직접 커밋하거나 push하지 않는다.
 - 작업의 완료 지점은 커밋이 아니라 PR이다.
-  커밋을 마치면 push 승인을 요청하고, push한 뒤에는 `dev` → `main` PR의 생성 승인을 요청하는 데까지 진행한다.
+  커밋을 마치면 작업 브랜치의 push 승인을 요청하고, push한 뒤에는 작업 브랜치 → `dev` PR의 생성 승인을 요청하는 데까지 진행한다.
+- 작업 브랜치를 처음 push하기 전에 `git fetch origin dev`를 실행하고, 분기한 뒤 `origin/dev`에 커밋이 추가되었으면 작업 브랜치를 `origin/dev` 위로 rebase한다.
 - 여러 커밋은 한 번의 push로 올린다.
   PR이 열려 있는 동안에는 push마다 리뷰 워크플로가 실행된다(`.github/workflows/claude-code-review.yml`의 `pull_request` 트리거).
+- `dev` → `main` PR은 사용자가 요청할 때 생성한다.
+- PR 제목은 `<type>: <subject>` 형식으로 적는다(사용자 결정, 2026-12-22).
+  `feat: 프롬프트 입력란에 Markdown 서식 추가`가 그 예다.
+- PR 제목의 type에는 '커밋'의 type 표의 값을 적으며, 작업 브랜치의 PR에는 브랜치 이름의 type과 같은 값을 적는다.
+  subject에는 변경 내용을 요약하여 한국어로 적고 끝에 마침표를 적지 않는다.
 
 ### 버전 번호
 
 - 버전은 `pyproject.toml`의 `[project]` 테이블에 있는 `version`이다.
 - `dev` → `main` PR을 올리기 전에 지난 병합 이후의 커밋 기록을 확인하고 유의적 버전에 따라 버전을 올린다.
+  버전 올림도 `dev`에서 분기한 작업 브랜치(`build/version-0.6.0`처럼 올릴 버전을 적은 이름)에서 커밋하고 PR로 `dev`에 병합한다.
 
 | 커밋 기록                                 | 올릴 자리 |
 | ----------------------------------------- | --------- |
@@ -175,7 +198,17 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 - 기능을 추가하거나 변경하면 필요한 테스트를 `tests/`에 함께 추가한다.
 - 대시보드 화면(`src/resources/dashboard.html`과 `src/dashboard/settings.py`의 `_LABELS`)의 본문에 설명문을 두지 않는다.
   조작에 필요한 설명만 툴팁(`data-tip` 속성)으로 제공한다(사용자 결정, 2026-12-10).
-- 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 한두 문장으로 작성하고, 전문 용어는 뜻을 풀어서 설명한다(사용자 결정, 2026-12-21).
+- 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 짧게 작성하고, 전문 용어는 쉬운 단어로 풀어서 적는다(사용자 결정, 2026-12-21).
+  툴팁은 존댓말로 작성하고, 한 줄에 한 문장만 적는다(사용자 결정, 2026-12-23).
+  운영자가 할 조치나 입력에 필요한 값을 안내할 때만 다음 줄에 문장을 하나 더 적고, 선택지는 `- 이름: 설명` 형식으로 한 줄에 하나씩 적는다.
+  "정해진 예산이 모두 소진되었습니다."와 "계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."를 두 줄로 적는 것이 그 예다.
+  문장에는 그 요소가 하는 일 한 가지만 적고, 내부 동작, 예외 조건, 다른 화면의 안내를 덧붙이지 않는다(사용자 결정, 2026-12-23).
+  여러 문장의 내용을 '-이며', '-으로'로 이어 한 문장으로 작성하지 않고 내용을 줄인다.
+  툴팁의 문장에는 괄호를 사용하지 않는다(사용자 결정, 2026-12-23).
+  입력에 필요한 값(0의 뜻, 비웠을 때 사용하는 값, 단위)과 표시할 값은 다음 줄에 문장으로 적는다.
+  "채널을 묶을 Discord 카테고리 이름입니다."와 "비우면 프로젝트의 이름이 사용됩니다."를 두 줄로 적는 것이 그 예다.
+  예시는 `예: 4g`처럼 이름을 붙인 줄로 적는다.
+  "자동으로는 30초에 한 번 읽는 작업 목록을 지금 다시 읽으며, 마지막으로 읽은 것은 3초 전입니다."로 적지 않고 "작업 목록을 새로고침 합니다."와 "3초 전에 새로고침되었습니다."를 두 줄로 적는다.
   설정 화면의 모든 섹션과 설정 항목에 툴팁을 둔다.
 - 화면에 표시하는 오류 문구는 원인과 운영자가 할 조치를 적은 한국어 문장으로 작성한다(사용자 결정, 2026-12-21).
   예외의 영어 원문을 그대로 표시하지 않는다.
@@ -243,8 +276,135 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 ## 한국어 작성 규칙
 
-문서, 커밋 메시지, PR 본문, 이슈 본문, 사용자에게 보내는 응답과 보고에 적용한다.
+문서, 한국어 주석, 화면에 표시하는 한국어 문자열, 커밋 메시지, PR 본문, 이슈 본문, 사용자에게 보내는 응답과 보고에 적용한다.
 새로 작성하거나 수정하는 문장에 적용하며, 기존 문서 전체의 일괄 수정은 요청이 있을 때만 한다.
+
+### Antigravity 작성 요청
+
+- 저장소의 파일에 들어가는 한국어 문장은 직접 작성하지 않고 Antigravity에 작성을 요청한다(사용자 결정, 2026-12-23).
+  적용 대상은 문서(README, `docs/` 아래의 문서, 이 문서), 한국어 주석, 화면에 표시하는 한국어 문자열(툴팁, 오류 문구)이다.
+  커밋 메시지, PR 본문과 이슈 본문, 사용자에게 보내는 응답과 보고는 대상이 아니며 직접 작성한다.
+- Antigravity에 전달하는 것은 '내용의 맥락'과 '내용의 배치 위치' 두 가지다.
+  '내용의 맥락'에는 적을 사실, 읽는 사람, 배치 위치에 적용되는 이 문서의 규칙(문체, 분량, 용어)을 적는다.
+  '내용의 배치 위치'에는 파일 경로, 절이나 화면 요소의 위치, 형식(문단, 목록, 표의 칸, 속성 값)을 적는다.
+- Antigravity는 맥락에 적힌 내용만 알고 있으므로 적을 사실을 맥락에 누락 없이 적는다.
+  맥락에 API 키와 토큰의 값, 개인정보를 적지 않는다.
+  요청은 Google의 서버로 전송되고, Gemini API의 무료 등급에서는 전달한 내용이 Google의 제품 개선에 사용되기 때문이다(출처: [Gemini API 가격 문서](https://ai.google.dev/gemini-api/docs/pricing), 2026-10-28 기준).
+- 요청 경로는 Antigravity SDK와 Antigravity CLI 두 가지이며, SDK를 먼저 사용한다(사용자 결정, 2026-12-23).
+  SDK로 요청할 수 없고 Google 계정으로 로그인한 PC에서 명령을 실행할 수 있을 때만 CLI를 사용한다.
+  SDK로 요청할 수 없는 경우는 두 가지다: 환경 변수 `GEMINI_API_KEY`가 없다, SDK의 모든 모델에서 호출이 실패한다.
+- SDK는 Python 패키지 `google-antigravity`이며 환경 변수 `GEMINI_API_KEY`의 값으로 인증한다(출처: [Antigravity SDK 인증 문서](https://antigravity.google/docs/sdk/authentication/), 2026-12-23 기준).
+  Google 계정 로그인을 사용하지 않으므로 로그인한 PC에 연결할 수 없는 환경에서도 요청할 수 있다.
+  모델은 `gemini-4-hydrogen`을 먼저 사용하고, 호출이 실패하면 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` 순서로 다시 호출한다.
+  2026-12-23 기준으로 무료 등급의 키에서 `gemini-4-hydrogen`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`가 SDK로 호출되는 것을 확인했다.
+  같은 날 기준으로 `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`의 무료 등급 한도는 각각 하루 20회다.
+- CLI는 `agy` 명령이며 Google 계정으로 로그인한 PC에서 호출한다.
+  `agy login --status`의 종료 코드가 0이면 로그인한 상태다.
+  CLI는 요청 1회에 계정 주간 한도의 약 1%를 사용한다.
+  2026-12-23에 호출 4회로 측정한 평균은 0.94%다.
+  SDK를 먼저 사용하는 이유가 이 한도다.
+  모델은 `gemini-helium-high`를 먼저 사용하고, 호출이 실패하면 `gemini-4-hydrogen-high`로 다시 호출한다.
+  모델 이름은 `agy models` 명령으로 확인한다.
+  Antigravity 앱의 Remote 대화에는 요청을 전달할 수 없다.
+  `--remote-agent` 옵션은 `-p` 옵션과 함께 사용할 수 없기 때문이다(CLI 1.6.3, 2026-12-23 기준).
+- 받은 글은 그대로 반영하지 않고 세 가지를 확인한다: 맥락의 사실과 일치하는가, 맥락에 없는 내용이 추가되지 않았는가, 이 문서의 규칙('검사'의 명령, '자체 검수'의 항목 포함)을 지키는가.
+  어긋난 곳이 있으면 직접 수정하지 않고, 어긋난 내용을 맥락에 추가하여 다시 요청한다.
+- SDK와 CLI 모두 호출할 수 없으면 직접 작성하고, 보고에 Antigravity가 작성하지 않은 부분을 밝힌다.
+
+아래 코드는 `context.md`와 `placement.md` 두 파일을 SDK로 전달하는 예시다.
+코드를 `request.py`로 저장하고, 세 파일을 저장소 밖의 폴더에 둔 뒤 그 폴더에서 `uv run --no-project --with google-antigravity python request.py context.md placement.md`로 실행한다.
+`--no-project`와 `--with`는 SDK를 이번 실행에만 사용하는 임시 환경에 설치하므로 저장소의 `pyproject.toml`과 `uv.lock`은 변경되지 않는다.
+
+API 키는 코드와 명령 인자에 적지 않으며, SDK가 환경 변수 `GEMINI_API_KEY`의 값을 읽는다.
+`deny_all()`은 에이전트의 도구 호출을 모두 거부하는 정책이며, 작업 폴더로는 빈 임시 폴더를 지정한다.
+에이전트가 파일을 변경하거나 명령을 실행하지 않고 글만 답하게 하기 위해서다.
+SDK는 호출 오류를 `AntigravityExecutionError`나 `AntigravityConnectionError`로 전달하며, 예시 코드는 두 오류 가운데 어느 것이 발생해도 원인과 관계없이 다음 모델로 다시 호출한다.
+오류 메시지에 들어 있는 `Error 429`는 한도 초과를 나타내고, `Error 401`은 유효하지 않은 API 키를 나타낸다.
+이 코드는 `google-antigravity` 0.1.24에서 실행하여 확인했다(2026-12-23 기준).
+
+```python
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+
+from google.antigravity import Agent, LocalAgentConfig
+from google.antigravity.hooks.policy import deny_all
+from google.antigravity.types import AntigravityConnectionError, AntigravityExecutionError
+
+MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+REQUEST = (
+    "아래의 맥락과 배치 위치에 맞는 한국어 내용을 작성해 주세요. 작성한 내용만 출력해 주세요. "
+    "파일 생성이나 명령 실행 없이 글만 답해 주세요."
+)
+
+
+async def write(prompt: str, model: str) -> str:
+    # deny_all() refuses every tool call and the workspace is empty, so the agent can only answer in text.
+    with tempfile.TemporaryDirectory() as workspace:
+        config = LocalAgentConfig(model=model, policies=[deny_all()], workspaces=[workspace])
+        async with Agent(config) as agent:
+            response = await agent.chat(prompt)
+            return await response.text()
+
+
+def cause(error: Exception) -> str:
+    # The first part of the message names the cause: "Error 429" is a spent quota, "Error 401" an invalid key.
+    return (str(error).splitlines() or [""])[0].split(",")[0]
+
+
+async def main(context_path: str, placement_path: str) -> None:
+    context = Path(context_path).read_text(encoding="utf-8")
+    placement = Path(placement_path).read_text(encoding="utf-8")
+    prompt = (
+        f"{REQUEST}\n\n<내용의 맥락>\n{context}</내용의 맥락>\n\n"
+        f"<내용의 배치 위치>\n{placement}</내용의 배치 위치>"
+    )
+    for model in MODELS:
+        try:
+            print(await write(prompt, model))
+            return
+        except (AntigravityConnectionError, AntigravityExecutionError) as error:
+            # Any failed call moves on to the next model, whatever the cause.
+            print(f"{model}: {cause(error)}", file=sys.stderr)
+    sys.exit("every model failed")
+
+
+asyncio.run(main(sys.argv[1], sys.argv[2]))
+```
+
+CLI로 요청할 때는 아래 함수로 호출하며, 요청문은 위 예시의 `prompt`와 같다.
+요청문은 명령 인자 하나로 전달하며, 셸 문자열이 아니라 인자 목록으로 실행한다.
+요청문의 따옴표와 역슬래시가 변경 없이 전달되기 때문이다.
+작업 폴더로는 빈 임시 폴더를 지정하고 표준 입력은 닫는다.
+표준 출력은 UTF-8로 디코딩한다.
+표준 출력은 JSON이며, `status`가 `SUCCESS`이면 `response`가 작성된 글이다.
+이 인자 구성은 Windows의 CLI 1.6.3에서 호출하여 확인했다(2026-12-23 기준).
+
+```python
+import json
+import subprocess
+import tempfile
+
+CLI_MODELS = ("gemini-helium-high", "gemini-4-hydrogen-high")
+
+
+def write_with_cli(prompt: str, model: str) -> str:
+    # The request is one argument: an argument list passes its quotes and backslashes unchanged.
+    command = ["agy", "-p", prompt, "--output-format", "json", "--print-timeout", "180s", "--sandbox"]
+    with tempfile.TemporaryDirectory() as workspace:
+        done = subprocess.run(
+            [*command, "--model", model],
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+        )
+    answer = json.loads(done.stdout.decode("utf-8"))
+    if answer["status"] != "SUCCESS":
+        raise RuntimeError(answer["status"])
+    return answer["response"]
+```
 
 ### 문체
 
@@ -352,14 +512,14 @@ ADW_REQUIRE_BROWSER=1 uv run --frozen pytest tests/browser -q -rs
 
 ```bash
 grep -rnE "시험|추리|추림|추린|추려|추릴|추립|추렸|되풀이|까닭|낱말|몫|훑|걷어|덜어|얹|빠뜨|갈라지|갈라졌|갈려|갈린|갈릴|견주|견줘|견줬|견준|견줄|견줌|견줍|가려내|가려낸|가려낼|가려냄|가려냅|가려냈|걸러내|걸러낸|걸러낼|걸러냄|걸러냅|걸러냈|걸러짐|걸러진|생김새|붙잡|죽으면|죽는|죽었|디렉토리|제너릭|스케쥴러|어플리케이션|원장|넣|보태|보탰|보탠|보탤|보탬|빼|고치|고쳐|고쳤|고칠|고침|고친|고칩" \
-  --include='*.md' --include='*.py' \
+  --include='*.md' --include='*.py' --include='*.html' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```
 
 ```bash
 grep -rnoE '(`[^`]+`|[A-Za-z0-9][A-Za-z0-9_.)]*) (은|는|이|가|을|를|의|에|와|과|로|으로|도|만|보다|부터|까지|마다|처럼|만큼|밖에|뿐|조차|에서|에는|에도|에만|에게|로는|로도|로만|로서|로써|와의|과의|이면|이므로|이다|이고|이나|이며)([^가-힣]|$)' \
-  --include='*.md' --include='*.py' \
+  --include='*.md' --include='*.py' --include='*.html' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```

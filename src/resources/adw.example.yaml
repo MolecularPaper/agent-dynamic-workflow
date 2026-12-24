@@ -13,6 +13,7 @@ messenger:
   discord:
     guild_id: 123456789012345678        # Discord server id
     token_env: DISCORD_BOT_TOKEN        # bot token environment variable
+    category: null                      # category that holds this project's channels (default: the project name)
     control_channel: adw-control        # slash commands
     org_channel: adw-org                # HR <-> Director organization threads
     runs_forum: adw-runs                # one forum post per run (Director <-> Division)
@@ -28,6 +29,15 @@ models:
     # Run Claude on the Claude Code login (e.g. a Pro/Max subscription) instead of ANTHROPIC_API_KEY:
     # anthropic:
     #   kind: claude_code
+    # Run the models of the Codex CLI on its login (e.g. a ChatGPT plan) instead of an API key. The sync
+    # button of the model page adds its models to the catalog; they serve the Department and Team tiers:
+    # codex:
+    #   kind: codex
+    # Run the models of the Antigravity CLI on its login (the plan of a Google account) instead of an API key.
+    # The sync button of the model page adds its models to the catalog; they serve the Department and Team
+    # tiers. A run can use up the weekly limit of the plan:
+    # antigravity:
+    #   kind: antigravity
     # anthropic, openai and gemini are configured by default from ANTHROPIC_API_KEY, OPENAI_API_KEY and
     # GEMINI_API_KEY. Any OpenAI-compatible server can be added:
     deepseek:
@@ -44,7 +54,7 @@ workflow:
   max_feedback_rounds: 3                # FEEDBACK rounds per attempt before the superior rules (0 = no limit)
   max_rejects: 2                        # REJECTs per work item (0 = no limit)
   max_agent_turns: 40
-  budget_usd: 20
+  budget_usd: 20                        # USD a run may be billed (turns on a Claude Code login are not counted)
   max_parallel_llm: 8
   auto_resume: true                     # on start, re-dispatch the pending messages of unfinished runs
   retry_backoff_minutes: [1, 2, 4, 8, 16, 30]  # provider cooldown after its retries are spent ([] = wait for resume)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from collections.abc import Collection
 from pathlib import Path
 
 from src.agents.executor import AgentExecutor
@@ -14,7 +15,9 @@ from src.gitops.service import GitService, require_git
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
+    KIND_ANTIGRAVITY,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
     AgentLoopProvider,
@@ -23,6 +26,7 @@ from src.llm.base import (
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter
 from src.messaging.base import Messenger
+from src.problems import CLAUDE_CODE_MISSING, CLAUDE_UNAVAILABLE, DOCKER_MISSING
 from src.secrets import redact
 from src.tools.base import ToolAudit
 
@@ -59,6 +63,14 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
             from src.llm.claude_code_provider import ClaudeCodeProvider
 
             providers[name] = ClaudeCodeProvider(cli_path=pc.cli_path)
+        elif pc.kind == KIND_CODEX:
+            from src.llm.codex_provider import CodexProvider
+
+            providers[name] = CodexProvider(cli_path=pc.cli_path)
+        elif pc.kind == KIND_ANTIGRAVITY:
+            from src.llm.antigravity_provider import AntigravityProvider
+
+            providers[name] = AntigravityProvider(cli_path=pc.cli_path)
         elif pc.kind == KIND_OPENAI_COMPAT:
             from src.llm.openai_compat_provider import OpenAICompatProvider
 
@@ -74,6 +86,29 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
     return providers
 
 
+def require_management_provider(cfg: AdwConfig, providers: Collection[str]) -> None:
+    """Refuse to start without the provider the Management agents run on (``providers``: the usable ones)."""
+    if ANTHROPIC_PROVIDER in providers:
+        return
+    entry = cfg.models.providers.get(ANTHROPIC_PROVIDER)
+    if entry is not None and entry.enabled and entry.kind == KIND_CLAUDE_CODE:
+        raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 claude 프로그램을 찾을 수 없습니다. Claude "
+                         "Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 화면에서 'CLI 경로'에 프로그램의 "
+                         "위치를 적으세요.", problem=CLAUDE_CODE_MISSING)
+    raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 "
+                     "'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 "
+                     "프로바이더 anthropic의 '종류'를 claude_code로 변경하세요(로그인한 claude 프로그램과 "
+                     "'claude-code' 추가 구성 요소가 필요합니다).", problem=CLAUDE_UNAVAILABLE)
+
+
+def require_sandbox(cfg: AdwConfig) -> None:
+    """Refuse to start when Worker commands are to run in Docker and this machine has no docker program."""
+    sandbox = cfg.tools.sandbox
+    if sandbox.kind == SANDBOX_DOCKER and shutil.which(sandbox.docker_path) is None:
+        raise SetupError(f"설정의 '실행 위치'가 docker인데 docker 프로그램({sandbox.docker_path})을 찾을 수 없습니다. "
+                         "Docker를 설치하거나 '실행 위치'를 none으로 변경하세요.", problem=DOCKER_MISSING)
+
+
 def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | None = None, *,
                   require_providers: bool = True):
     """``require_providers=False`` builds a runtime that only reads and posts messages (the observe mode of
@@ -85,19 +120,13 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     providers = build_providers(cfg, catalog)
     if require_providers:
         require_git()  # before the first run, not at the first merge an hour into it
-    if require_providers and ANTHROPIC_PROVIDER not in providers:
-        raise SetupError("관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 "
-                         "'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 "
-                         "프로바이더 anthropic의 '종류'를 claude_code로 변경하세요(로그인한 claude 프로그램과 "
-                         "'claude-code' 추가 구성 요소가 필요합니다).")
-    sandbox = cfg.tools.sandbox
-    if sandbox.kind == SANDBOX_NONE:
+        require_management_provider(cfg, providers)
+    if cfg.tools.sandbox.kind == SANDBOX_NONE:
         log.warning("tools.sandbox.kind is none: Worker commands and the final checks run on this host as this user, "
                     "outside the file sandbox, and code they run can read this process's environment (secrets "
                     "included). Set tools.sandbox.kind to docker for repositories you do not fully trust")
-    if require_providers and sandbox.kind == SANDBOX_DOCKER and shutil.which(sandbox.docker_path) is None:
-        raise SetupError(f"설정의 '실행 위치'가 docker인데 docker 프로그램({sandbox.docker_path})을 찾을 수 없습니다. "
-                         "Docker를 설치하거나 '실행 위치'를 none으로 변경하세요.")
+    if require_providers:
+        require_sandbox(cfg)
     router = build_router(cfg, catalog, set(providers))
     trace = None
     trace_dir = cfg.trace_dir(project_root)

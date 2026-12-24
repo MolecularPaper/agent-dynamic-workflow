@@ -10,7 +10,6 @@ import logging
 import math
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Final, Literal
 
@@ -24,25 +23,30 @@ from src.gitops.naming import BRANCH_NAMESPACE
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
+    KIND_ANTIGRAVITY,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_FAKE,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
 )
-from src.paths import CLAUDE_COMMAND, adw_home, bundled_claude_cli
+from src.paths import adw_home, antigravity_cli, claude_cli, codex_cli
 
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = ".adw/config.yaml"
 MODELS_PATH = ".adw/models.yaml"  # the operator's model catalog unless models.catalog_path names another file
+_WORKTREE_ROOT = ".adw/worktree"  # where Worker worktrees are created unless git.worktree_root names another directory
 
 
 class ProviderConfig(BaseModel):
     # claude_code: Claude through the Claude Code CLI login (e.g. a Pro/Max subscription) instead of an API key
-    kind: Literal["anthropic", "claude_code", "openai_compat", "gemini", "fake"]
+    # codex: the models of the Codex CLI through its login (e.g. a ChatGPT plan)
+    # antigravity: the models of the Antigravity CLI through its login (the plan of a Google account)
+    kind: Literal["anthropic", "claude_code", "codex", "antigravity", "openai_compat", "gemini", "fake"]
     api_key_env: str | None = None
     base_url: str | None = None
-    cli_path: str | None = None  # claude_code: the `claude` executable (default: found on PATH)
+    cli_path: str | None = None  # claude_code, codex, antigravity: the CLI executable (default: found on PATH)
     # OpenAI reasoning models require max_completion_tokens; many compatible servers only accept max_tokens.
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_completion_tokens"
     # false takes the provider out of the organization without removing its entry (the three default providers
@@ -58,8 +62,11 @@ class ProviderConfig(BaseModel):
         if self.kind == KIND_FAKE:
             return True
         if self.kind == KIND_CLAUDE_CODE:
-            # claude-agent-sdk runs the CLI it ships before one on PATH (a service's PATH often lacks ~/.local/bin)
-            return bool(self.cli_path or bundled_claude_cli() or shutil.which(CLAUDE_COMMAND))
+            return claude_cli(self.cli_path) is not None
+        if self.kind == KIND_CODEX:
+            return codex_cli(self.cli_path) is not None
+        if self.kind == KIND_ANTIGRAVITY:
+            return antigravity_cli(self.cli_path) is not None
         if self.api_key_env is None:  # e.g. local Ollama/vLLM without auth
             return self.base_url is not None
         return bool(self.api_key())
@@ -83,10 +90,12 @@ class ModelsConfig(BaseModel):
 
 class WorkflowConfig(BaseModel):
     # Review loop limits: FEEDBACK rounds per attempt (conflict rounds are counted the same way, separately)
-    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop).
+    # and REJECTs per work item. 0: no limit (the run budget is then the only bound of a review loop, and it
+    # does not count the turns on a subscription login).
     max_feedback_rounds: int = Field(default=3, ge=0)
     max_rejects: int = Field(default=2, ge=0)
     max_agent_turns: int = Field(default=40, ge=1)
+    # What a run may be billed before it asks for more: the cost of turns on a subscription login is not counted.
     budget_usd: float = Field(default=20.0, gt=0, allow_inf_nan=False)
     max_parallel_llm: int = Field(default=8, ge=1)  # 0 would block every LLM call for good (a semaphore of 0)
     # On start, re-dispatch the pending messages of every unfinished run the messenger knows (after a restart).
@@ -160,7 +169,7 @@ class GitConfig(BaseModel):
     hosting: Literal["auto", "github", "gitlab"] = "auto"
     gitlab_url: str | None = None  # self-hosted GitLab base URL, e.g. https://git.example.com
     keep_branches: bool = True
-    worktree_root: str | None = None  # default: ~/.adw/worktrees/<project>
+    worktree_root: str | None = None  # default: .adw/worktree in the project; a relative path is relative to it
 
 
 # ``tools.sandbox.kind``: where the commands of Workers and the final checks run.
@@ -201,9 +210,14 @@ class RulesConfig(BaseModel):
     paths: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".adw/rules"])
 
 
+_DISCORD_NAME_LIMIT = 100  # characters Discord accepts in the name of a channel or a category
+
+
 class DiscordConfig(BaseModel):
     guild_id: int | None = None
     token_env: str = "DISCORD_BOT_TOKEN"
+    # the category that holds this project's channels; None: the project name (``AdwConfig.discord_category``)
+    category: str | None = Field(default=None, max_length=_DISCORD_NAME_LIMIT)
     control_channel: str = "adw-control"
     org_channel: str = "adw-org"
     runs_forum: str = "adw-runs"
@@ -321,27 +335,35 @@ class AdwConfig(BaseModel):
         return cfg
 
     @staticmethod
-    def _operator_path(value: str, project_root: Path, setting: str, what: str) -> Path:
+    def _operator_path(value: str, project_root: Path, setting: str, what: str | None) -> Path:
         """An operator directory or file named in the configuration: ``~`` expanded, a relative path relative to
         the project (git resolved such paths against the repository while Python used the process's working
-        directory: the worktree landed in one place and the runtime looked in another)."""
+        directory: the worktree landed in one place and the runtime looked in another). ``what`` names the files
+        that show up as untracked files when the path is inside the repository; None for the worktree root,
+        which ``GitService`` looks after."""
         path = Path(value).expanduser()
         path = path.resolve() if path.is_absolute() else (project_root / path).resolve()
-        if path.is_relative_to(project_root.resolve()):
+        if what is not None and path.is_relative_to(project_root.resolve()):
             log.warning("%s %s is inside the repository: %s become untracked files there", setting, path, what)
         return path
 
     def worktree_root(self, project_root: Path) -> Path:
-        """Where Worker worktrees are created (default ``$ADW_HOME/worktrees/<project>``)."""
-        if self.git.worktree_root:
-            return self._operator_path(self.git.worktree_root, project_root, "git.worktree_root", "worktrees")
-        return adw_home() / "worktrees" / project_root.name
+        """Where Worker worktrees are created (default ``.adw/worktree`` in the project). ``GitService`` keeps a
+        root inside the repository out of the repository's status and warns where it cannot, so no warning is
+        logged here."""
+        return self._operator_path(self.git.worktree_root or _WORKTREE_ROOT, project_root, "git.worktree_root", None)
 
     def ledger_dir(self, project_root: Path) -> Path:
         """Where the file messenger keeps its ledger (default ``$ADW_HOME/ledger/<project>``)."""
         if self.messenger.file.dir:
             return self._operator_path(self.messenger.file.dir, project_root, "messenger.file.dir", "ledger files")
         return adw_home() / "ledger" / project_root.name
+
+    def discord_category(self) -> str:
+        """Name of the Discord category that holds this project's channels and keeps them apart from those of
+        another project on the same server (default: the project name)."""
+        name = (self.messenger.discord.category or "").strip() or self.project.strip()
+        return name[:_DISCORD_NAME_LIMIT]
 
     def trace_dir(self, project_root: Path) -> Path | None:
         if not self.logging.trace_dir:

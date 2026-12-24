@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 import yaml
 
+from src.config import AdwConfig
 from src.domain.envelope import MsgType, Verdict
 from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
+from src.gitops.service import GitService
 from src.messaging.memory_transport import InMemoryMessenger
 from tests.conftest import RUN_TIMEOUT, ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
@@ -116,6 +119,83 @@ async def test_resume_from_messenger_history(repo):
     await rt2.stop()
     assert rt2.errors == []
     assert pr2.calls
+
+
+class _CheckoutProbe(GitService):
+    """Records the project's own ``git status`` after each checkout, and what the checkout of a branch still
+    held after each reset of that branch."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.project_status: list[str] = []
+        self.after_reset: list[tuple[Path, list[str]]] = []
+
+    async def ensure_worktree(self, branch: str) -> Path:
+        path = await super().ensure_worktree(branch)
+        self.project_status.append(sh("git", "status", "--porcelain", cwd=self.repo))
+        return path
+
+    async def reset_branch(self, branch: str, to: str) -> None:
+        await super().reset_branch(branch, to)
+        checkout = await self.worktree_of(branch)
+        if checkout is not None:
+            self.after_reset.append((checkout, await self.changed_files(checkout)))
+
+
+async def test_a_run_under_the_default_worktree_root_leaves_the_project_clean(repo):
+    """The default root is ``.adw/worktree`` inside the project: the checkouts of the Workers never show in the
+    project's own ``git status``, and nothing but the root's ignore file is left when the run ends."""
+    root = AdwConfig().worktree_root(repo)
+    assert root == repo / ".adw" / "worktree"
+    git = _CheckoutProbe(repo, root)
+    rt, messenger, _, pr = build_runtime(repo, Scenario(), git=git)
+    run = await run_to_completion(rt, messenger)
+    view = RunView(await messenger.history(run))
+    await rt.stop()
+    assert rt.errors == [] and view.last(MsgType.FINAL_REPORT) is not None and pr.calls
+    assert _reviews(view, "W1/develop/develop-core/K2", Verdict.REJECT) == 1
+    assert git.project_status and set(git.project_status) == {""}
+    assert git.after_reset and all(root in checkout.parents and changed == [] for checkout, changed in git.after_reset)
+    assert sorted(p.name for p in root.iterdir()) == [".gitignore"]
+    assert sh("git", "status", "--porcelain", cwd=repo) == ""
+    assert f"adw/{run}/" not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
+
+
+async def test_a_run_resumed_after_the_worktree_root_changed_keeps_the_checkouts_it_has(repo, tmp_path):
+    """A run that began before the worktree root changed has the checkouts of its Worker branches under the
+    earlier root. They are used, reset on a REJECT and removed where they are; new ones go under the new root."""
+    scenario = Scenario(director_feedback_on_w1=False)
+    earlier = tmp_path / "home" / "worktrees" / "project"
+    rt, messenger, _, _ = build_runtime(repo, scenario, git=GitService(repo, earlier))
+    messenger.pause_after = lambda env: env.type == MsgType.TASK  # simulated crash once the first task is posted
+    await rt.start()
+    run = await rt.start_run("main", "Build a calculator")
+    for _ in range(200):
+        await rt.idle()
+        if not messenger.deliver:
+            break
+    await rt.idle()
+    await rt.stop()
+    assert any(earlier.iterdir()), "no checkout was made before the crash"
+
+    root = AdwConfig().worktree_root(repo)
+    git = _CheckoutProbe(repo, root)
+    rt2, _, _, pr2 = build_runtime(repo, scenario, messenger=messenger, git=git)
+    await rt2.start()
+    assert await rt2.resume(run) >= 1
+    await rt2.wait_finished(run, timeout=RUN_TIMEOUT)
+    await rt2.idle()
+    await rt2.stop()
+    view = RunView(await messenger.history(run))
+    assert rt2.errors == [] and pr2.calls
+    assert _reviews(view, "W1/develop/develop-core/K2", Verdict.REJECT) == 1
+    # the REJECT reset a checkout under the earlier root, and no reset left anything of the rejected attempt
+    assert any(earlier in checkout.parents for checkout, _ in git.after_reset)
+    assert all(changed == [] for _, changed in git.after_reset)
+    assert not any(earlier.iterdir()) and sorted(p.name for p in root.iterdir()) == [".gitignore"]
+    assert set(git.project_status) == {""} and sh("git", "status", "--porcelain", cwd=repo) == ""
+    calc = sh("git", "show", f"adw/{run}/_base:calc.py", cwd=repo)
+    assert "<<<<<<<" not in calc and "def add" in calc and "def sub" in calc
 
 
 async def test_budget_pause_and_resume(repo):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ import yaml
 from src.config import AdwConfig
 from src.dashboard import data, routes_models
 from src.dashboard.server import DashboardServer
-from src.dashboard.settings import form_sections
+from src.dashboard.settings import ConfigInvalid, form_sections, validate_config
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
@@ -20,7 +21,9 @@ from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
+from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
+from tests.wording import tooltip_faults
 
 
 def _view(*envs: Envelope) -> RunView:
@@ -75,6 +78,34 @@ def test_run_summary_and_usage_per_agent():
     assert [(u["agent"], u["turns"], u["usd"]) for u in usage] == [("director", 1, 0.5), ("ldr:develop/core", 1, 0.25)]
     assert usage[0]["models"] == ["opus"]
     assert data.run_summary("r2", _view())["loaded"] is False
+
+
+def test_run_summary_names_the_cost_the_budget_leaves_out():
+    """What was spent on a subscription login is part of the cost shown, and is named apart."""
+    login = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     usage=Usage(model="opus", usd=0.5, subscription_usd=0.5))
+    key = Envelope(run="r1", type=MsgType.REVIEW, sender="ldr:develop/core", to="wkr:develop/core/alice",
+                   work_item="W1/develop/core/K1", payload={"verdict": "APPROVE"}, usage=Usage(model="gpt", usd=0.25))
+    summary = data.run_summary("r1", _view(_directive(), login, key))
+    assert (summary["cost_usd"], summary["subscription_usd"]) == (0.75, 0.5)
+    assert data.run_summary("r1", _view(_directive(), key))["subscription_usd"] == 0.0
+
+
+def test_a_run_is_titled_by_its_instruction_and_shows_the_whole_of_it_rendered():
+    """The instruction is Markdown: the row shows the text of its first line, the run's page all of it as HTML."""
+    d = Envelope(run="r1", type=MsgType.DIRECTIVE, sender="user", to="director", summary="s",
+                 payload={"instruction": "# Add a **login** page\n\n- form\n- session\n\n<script>alert(1)</script>",
+                          "base_branch": "main", "requested_by": "dashboard"})
+    summary = data.run_summary("r1", _view(d))
+    assert summary["title"] == "Add a login page" and "directive" not in summary
+    detail = data.run_detail("r1", _view(d), branches=[], org_summary=None)
+    assert detail["title"] == "Add a login page"
+    assert "<h1>Add a <strong>login</strong> page</h1>" in detail["instruction_html"]
+    assert "<li>session</li>" in detail["instruction_html"] and "<script" not in detail["instruction_html"]
+    long = Envelope(run="r2", type=MsgType.DIRECTIVE, sender="user", to="director", summary="s",
+                    payload={"instruction": "z" * 900, "base_branch": "main"})
+    assert data.run_summary("r2", _view(long))["title"] == "z" * data.SUMMARY_CHARS
+    assert "instruction_html" not in data.run_detail("r3", _view(), branches=[], org_summary=None)  # not loaded
 
 
 def test_envelope_rows_never_carry_secrets_or_full_payloads():
@@ -350,6 +381,27 @@ async def test_guards_reject_foreign_hosts_and_non_json_actions(repo):
         assert res.status_code == 415
 
 
+async def test_the_markdown_preview_renders_the_text_it_is_sent_and_needs_no_runtime(repo):
+    async with _Server(repo) as s:
+        res = await s.client.post("/api/markdown", json={"text": "# Title\n<script>alert(1)</script>"})
+        assert res.status_code == 200
+        assert res.json() == {"html": "<h1>Title</h1>\n<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n"}
+        assert (await s.client.post("/api/markdown", json={})).json() == {"html": ""}
+        for not_text in (None, 5, ["# x"], {"a": 1}):
+            res = await s.client.post("/api/markdown", json={"text": not_text})
+            assert res.status_code == 400 and res.json()["error"] == "미리보기할 내용(text)은 문자열이어야 합니다.", not_text
+        assert (await s.client.post("/api/markdown", json=["# x"])).status_code == 400
+        res = await s.client.post("/api/markdown", content="text=x",
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert res.status_code == 415
+        res = await s.client.post("/api/markdown", json={"text": "x"}, headers={"Sec-Fetch-Site": "cross-site"})
+        assert res.status_code == 403
+        assert await s.messenger.list_runs() == []  # a preview is not a message
+        s.server.detach()  # the box is drawn from the page alone: its preview answers while the run API does not
+        assert (await s.client.get("/api/overview")).status_code == 409
+        assert (await s.client.post("/api/markdown", json={"text": "*x*"})).json() == {"html": "<p><em>x</em></p>\n"}
+
+
 async def test_cross_site_browser_requests_never_reach_the_api(repo, monkeypatch):
     """A foreign page can send a no-cors GET (no preflight, no Origin, an accepted Host); the browser
     still labels it Sec-Fetch-Site: cross-site, and that alone must keep it from a history fetch."""
@@ -544,12 +596,10 @@ async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tm
         assert res.status_code == 400 and "'미러 브랜치' 항목" in res.json()["error"]
 
 
-_TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
-
-
 def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
     """The tooltips are written for an operator who knows nothing about the item: each item and each section of
-    the form has one, short, as full sentences, and none sends the reader to a configuration path."""
+    the form has one, a single short sentence in the polite form, and none sends the reader to a configuration
+    path."""
     sections = form_sections(AdwConfig())
     helps = {section["path"] or section["label"]: section["help"] for section in sections}
     for section in sections:
@@ -557,13 +607,40 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
             helps[field["path"]] = field["help"]
             helps.update({f"{field['path']}.*.{column['path']}": column["help"] for column in field.get("fields", [])})
     assert len(helps) > 70
-    assert [path for path, text in helps.items() if not text] == []
-    assert [path for path, text in helps.items() if len(text) > _TOOLTIP_MAX_CHARS] == []
+    assert {path: faults for path, text in helps.items() if (faults := tooltip_faults(text))} == {}
     dotted = [path for path in helps if "." in path]
     assert [path for path, text in helps.items() if any(other in text for other in dotted)] == []
     # the name fields say where the value itself is entered
     for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
-        assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다." in helps[path]
+        assert helps[path].endswith("'API 키·토큰'에 입력해주세요.")
+
+
+def test_the_page_words_no_sentence_in_the_plain_form():
+    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
+    the documents (-한다, -이다)."""
+    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
+
+
+def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
+    fields = {f["path"]: f for section in form_sections(AdwConfig()) for f in section["fields"]}
+    category = fields["messenger.discord.category"]
+    assert (category["label"], category["type"], category["nullable"], category["value"]) == ("카테고리", "string", True, None)
+    with pytest.raises(ConfigInvalid, match="'카테고리' 항목: 100자 이하로 입력하세요."):
+        validate_config({"messenger": {"discord": {"category": "c" * 101}}})
+
+
+def test_the_key_variable_name_is_checked_only_for_the_kinds_that_read_a_key():
+    unused = "not a variable name"
+    logins = {"anthropic": {"kind": "claude_code", "api_key_env": unused},
+              "codex": {"kind": "codex", "api_key_env": unused},
+              "antigravity": {"kind": "antigravity", "api_key_env": unused}}
+    cfg = validate_config({"models": {"providers": logins}})  # a CLI login reads no key: the name is not checked
+    assert cfg.models.providers["codex"].kind == "codex"
+    assert cfg.models.providers["antigravity"].kind == "antigravity"
+    keyed = {"local": {"kind": "openai_compat", "api_key_env": unused, "base_url": "http://localhost:1/v1"}}
+    with pytest.raises(ConfigInvalid) as refused:
+        validate_config({"models": {"providers": keyed}})
+    assert [e["loc"] for e in refused.value.errors] == ["models.providers.local.api_key_env"]
 
 
 async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_messages_is_stalled(repo):
@@ -616,3 +693,95 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         page = (await s.client.get("/")).text
         assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
         s.rt._pauses["fake"].timer.cancel()
+
+
+# ---------------------------------------------------------------------------- diagnosed problems
+_OUTDATED = ("director failed: claude code success: API Error: 400 Claude Code 2.1.251 does not support this model; "
+             "version 2.1.290 or newer is required")
+
+
+def _stopped(directive: Envelope, to: str, record: object, error: str = _OUTDATED) -> tuple[Envelope, Envelope]:
+    """A message to ``to`` and the ERROR that left it undeliverable with the diagnosis ``record``."""
+    message = Envelope(run=directive.run, type=MsgType.WORK_ORDER, sender="director", to=to, summary="do it")
+    failed = Envelope(run=directive.run, type=MsgType.ERROR, sender="runtime", to="user", reply_to=message.id,
+                      payload={"kind": "handler", "attempt": 1, "dead_letter": True, "error": error, "diagnosis": record})
+    return message, failed
+
+
+def test_stopped_messages_with_a_diagnosis_are_shown_by_problem_with_their_remedies():
+    """One entry for the messages that stopped for the same reason: its remedies apply to all of them."""
+    d = _directive()
+    outdated = {"code": "claude_code_outdated", "values": {"installed": "2.1.251", "required": "2.1.290"}}
+    first, second = _stopped(d, "div:engineering", outdated), _stopped(d, "div:research", outdated)
+    done = Envelope(run="r1", type=MsgType.ERROR, sender="runtime", to="user", reply_to=d.id,
+                    payload={"kind": "handler", "attempt": 1, "dead_letter": True, "error": _OUTDATED, "diagnosis": outdated})
+    view = _view(d, done, *first, *second)
+    detail = data.run_detail("r1", view, branches=[], org_summary=None)
+    assert detail["state"] == "blocked" and detail["action_needed"] is True and detail["dead_letters"] == 3
+    assert detail["dead_letter_rows"] == []  # nothing is left for the list of unexplained failures
+    [problem] = detail["problems"]
+    assert problem["title"] == "Claude Code 버전이 낮습니다" and problem["detail"] == _OUTDATED
+    assert problem["cause"] == "이 PC에 설치된 Claude Code는 2.1.251입니다. 이 모델을 사용하려면 2.1.290 이상이 필요합니다."
+    assert [a["id"] for a in problem["actions"]] == ["claude_update", "settings_models", "retry"]
+    assert [(m["to"], m["attempts"]) for m in problem["messages"]] == [("director", 1), ("div:engineering", 1), ("div:research", 1)]
+    assert data.run_summary("r1", view)["action_needed"] is True
+
+
+def test_problems_with_different_causes_are_separate_and_an_unexplained_failure_keeps_the_run_blocked():
+    d = _directive()
+    opus = _stopped(d, "div:engineering", {"code": "model_unavailable", "values": {"model": "claude-opus-9"}}, "no such model")
+    haiku = _stopped(d, "div:research", {"code": "model_unavailable", "values": {"model": "claude-haiku-9"}}, "no such model")
+    done = Envelope(run="r1", type=MsgType.STATUS, sender="director", to="user", reply_to=d.id, summary="planned")
+    view = RunView([StoredMessage(envelope=d, message_id="0", acked=True),
+                    *(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate((done, *opus, *haiku), 1))])
+    detail = data.run_detail("r1", view, branches=[], org_summary=None)
+    assert [p["cause"].split("(")[1].split(")")[0] for p in detail["problems"]] == ["claude-opus-9", "claude-haiku-9"]
+    assert detail["action_needed"] is True
+    # a record this version has no rule for (written by a newer one) and a failure without a record are listed as
+    # before, and the run is then shown as blocked: its cause is not known
+    unknown = _stopped(d, "hr", {"code": "from_a_newer_version", "values": {}}, "strange")
+    plain = _stopped(d, "div:design", None, "boom")
+    mixed = RunView([*view.messages, *(StoredMessage(envelope=e, message_id=str(i)) for i, e in enumerate((*unknown, *plain), 10))])
+    detail = data.run_detail("r1", mixed, branches=[], org_summary=None)
+    assert len(detail["problems"]) == 2 and [(r["to"], r["error"]) for r in detail["dead_letter_rows"]] == [("hr", "strange"), ("div:design", "boom")]
+    assert detail["action_needed"] is False and detail["state"] == "blocked"
+
+
+def test_a_run_that_waits_for_an_answer_or_has_ended_is_not_marked_as_needing_a_remedy():
+    d = _directive()
+    stopped = _stopped(d, "div:engineering", {"code": "claude_code_login", "values": {}}, "Not logged in")
+    question = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="which db?",
+                        payload={"kind": "clarification"})
+    waiting = data.run_summary("r1", _view(d, *stopped, question))
+    assert waiting["state"] == "waiting_answer" and waiting["action_needed"] is False
+    cancel = Envelope(run="r1", type=MsgType.CANCEL, sender="user", to="director")
+    assert data.run_summary("r1", _view(d, *stopped, cancel))["action_needed"] is False
+    # other work of the run goes on: the stopped part still needs the operator
+    working = data.run_summary("r1", _view(d, *stopped))
+    assert working["state"] == "in_progress" and working["action_needed"] is True
+
+
+def test_the_new_run_dialog_offers_the_branches_of_the_repository_and_names_one_without_a_commit():
+    offered = data.new_run(["adw/r1/_base", "dev", "main"], "dev", has_commits=True)
+    assert offered == {"branches": ["dev", "main"], "base_branch": "dev", "problem": None}  # the runtime's own are left out
+    assert data.new_run(["dev", "main"], None, has_commits=True)["base_branch"] == "dev"  # a detached HEAD: the first one
+    assert data.new_run(["dev", "main"], "adw/r1/_base", has_commits=True)["base_branch"] == "dev"
+    empty = data.new_run([], "main", has_commits=False)
+    assert empty["branches"] == [] and empty["base_branch"] is None
+    assert empty["problem"]["title"] == "이 저장소에는 아직 커밋이 없습니다"
+    assert [a["id"] for a in empty["problem"]["actions"]] == ["git_first_commit"]  # no "try again": the dialog stays open
+
+
+async def test_the_new_run_route_reads_the_branches_and_the_missing_first_commit_from_the_repository(repo, tmp_path):
+    sh("git", "branch", "adw/r1/_base", cwd=repo)
+    sh("git", "switch", "-q", "-c", "dev", cwd=repo)
+    async with _Server(repo) as s:
+        assert (await s.client.get("/api/new-run")).json() == {"branches": ["dev", "main"], "base_branch": "dev", "problem": None}
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=fresh)
+    async with _Server(fresh) as s:
+        body = (await s.client.get("/api/new-run")).json()
+        assert body["branches"] == [] and body["base_branch"] is None and body["problem"]["code"] == "repo_without_commit"
+        s.server.detach()  # without a runtime there is no repository to read
+        assert (await s.client.get("/api/new-run")).status_code == 409

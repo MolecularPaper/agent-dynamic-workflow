@@ -4,8 +4,8 @@ The Windows executable is built without a console (``--windowed``, ``src/desktop
 program started by a process that has no console gets a console window of its own, which closes when the
 program ends, unless it is created with ``CREATE_NO_WINDOW``
 (https://docs.python.org/3/library/subprocess.html#subprocess-hide-window). ADW starts such programs all the
-time: ``git`` for every commit and merge, the ``claude`` CLI for every turn of a ``claude_code`` agent,
-``docker`` and the commands of a Worker.
+time: ``git`` for every commit and merge, the ``claude``, ``codex`` or ``agy`` CLI for every turn of a
+``claude_code``, ``codex`` or ``antigravity`` agent, ``docker`` and the commands of a Worker.
 
 The flag is made the default of ``subprocess.Popen`` instead of being passed by each caller: the Claude Agent
 SDK starts the CLI itself (``anyio.open_process``) and takes no creation flags from its caller. asyncio and

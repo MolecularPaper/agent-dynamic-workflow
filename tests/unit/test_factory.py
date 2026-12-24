@@ -16,7 +16,9 @@ from src.agents.factory import (
 from src.config import MODELS_PATH, AdwConfig, ProviderConfig
 from src.errors import SetupError
 from src.llm.anthropic_provider import AnthropicProvider
+from src.llm.antigravity_provider import AntigravityProvider
 from src.llm.claude_code_provider import ClaudeCodeProvider
+from src.llm.codex_provider import CodexProvider
 from src.llm.openai_compat_provider import OpenAICompatProvider
 from src.messaging.memory_transport import InMemoryMessenger
 
@@ -98,6 +100,39 @@ def test_the_claude_code_login_can_stand_in_for_the_anthropic_key(tmp_path):
     assert isinstance(providers["anthropic"], ClaudeCodeProvider)
     assert providers["anthropic"].cli_path == "/opt/claude/bin/claude"
     assert build_runtime(tmp_path, InMemoryMessenger(), cfg) is not None
+
+
+def test_the_codex_kind_is_built_where_the_codex_program_is_and_reads_no_key(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: None)
+    cfg = _config(tmp_path, codex=ProviderConfig(kind="codex"))
+    assert not cfg.models.providers["codex"].available()
+    assert "codex" not in build_providers(cfg, load_catalog(cfg, tmp_path))  # this machine has no codex program
+
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: f"/usr/local/bin/{name}")
+    provider = build_providers(cfg, load_catalog(cfg, tmp_path))["codex"]
+    assert isinstance(provider, CodexProvider) and provider.cli_path is None  # found on PATH when the turn starts
+
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: None)
+    cfg = _config(tmp_path, codex=ProviderConfig(kind="codex", cli_path="/opt/codex/bin/codex"))
+    provider = build_providers(cfg, load_catalog(cfg, tmp_path))["codex"]
+    assert isinstance(provider, CodexProvider) and provider.cli_path == "/opt/codex/bin/codex"
+
+
+def test_the_antigravity_kind_is_built_where_the_agy_program_is_and_reads_no_key(tmp_path, monkeypatch):
+    looked_for: list[str] = []
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: looked_for.append(name))
+    cfg = _config(tmp_path, antigravity=ProviderConfig(kind="antigravity"))
+    assert not cfg.models.providers["antigravity"].available() and looked_for == ["agy"]
+    assert "antigravity" not in build_providers(cfg, load_catalog(cfg, tmp_path))  # this machine has no agy program
+
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: f"/usr/local/bin/{name}")
+    provider = build_providers(cfg, load_catalog(cfg, tmp_path))["antigravity"]
+    assert isinstance(provider, AntigravityProvider) and provider.cli_path is None  # found on PATH for every turn
+
+    monkeypatch.setattr("src.paths.shutil.which", lambda name: None)
+    cfg = _config(tmp_path, antigravity=ProviderConfig(kind="antigravity", cli_path="/opt/agy/bin/agy"))
+    provider = build_providers(cfg, load_catalog(cfg, tmp_path))["antigravity"]
+    assert isinstance(provider, AntigravityProvider) and provider.cli_path == "/opt/agy/bin/agy"
 
 
 def test_running_commands_on_the_host_is_warned_about_at_start_up(tmp_path, caplog, monkeypatch):

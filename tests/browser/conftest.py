@@ -26,6 +26,7 @@ from src.desktop.controller import AppController
 from src.messaging.memory_transport import InMemoryMessenger
 from src.project import init_project
 from src.secrets import SecretStore
+from tests.wording import tooltip_faults
 
 
 def _unavailable(reason: str) -> NoReturn:
@@ -81,9 +82,10 @@ def git_repo(path: Path) -> Path:
 
 
 class DesktopApp:
-    """A desktop-mode dashboard (no runtime until the page starts one) over two repositories."""
+    """A desktop-mode dashboard (no runtime until the page starts one) over two repositories. ``controller``
+    are further arguments of the ``AppController`` (the stand-in of a program it would run)."""
 
-    def __init__(self, tmp_path: Path):
+    def __init__(self, tmp_path: Path, **controller: Any):
         self.root = tmp_path
         self.alpha = git_repo(tmp_path / "alpha")
         self.bravo = git_repo(tmp_path / "bravo")
@@ -95,7 +97,7 @@ class DesktopApp:
         cfg.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
         self.ctl = AppController(state_path=tmp_path / "home/desktop.json",
                                  secrets=SecretStore(tmp_path / "home/secrets.yaml"),
-                                 messenger_factory=lambda cfg, mode: InMemoryMessenger())
+                                 messenger_factory=lambda cfg, mode: InMemoryMessenger(), **controller)
         self.server = DashboardServer(None, port=0, live=False, controller=self.ctl)
         self.ctl.server = self.server
         self.url = ""
@@ -117,6 +119,13 @@ async def desktop(tmp_path: Path, monkeypatch) -> AsyncIterator[DesktopApp]:
         monkeypatch.delenv(name, raising=False)
     async with DesktopApp(tmp_path) as app:
         yield app
+
+
+async def tooltip_faults_on(page: Any) -> dict[str, list[str]]:
+    """The tooltips on the page that break the wording rule, each with what it breaks. A line that only names
+    facts (a path, an address, counts) is no sentence of a tooltip."""
+    tips = await page.evaluate("[...document.querySelectorAll('[data-tip]')].map((el) => el.dataset.tip)")
+    return {tip: faults for tip in tips if (faults := tooltip_faults(tip, facts=True))}
 
 
 async def open_project(page: Any, path: Path) -> None:

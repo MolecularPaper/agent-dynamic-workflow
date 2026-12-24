@@ -45,8 +45,8 @@ CLARIFICATION_QUESTION = "clarification"  # the Director needs the directive mad
 BUDGET_QUESTION = "budget"  # the run's budget is spent; the answer may raise it
 
 # Records the runtime writes itself carry payload["kind"]. Of an ERROR:
-HANDLER_ERROR = "handler"  # a handler failed for a reason other than its provider
-PROVIDER_ERROR = "provider"  # the provider of the recipient failed
+HANDLER_ERROR = "handler"  # a failed attempt at the message: retried a bounded number of times, then a dead letter
+PROVIDER_ERROR = "provider"  # the provider of the recipient failed: the message waits for it or for another model
 # Of a STATUS:
 REDELIVER_STATUS = "redeliver"  # the operator had a dead letter dispatched again
 REASSIGN_STATUS = "reassign"  # agents were moved off a blocked model
@@ -301,9 +301,10 @@ class RunView:
         return [m for m in self.messages if not m.acked and not m.envelope.is_passive]
 
     def failures(self) -> dict[str, dict[str, Any]]:
-        """Message id -> ``{"attempts", "dead", "error"}`` for the messages whose handler failed for a reason
-        other than its provider (the runtime's ERROR records of kind ``handler``), counted since the message's
-        last redelivery (a runtime STATUS of kind ``redeliver`` starts the count again)."""
+        """Message id -> ``{"attempts", "dead", "error", "diagnosis"}`` for the messages with failed attempts
+        (the runtime's ERROR records of kind ``handler``), counted since the message's last redelivery (a runtime
+        STATUS of kind ``redeliver`` starts the count again). ``diagnosis`` is the record of the problem the last
+        attempt was stopped for (``Diagnosis.record``), None when the failure was not diagnosed."""
         out: dict[str, dict[str, Any]] = {}
         for e in self.envelopes:
             if e.sender != RUNTIME:
@@ -311,10 +312,11 @@ class RunView:
             if e.type == MsgType.STATUS and e.payload.get("kind") == REDELIVER_STATUS:
                 out.pop(str(e.payload.get("message_id")), None)
             elif e.type == MsgType.ERROR and e.payload.get("kind") == HANDLER_ERROR and e.reply_to:
-                entry = out.setdefault(e.reply_to, {"attempts": 0, "dead": False, "error": ""})
+                entry = out.setdefault(e.reply_to, {"attempts": 0, "dead": False, "error": "", "diagnosis": None})
                 entry["attempts"] += 1
                 entry["dead"] = bool(e.payload.get("dead_letter"))
                 entry["error"] = str(e.payload.get("error", ""))
+                entry["diagnosis"] = e.payload.get("diagnosis")
         return out
 
     def dead_letters(self) -> list[StoredMessage]:

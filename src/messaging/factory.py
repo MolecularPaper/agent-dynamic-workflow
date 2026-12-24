@@ -24,7 +24,8 @@ def build_messenger(cfg: AdwConfig, *, commands: CommandSink | None = None, obse
     if kind == MESSENGER_DISCORD:
         from src.messaging.discord_transport import DiscordMessenger
 
-        return DiscordMessenger(cfg.messenger.discord, commands, register_commands=not observe_only)
+        return DiscordMessenger(cfg.messenger.discord, commands, category=cfg.discord_category(),
+                                register_commands=not observe_only)
     if kind == MESSENGER_MEMORY:
         from src.messaging.memory_transport import InMemoryMessenger
 

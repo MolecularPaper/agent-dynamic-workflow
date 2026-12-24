@@ -10,6 +10,8 @@
 | uv(권장) 또는 pip | 의존성 설치. 워크플로(`claude-code-review.yml`, `desktop-build.yml`)와 로컬 검증은 `uv sync --frozen`으로 `uv.lock`을 고정한다 |
 | Docker(선택) | `tools.sandbox.kind: docker`일 때만(07 문서 1절) |
 | `claude` CLI(선택) | `models.providers.anthropic.kind: claude_code`일 때만(08 문서 5절) |
+| `codex` CLI(선택) | kind가 `codex`인 프로바이더를 사용할 때만(08 문서 6절) |
+| `agy` CLI(선택) | `kind`가 `antigravity`인 프로바이더를 사용할 때만 필요하다(08 문서 7절) |
 
 ```bash
 uv sync                      # 또는 pip install -e .   (PyPI 배포는 없다. 소스 설치만 지원한다)
@@ -32,8 +34,31 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
    - scope: `bot`, `applications.commands`
    - 권한: Manage Channels, Manage Webhooks, Create Public Threads, Send Messages in Threads, Read Message History, Add Reactions, Attach Files
 4. `DISCORD_BOT_TOKEN`을 설정하고(환경 변수 또는 대시보드의 'API 키·토큰'), 서버 id를 `.adw/config.yaml`의 `messenger.discord.guild_id`에 기록한다. 서버 id는 Discord 클라이언트의 '개발자 모드'를 켠 뒤 서버 이름을 우클릭 → 'ID 복사'로 얻는다(출처: [Discord 지원 문서](https://support.discord.com/hc/en-us/articles/206346498)).
-5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절). 시작할 때 `/adw` 슬래시 명령을 그 서버에 등록하고(관찰 전용 방식의 런타임은 등록하지 않는다), 채널(`adw-control`, `adw-org`, `adw-runs` 포럼, `adw-dept-*`; 이름은 `messenger.discord.*` 설정, 08 문서 2절)이 없으면 만든다. 명령이 Discord에 보이지 않으면 봇 초대 시 `applications.commands` scope가 빠졌는지와 `guild_id`가 맞는지 확인한다.
-6. Discord 서버(길드) 하나에는 ADW 프로젝트 하나만 둔다. 봉투에 프로젝트 식별자가 없으므로 두 런타임이 같은 서버를 쓰면 서로의 run을 처리한다.
+5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절).
+   시작할 때 `/adw` 슬래시 명령을 그 서버에 등록한다(관찰 전용 방식의 런타임은 등록하지 않는다).
+   프로젝트의 카테고리(이름은 `messenger.discord.category`, 비어 있으면 프로젝트 이름)가 없으면 만들고, 채널(`adw-control`, `adw-org`, `adw-runs` 포럼, `adw-dept-*`; 이름은 `messenger.discord.*` 설정, 08 문서 2절)을 그 카테고리 안에 만든다.
+   `adw-control`은 에이전트 실행 방식의 런타임을 시작할 때, 나머지 채널은 처음 사용할 때 만든다.
+   명령이 Discord에 보이지 않으면 봇 초대 시 `applications.commands` scope가 빠졌는지와 `guild_id`가 맞는지 확인한다.
+6. Discord 서버(길드) 하나에서 여러 프로젝트를 실행할 수 있다(사용자 결정, 2026-12-22).
+   데스크톱 프로그램 하나는 프로젝트 하나를 열므로 프로젝트마다 프로그램을 하나씩 실행하고, 각 프로젝트의 설정에 같은 `guild_id`를 입력한다.
+   각 프로세스는 자기 프로젝트의 카테고리에 있는 채널의 메시지와 명령만 처리한다(02 문서 5절).
+   - `/adw` 명령은 대상 프로젝트의 카테고리에 있는 채널이나 스레드에서 입력한다.
+     어느 프로젝트의 카테고리에도 속하지 않는 채널에서 입력한 명령에는 어느 프로세스도 응답하지 않는다.
+     Discord는 3초 안에 첫 응답을 받지 못한 명령의 토큰을 무효로 처리한다(출처: [Discord Receiving and Responding 문서](https://docs.discord.com/developers/interactions/receiving-and-responding), 2026-12-22 확인).
+   - 카테고리 하나에는 채널을 50개까지, 서버 하나에는 카테고리를 50개까지 둘 수 있다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인, [Discord Account Caps, Server Caps, and More](https://support.discord.com/hc/en-us/articles/33694251638295), 2026-12-22 확인).
+     `adw-control`, `adw-org`, `adw-runs`가 3개를 차지하므로 프로젝트 하나의 Department 채널은 47개까지 만들 수 있다.
+   - 이름이 같은 프로젝트를 한 서버에서 실행하면 같은 카테고리를 사용하므로 `messenger.discord.category`에 서로 다른 이름을 지정한다.
+     카테고리는 이름의 대소문자와 공백의 차이를 구분하지 않고 찾는다.
+   - 같은 이름의 카테고리가 여러 개이면 id가 가장 작은 카테고리, 곧 먼저 생성된 카테고리를 사용한다.
+     카테고리가 없는 서버에서 한 프로젝트의 두 프로세스(에이전트 실행 방식과 관찰 전용 방식)를 동시에 시작하면 카테고리가 두 개 생길 수 있다.
+     이때도 두 프로세스는 같은 카테고리를 사용하므로, 채널이 없는 나머지 카테고리는 Discord에서 삭제한다.
+   - Discord에서 카테고리의 이름을 변경하면 `messenger.discord.category`도 같은 이름으로 변경한다.
+     변경하지 않으면 다음에 시작할 때 설정에 있는 이름의 카테고리를 새로 만들고, 이름을 변경한 카테고리에 있는 run은 조회하지 못한다.
+   - 런타임이 실행 중일 때 채널을 카테고리 밖으로 옮기거나 카테고리를 삭제하면 그 채널의 메시지를 처리하지 않는다.
+     카테고리를 삭제해도 Discord는 그 안의 채널을 삭제하지 않고 채널의 `parent_id`만 제거한다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인).
+   - 0.5.2 이하 버전이 만든 채널은 카테고리에 속해 있지 않다.
+     새 버전의 런타임을 시작하기 전에 Discord에서 프로젝트 이름의 카테고리를 만들고 기존 채널을 그 카테고리로 옮긴다.
+     옮기지 않으면 카테고리에 채널을 새로 만들며, 이전 채널에 있는 run은 조회하거나 재개하지 못한다.
 
 ## 3. 대상 프로젝트 준비
 1. 데스크톱 프로그램을 실행하고(4절) 열기 화면에서 대상 프로젝트의 git 저장소 폴더를 연다.
@@ -60,12 +85,13 @@ ADW는 데스크톱 프로그램으로만 실행한다.
 |---|---|
 | 프로그램 실행 | `uv run adw-desktop [--project <repo>] [--port 8765] [--browser] [--no-open] [--verbose]` 또는 단일 실행 파일(8절). 마지막으로 연 프로젝트가 있으면 저장된 실행 방식으로 런타임을 자동으로 시작하고, 런타임을 중지한 상태로 종료했다면 다음 실행에서는 시작하지 않는다(`$ADW_HOME/desktop.json`) |
 | 실행 방식 | 런타임이 정지한 동안 상단 막대의 실행 방식 선택 상자에서 선택한다. '에이전트 실행'은 이 프로세스가 run을 처리하고, '관찰 전용'은 에이전트 실행 방식의 다른 프로세스가 run을 처리할 때 메신저 이력과 git만 읽는다(7절) |
-| run 시작 | Discord `#adw-control`에서 `/adw run base:main instruction:<지시>` 또는 실행 화면의 '새 run'(`POST /api/runs`) |
+| run 시작 | Discord에서 프로젝트 카테고리의 `#adw-control`에 입력하는 `/adw run base:main instruction:<지시>` 또는 실행 화면의 '새 run'(`POST /api/runs`) |
 | 질문 응답 | `/adw answer text:<답변> [run:<run id>] [budget_usd:<추가 예산>]` (인자는 이름으로 지정하므로 순서는 무관하다. run을 생략하면 가장 최근 run의 열린 질문에 답한다. 재기동 후 이전 run에 답하려면 run을 지정한다.) 또는 실행 화면의 답변 폼 |
 | 예산 도달 | Director가 `QUESTION(kind=budget)`을 게시하고 run이 멈춘다. `/adw answer text:<답변> budget_usd:<추가액>` 또는 답변 폼의 '추가 예산'으로 예산을 늘리면 이어진다(07 문서 2절) |
 | 현황 | `/adw status` 또는 실행 화면. 상태 문서는 실행 화면의 '문서' 탭과 `GET /api/runs/{run}`의 `status_markdown`에 있다 |
 | 취소 | `/adw cancel run:<run>` 또는 실행 화면의 'run 취소' |
 | 재개 | 재시작 후에는 자동이다(`workflow.auto_resume`, 06 문서 3절). 수동 재개는 에이전트 실행 방식의 런타임이 실행 중일 때 Discord `/adw resume run:<run id>` 또는 실행 화면의 '재전달'로 한다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다(메시지 이력 파일은 락으로 두 번째 서빙 프로세스를 거부한다). |
+| 문제 조치 | 런타임이 시작하지 못하거나 run이 '조치 필요'로 표시되면 화면에 표시된 원인을 확인하고 조치 버튼을 선택한다(7절의 '문제 진단과 조치'). Discord에서는 `ERROR` 메시지의 요약으로 원인을 확인하고, 원인을 해결한 뒤 `/adw resume run:<run id>`로 멈춘 메시지를 다시 시도한다 |
 | 프로바이더 정지 | 플랜 사용량 한도와 일시 오류 쿨다운은 프로바이더별로 걸리고 저절로 풀린다(`STATUS(kind=usage_limit|retry)`로 이력에 기록). 대시보드 상단 막대의 런타임 상태를 눌러 여는 패널의 '프로바이더 정지' 행과 run 목록의 상태 칩(`사용량 한도 정지 (anthropic)`, `프로바이더 재시도 대기 (openai)`)으로 본다. `/adw resume`은 쿨다운만 즉시 해제한다 |
 | 조직 조회 | 조직 화면(프로젝트 `HEAD`의 레지스트리). run의 조직은 실행 화면 '문서' 탭의 '이 run의 조직'에 있고, 다른 ref는 `GET /api/org?ref=adw/<run>/_base`로 조회한다 |
 | 모델 | 모델 화면: 카탈로그 목록, '모델 배정 점검', '프로바이더 모델 동기화'(7절) |
@@ -119,6 +145,8 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 ## 6. 이 환경에서 검증하지 못한 항목
 - 실제 LLM 호출: 이 개발 환경에는 LLM API 키가 없다. Anthropic 어댑터는 요청 형태(fallbacks 베타, effort, 강제 tool_choice 미사용, refusal 처리)를 모의 클라이언트로 검증했다.
 - 실제 Discord 연동: 이 개발 환경에서는 discord.com으로 나가는 연결이 차단되어 있다. 채널 라우팅 규칙과 봉투 인코딩은 단위 테스트로 검증했다. 실연동은 위 2~4절 절차로 확인해야 한다.
+  프로젝트별 카테고리 구분(2절 6항)은 Discord 객체를 대신하는 테스트용 객체로만 검증했다.
+  같은 봇 토큰으로 접속한 여러 프로세스가 서버의 메시지와 slash command를 모두 수신한다는 전제와, Discord가 카테고리 이름의 대소문자와 공백 외에는 변경하지 않고 저장한다는 전제는 실제 서버에서 확인하지 않았다.
 - Gemini 어댑터: 실 API로 검증하지 않았다.
 - Windows 런타임: Worker 명령의 인자 분리(`shlex.split`, POSIX 규칙)와 타임아웃 시 프로세스 그룹 종료(`os.killpg`, POSIX 전용)는 Windows에서 검증하지 않았다. 데스크톱 창·빌드의 미검증 항목은 8절에 있다.
 
@@ -133,7 +161,7 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 기본 주소는 `http://127.0.0.1:8765/`이다. 포트는 `adw-desktop --port <번호>`로 지정하며(0은 빈 포트), 지정한 포트를 사용할 수 없으면 빈 포트를 선택한다. 프로젝트를 열기 전에는 저장소 경로 입력란과 폴더 탐색만 있는 열기 화면을 표시하며, 상단 막대와 메뉴를 표시하지 않는다.
 프로젝트를 열면 상단 막대에 프로젝트 이름, 메뉴, 런타임 상태, 런타임 조작 버튼을 표시한다.
 화면은 실행(run 목록, 새 run 시작, 선택한 run의 상세), 조직(레지스트리의 부문, 부서, 팀과 에이전트), 모델(프로바이더별 카탈로그와 키 유무, 모델 배정 점검, 프로바이더 모델 동기화), 설정(설정 폼과 API 키·토큰)으로 구성되며 5초마다 갱신된다.
-run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 문서(상태 문서, run의 조직) 탭으로 나눈다.
+run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 지시사항(서식을 적용한 지시사항 전체), 문서(상태 문서, run의 조직) 탭으로 나눈다.
 런타임의 세부 상태(처리 중 메시지, 메일박스, 프로바이더 정지, 이력 미러, 최근 오류)와 자동 갱신 설정은 상단 막대의 런타임 상태를 누르면 열리는 팝업에 있고, 조직 변경 이력과 모델 점검·동기화 결과도 팝업으로 표시한다.
 
 화면 구성의 규칙은 다음과 같다(사용자 결정, 2026-12-10과 2026-12-12).
@@ -152,11 +180,23 @@ run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 
   툴팁 문구는 요소의 `data-tip` 속성에 두고, 마우스를 올리거나 키보드 초점을 두면 페이지의 툴팁 상자(`#tipbox`) 하나가 그 요소 옆에 표시한다.
   스크롤 영역 안의 요소도 툴팁이 잘리지 않도록 CSS 의사 요소 대신 이 상자를 사용한다.
   설정 항목의 툴팁 문구는 `src/dashboard/settings.py`의 `_LABELS`에 있다.
-- 툴팁 문구: 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 한두 문장으로 작성한다(사용자 결정, 2026-12-21).
-  전문 용어는 뜻을 풀어서 설명하고, 값이 하는 일과 값을 변경하는 상황을 적는다.
-  'run 예산(USD)'의 툴팁 "작업 한 건(run)에 사용할 수 있는 금액(미국 달러)이다. 넘으면 작업을 멈추고 사용자에게 추가 승인을 요청한다."가 그 예다.
+- 툴팁 문구: 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 짧게 작성한다(사용자 결정, 2026-12-21).
+  전문 용어는 쉬운 단어로 풀어서 적는다.
+  존댓말로 작성하고, 한 줄에 한 문장만 적는다(사용자 결정, 2026-12-23).
+  문장은 '-니다.'나 '-세요.'로 끝내고, 그 요소가 하는 일 한 가지만 적는다(사용자 결정, 2026-12-23).
+  운영자가 할 조치나 입력에 필요한 값을 안내할 때만 다음 줄에 문장을 하나 더 적는다.
+  run 상태 '예산 승인 대기'의 툴팁은 첫 줄이 "정해진 예산이 모두 소진되었습니다.", 둘째 줄이 "계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."다.
+  선택지는 문장 다음 줄부터 `- 이름: 설명` 형식으로 한 줄에 하나씩 적는다(상단 막대의 실행 방식 선택).
+  내부 동작, 예외 조건, 다른 화면의 안내는 적지 않으며, 설명할 내용이 여러 개이면 쉼표로 이어 한 문장에 담지 않고 내용을 줄인다.
+  툴팁의 문장에는 괄호를 사용하지 않는다(사용자 결정, 2026-12-23).
+  입력에 필요한 값(0의 뜻, 비웠을 때 사용하는 값, 단위)과 표시할 값은 다음 줄에 문장으로 적는다.
+  '카테고리'의 툴팁은 첫 줄이 "채널을 묶을 Discord 카테고리 이름입니다.", 둘째 줄이 "비우면 프로젝트의 이름이 사용됩니다."다.
+  '새로고침' 버튼의 툴팁은 둘째 줄에 "3초 전에 새로고침되었습니다."를 표시한다.
+  예시는 `예: 4g`처럼 이름을 붙인 줄로 적는다.
+  저장 위치, 에이전트의 주소, 개수처럼 값만 표시하는 줄은 문장으로 세지 않으며, 문장과 함께 표시할 때는 문장 다음 줄에 둔다.
   설정 화면의 모든 섹션과 설정 항목, 프로바이더 표의 모든 열에 툴팁이 있으며, 섹션 제목의 툴팁에는 설정 경로를 표시하지 않는다.
-  `tests/unit/test_dashboard.py`의 `test_every_setting_and_section_has_a_short_tooltip_in_plain_words`가 툴팁이 있는지와 길이(120자 이하)를 검사한다.
+  `tests/unit/test_dashboard.py`의 `test_every_setting_and_section_has_a_short_tooltip_in_plain_words`가 툴팁이 있는지, 한 줄에 한 문장인지, 문장이 두 개 이하인지, 존댓말인지, 문장에 쉼표가 없는지, 문장에 괄호가 없는지, 문장이 40자 이하인지를 검사한다.
+  검사 기준은 `tests/wording.py`의 `tooltip_faults`이며, 조치 버튼의 툴팁(`tests/unit/test_diagnosis.py`)과 화면에 표시된 툴팁(`tests/browser/`)도 같은 기준으로 검사한다.
 - 오류 문구: 화면에 표시하는 오류는 원인과 운영자가 할 조치를 적은 한국어 문장이다(사용자 결정, 2026-12-21).
   설정 값의 검증 오류와 비밀값 변수 이름의 오류에는 운영자가 입력한 값을 표시하지 않고, 파일을 읽지 못한 오류에는 파일의 내용을 표시하지 않는다.
   API 키나 토큰을 다른 칸에 입력했을 때 그 값이 화면에 표시되지 않게 하기 위해서다.
@@ -174,10 +214,10 @@ run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 
 
   | IEC 60073 색과 의미 | 값 | 적용 대상 |
   |---|---|---|
-  | 빨강, 위험·고장 | `#D92D20`(다크 모드 글자 `#F04438`) | 배달 실패로 정지한 run, `ERROR` 메시지, run의 문제 개수, 런타임 시작 실패와 런타임 오류, 이력 미러 오류, 설정 입력 오류, 오류 안내 |
-  | 노랑, 경고·이상 | `#F5B800`(글자 `#292C33`) | 사용량 한도나 재시도 대기로 멈춘 run, 처리할 메시지 없이 멈춘 run, FEEDBACK·REJECT, 검토 한도 중재의 재작업 결정, 프로바이더 정지, 설정 파일 경고 |
+  | 빨강, 위험·고장 | `#D92D20`(다크 모드 글자 `#F04438`) | 배달 실패로 정지한 run, `ERROR` 메시지, run의 문제 개수, 런타임 시작을 막는 문제와 런타임 오류, 이력 미러 오류, 설정 입력 오류, 오류 안내, 실패한 조치의 이유 |
+  | 노랑, 경고·이상 | `#F5B800`(글자 `#292C33`) | 사용량 한도나 재시도 대기로 멈춘 run, 처리할 메시지 없이 멈춘 run, FEEDBACK·REJECT, 검토 한도 중재의 재작업 결정, 프로바이더 정지, 설정 파일 경고, 런타임이 시작한 뒤의 경고(Claude Code 로그인) |
   | 초록, 안전·정상 | `#15803D`(상단 막대 `#16A34A`) | 진행 중인 run, 실행 중인 런타임, APPROVE와 승인된 작업 항목, 저장된 키, 사용 가능한 프로바이더, 완료 안내 |
-  | 파랑, 필수 조치 | `#0049FF` | 답변이나 예산 승인을 기다리는 run |
+  | 파랑, 필수 조치 | `#0049FF` | 답변이나 예산 승인을 기다리는 run, 진단된 문제의 조치를 기다리는 run('조치 필요') |
   | 흰색·회색·검정, 특정 의미 없음 | 회색 `#3D4966`, 칠 없음 | 완료한 run은 회색, 취소한 run과 적재하지 않은 run은 칠 없음 |
 
   런타임이 시작하거나 중지하는 동안에는 상태 표시를 흰색으로 0.5 Hz, 점등과 소등 1:1로 점멸한다.
@@ -204,10 +244,80 @@ run 상세는 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 
   목록을 기다리는 동안 런타임이 정지되었거나 다른 런타임으로 교체되었으면 파일을 기록하지 않고 409로 응답한다.
   파일을 다시 기록하면 손으로 적은 주석은 남지 않으므로 페이지가 실행 전에 확인을 받는다.
   추가한 모델은 런타임을 재시작한 뒤 카탈로그에 미평가로 나타나며, 운영자가 점수와 가격을 입력해야 배정 대상이 된다(04 문서 3절).
-  모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API로 조회하며 LLM 추론은 호출하지 않는다.
-  Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고, Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
+  모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API, Codex 프로바이더의 `codex app-server`(`model/list`), Antigravity 프로바이더의 `agy models` 명령으로 조회하며 LLM 추론은 호출하지 않는다.
+  Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고 Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
 
 동작 원리: 대시보드는 run 목록의 짧은 캐시와 개요 행 캐시(메시지 수·마지막 메시지 id가 같으면 재계산하지 않음) 외에 자체 상태를 갖지 않는다. 작업 항목 상태는 이력을 한 번 순회하여 계산하므로(`RunView.latest_states`) 5,000개 메시지의 run 5개에서 개요 응답이 약 1.8초에서 0.16초로 줄었다(성능 감사 2026-09-30). run 목록(`list_runs`, Discord에서는 runs 포럼의 아카이브 스레드까지 읽는 REST 호출)은 30초 동안 캐시하고 '새로고침' 버튼(`POST /api/runs/refresh`, JSON 본문 필요)으로 강제 갱신하되 5초에 한 번을 넘지 않는다. run 목록은 GET 요청으로 강제 갱신할 수 없고, 존재하지 않는 run id는 길드 전체 스캔(`load_run`) 전에 404로 거부한다. 다만 이 프로세스가 아직 적재하지 않은 실제 run의 상세 조회(`GET /api/runs/<run>`)는 그 run의 이력을 처음 한 번 내려받으므로, 브라우저가 다른 사이트에서 보낸 요청임을 표시한 `/api/` 요청(`Sec-Fetch-Site: cross-site`·`same-site`. `no-cors` GET에는 `Origin` 헤더가 없어 이 값으로만 구분할 수 있다)은 403으로 거부한다. 대시보드 페이지 자신의 요청은 `same-origin`이고, curl처럼 이 헤더가 없는 클라이언트는 그대로 동작한다(출처: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site ). 모든 화면은 요청 시점에 메신저 이력(`RunView`)·레지스트리·카탈로그에서 도출하고, 조치는 `Runtime.start_run/answer/cancel`을 호출해 메신저에 게시한다. 따라서 Discord의 `/adw` 명령과 결과가 같고, 이력에도 같은 형태로 남는다(요청자는 `dashboard`로 기록된다). Discord에서는 이 프로세스가 열지 않은 run의 상태를 알 수 없으므로 run 목록에 "미로드"로 표시되고, 상세를 열면 그때 이력을 내려받는다.
+
+Markdown 입력: '새 run'의 지시사항과 답변 폼의 답변은 Markdown으로 작성한다(사용자 결정, 2026-12-21).
+- 입력란(`dashboard.html`의 `mdInput`)에는 '작성' 탭과 '미리보기' 탭이 있다.
+  '미리보기' 탭은 입력한 글을 `POST /api/markdown`으로 보내고, 응답의 HTML을 입력란 자리에 표시한다.
+- 입력란의 높이는 3줄에서 시작하여 줄 수에 맞춰 조절된다(`fit`).
+  창 높이의 55%에 도달하면 더 커지지 않고 입력란 안에서 스크롤하므로 팝업의 버튼이 화면 밖으로 밀려나지 않는다.
+- 목록 줄이나 인용 줄에서 Enter를 누르면 다음 줄에 같은 기호를 입력하고, 번호 목록에는 다음 번호를 입력한다.
+  내용이 없는 항목에서 Enter를 누르면 기호를 지워 목록을 끝낸다.
+  목록 항목에서, 또는 여러 줄을 선택한 상태에서 Tab은 4칸 들여 쓰고 Shift+Tab은 4칸 내어 쓰며, 그 밖의 자리에서 Tab은 다음 입력란으로 이동한다.
+  입력기(IME)가 글자를 조합하는 중에 누른 Enter는 처리하지 않는다(`mdKey`).
+- 렌더링은 서버의 `src/markdown.py`가 `markdown-it-py`의 `js-default` 프리셋으로 수행한다.
+  이 프리셋은 HTML 태그를 해석하지 않고 글자로 출력하며, 사용자가 제출한 글을 처리하는 웹 애플리케이션에 권장되는 프리셋이다(출처: [markdown-it-py 문서의 Security](https://markdown-it-py.readthedocs.io/en/latest/security.html), 2026-12-21 확인).
+  줄바꿈은 줄바꿈으로 표시하고(`breaks`), 체크 목록을 표시하며(`tasklists`), 이미지는 표시하지 않고, 링크는 `http`와 `https` 주소만 링크로 만든다.
+  페이지는 서버가 렌더링한 HTML만 삽입하고, Markdown을 해석하는 코드를 갖지 않는다.
+- run 목록과 run 상세의 제목은 지시사항에서 글자가 있는 첫 줄을 Markdown 기호 없이 표시한다(`src/markdown.py`의 `title_of`, 응답의 `title`, 최대 500자).
+  `# **로그인** 기능 추가`로 시작하는 지시사항의 제목은 `로그인 기능 추가`다.
+  run 상세의 '지시사항' 탭은 `GET /api/runs/{run}`의 `instruction_html`을 표시한다.
+- 에이전트와 메신저에는 작성한 원문이 그대로 전달된다(`DIRECTIVE`의 `payload.instruction`, `ANSWER`의 `payload.text`).
+  상태 문서의 `- Directive:` 줄에는 원문 대신 위의 제목을 기록한다(`src/orchestration/status.py`).
+  여러 줄의 Markdown을 그대로 기록하면 지시사항의 제목과 목록이 상태 문서의 절과 섞이기 때문이다.
+
+문제 진단과 조치: 원인이 ADW 밖에 있는 문제(Claude Code의 버전과 로그인, Discord 설정, 커밋이 없는 저장소)는 원인을 진단하여 표시하고, 프로그램이 대신 실행할 수 있는 조치는 운영자가 선택하는 버튼으로 제공한다(사용자 결정, 2026-12-21).
+문제 코드, 판별 근거, 문제별 조치 목록은 06 문서 6절에 있다.
+- 표시 위치: 런타임 시작을 막는 문제와 시작한 뒤의 경고는 모든 화면 위의 문제 줄에, run의 배달 실패는 run 상세 맨 위의 '조치 필요'에, run을 시작할 수 없는 문제는 '새 run' 팝업에 표시한다.
+  항목마다 문제의 제목, 원인 문장, 조치 버튼을 표시하고, 오류 원문은 '오류 원문' 툴팁으로 제공한다(600자까지).
+  조치 버튼의 툴팁에는 그 조치가 실행하는 일을 적는다.
+- 시작 전 점검(`src/preflight.py`의 `start_errors`): 에이전트 실행 방식으로 시작할 때 시작 경로의 검사 함수(`require_git`, `require_management_provider`, `build_router`, `require_sandbox`, `require_guild`, `require_token`)를 모두 호출하여 문제를 한 번에 수집한다.
+  시작 경로는 첫 문제에서 중단하므로, 수집하지 않으면 운영자는 문제 하나를 해결하고 다시 시작할 때마다 다음 문제를 만난다.
+  점검과 시작이 같은 함수를 호출하므로 점검 결과와 시작이 거부하는 조건은 서로 다르지 않다.
+  문제가 있으면 런타임을 시작하지 않고 문제마다 빨강 줄 하나를 표시하며, 줄의 마지막 버튼은 '다시 시작'이다.
+  점검을 통과한 뒤 시작하는 도중에 발생한 오류(Discord의 봇 토큰 거부, Message Content Intent 꺼짐, 서버 접근 불가)도 같은 줄로 표시한다.
+- 로그인 점검(`login_warning`): 에이전트 실행 방식의 런타임이 시작한 뒤 `claude_code` 프로바이더의 CLI로 `claude auth status`를 실행하고, 종료 코드가 1이고 출력의 `authMethod`가 `none`이면 노랑 줄로 경고한다(출처: [Claude Code CLI 참조](https://code.claude.com/docs/en/cli-reference), 2026-12-22 확인).
+  런타임은 로그인 없이도 시작되고 run의 첫 모델 호출에서 실패하므로, run을 시작하기 전에 알리기 위한 점검이다.
+  그 밖의 응답(이 명령이 없는 CLI, 제한 시간 20초 초과, 다른 종료 코드)은 판정하지 않으며, 모델을 호출하지 않으므로 API 비용이 발생하지 않는다.
+  경고 줄의 '다시 확인'은 이 점검을 다시 실행한다.
+- run의 배달 실패: `GET /api/runs/{run}`의 `problems`는 진단된 배달 실패를 문제 코드와 원인 문장이 같은 것끼리 한 항목으로 묶고, 항목마다 해당하는 메시지 목록(`messages`)을 둔다.
+  같은 원인으로 여러 에이전트의 메시지가 멈추어도 운영자는 조치를 한 번만 선택한다.
+  진단되지 않은 배달 실패는 `dead_letter_rows`로 내려 주며 '재전달할 메시지' 목록에 표시한다.
+  남은 배달 실패가 모두 진단된 run은 run 목록과 상세에 '조치 필요'(파랑)로 표시한다(응답의 `action_needed`).
+  이 값은 표시에만 사용하며 run의 상태 값(`blocked`, `in_progress`)은 변경하지 않는다.
+- 조치 실행(`POST /api/app/fix`, `src/desktop/remedies.py`): 페이지는 조치의 id와, run의 문제이면 run과 문제 코드만 보낸다.
+  실행할 명령, 주소, 경로는 서버의 고정 표와 설정에서 정하며 요청에서 받지 않는다.
+  요청의 run은 주소에 run을 적는 라우트와 같은 검사(`RunList.require`)를 거쳐, 형식이 잘못된 id는 400으로, run 목록에 없는 id는 404로 거부한다.
+  조치는 전달받은 run의 이력을 메신저에서 가져오므로, 검사하지 않으면 목록에 없는 id마다 Discord 서버의 채널 목록과 프로젝트 카테고리의 보관된 스레드를 모두 조회한다(`DiscordMessenger.load_run`).
+  ADW 밖의 대상을 변경하는 조치(Claude Code 설치, Discord 애플리케이션, 저장소)는 페이지의 확인 팝업에서 운영자가 확인한 뒤에 실행하고, 조치는 한 번에 하나만 실행한다.
+  설정 화면을 여는 조치는 서버를 호출하지 않고 `#/settings/<항목>`으로 이동한다.
+
+  | 조치 | 동작 | 성공한 뒤 |
+  |---|---|---|
+  | Claude Code 업데이트 | 프로바이더가 사용하는 `claude` 프로그램으로 `claude update`를 실행한다(제한 시간 10분). 업데이트한 버전이 오류가 요구한 버전보다 낮으면 실패로 보고한다 | 그 run에서 버전 문제로 멈춘 메시지를 다시 전달한다 |
+  | 권한 켜기 | 저장된 봇 토큰으로 Discord의 `GET`·`PATCH /applications/@me`를 호출하여 `flags`에 `GATEWAY_MESSAGE_CONTENT_LIMITED`(`1 << 19`)를 추가한다(출처: [Discord Application Resource](https://docs.discord.com/developers/resources/application), 2026-12-21 확인) | 런타임을 다시 시작한다 |
+  | 첫 커밋 만들기 | 빈 트리로 커밋 하나를 만들어 `HEAD`가 가리키게 한다(`GitService.create_first_commit`). 작업 폴더의 파일과 스테이징한 내용은 변경하지 않는다 | '새 run' 팝업이 기준 브랜치 목록을 다시 조회한다 |
+  | 다시 시도 | 그 run에서 같은 문제 코드로 멈춘 메시지를 다시 전달한다(`Runtime.redeliver`) | 없음 |
+  | 다시 시작 | 런타임을 다시 시작한다 | 없음 |
+  | 다시 확인 | 로그인 점검을 다시 실행한다 | 없음 |
+  | 설치 안내 열기, Discord 개발자 포털 열기, Git 설치 페이지 열기 | 운영자의 기본 브라우저에서 코드에 고정된 주소를 연다 | 없음 |
+
+  'Claude Code 업데이트'는 ADW가 `claude-agent-sdk` 패키지에 포함된 CLI 사본을 사용하는 소스 설치에서는 실행하지 않고, 패키지를 업데이트하라고 안내한다.
+  `claude update`는 PC에 설치된 프로그램만 업데이트하기 때문이다(실행 파일 빌드는 사본을 포함하지 않으므로 PC의 프로그램을 사용한다, 8절).
+  run에 속한 조치('다시 시도', run 상세의 'Claude Code 업데이트')는 에이전트 실행 방식의 런타임에서만 실행하며, '첫 커밋 만들기'는 관찰 전용 방식에서도 실행한다.
+- 조치의 결과: 성공하면 결과 문장을 5초 동안 알림으로 표시한다.
+  실패하면 실패한 이유와 운영자가 대신 할 수 있는 조치를 적은 문장을 빨강 알림으로 표시하며, 이 알림은 화면이 갱신되어도 운영자가 닫을 때까지 남는다.
+  조치가 실행되는 동안에는 모든 조치 버튼을 비활성화하고 실행 중인 버튼에 진행 문구('업데이트하는 중')를 표시한다.
+- '새 run' 팝업의 기준 브랜치: `GET /api/new-run`이 로컬 브랜치 목록(`adw/`로 시작하는 브랜치 제외)과 기본값(체크아웃된 브랜치)을 내려 주고, 팝업은 이를 선택 목록으로 표시한다.
+  없는 브랜치 이름을 입력하여 run 시작이 실패하는 경우를 없애기 위한 구성이다.
+  원격 추적 브랜치, 태그, 커밋 SHA를 기준으로 하는 run은 Discord의 `/adw run base:<값>`으로 시작한다.
+  저장소에 커밋이 없으면 팝업 위쪽에 `repo_without_commit` 문제와 '첫 커밋 만들기' 버튼을 표시하고 'run 시작' 버튼을 비활성화한다.
+- 검증: `tests/unit/test_preflight.py`, `tests/unit/test_remedies.py`, `tests/unit/test_dashboard.py`, `tests/browser/test_problem_page.py`.
+  조치는 프로그램 실행, 브라우저 열기, Discord 요청을 모의 객체로 대체하여 테스트했다.
+  실제 환경에서 확인하지 않은 항목은 Windows에서의 `claude update` 실행 결과, API 키 인증을 사용하는 PC에서의 `claude auth status` 종료 코드, 실제 봇의 `PATCH /applications/@me` 응답이다.
 
 보안: 인증이 없으므로 루프백 주소 `127.0.0.1`에서만 제공하며, 바인드 주소를 바꾸는 설정과 옵션은 없다(`src/config.py`의 `DASHBOARD_HOST`). `Host` 헤더가 루프백 이름(`localhost`, `127.0.0.1`, `::1`)이 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다(`src/dashboard/guard.py`). 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시). 네트워크에 노출하는 기능(`adw dashboard --host`, 설정의 `dashboard.host`·`allowed_hosts`·`token_env`, `X-ADW-Token` 헤더)은 CLI와 함께 삭제했다(2026-12-09). 기존 설정 파일에 남은 `dashboard` 섹션은 알 수 없는 키로 경고한 뒤 무시한다(08 문서 2절). 다른 기기에서 접속해야 하면 그 기기의 루프백 주소로 연결을 전달하는 방법(예: SSH 포트 포워딩)을 사용한다. 이 방법에서는 `Host` 헤더가 루프백 이름이 되어 검사를 통과할 것으로 추정하며, 실제 연결로 검증하지는 않았다.
 
@@ -216,14 +326,17 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 경로 | 메서드 | 데이터 원천 | 런타임 없을 때 |
 |---|---|---|---|
 | `/api/overview`, `/api/runs/{run}`, `/api/org`, `/api/models` | GET | 메신저 이력 + git(+ 라이브 프로세스의 상태) | 409 |
+| `/api/new-run` | GET | git(로컬 브랜치 목록, 체크아웃된 브랜치, 커밋 유무). '새 run' 팝업의 선택 항목이다 | 409 |
 | `/api/models/check` | GET | 이 프로세스의 모델 라우터 + `HEAD`의 레지스트리 | 409 |
 | `/api/models/sync` | POST | 이 프로세스의 프로바이더, 운영자 카탈로그 파일에 기록 | 409 |
+| `/api/markdown` | POST | 요청 본문의 `text`(Markdown). 응답은 `html`이며 저장하는 것은 없다 | 동작 |
 | `/api/runs`(시작), `/api/runs/{run}/answer`·`cancel`, `/api/runs/refresh` | POST | 메신저에 게시 | 409 |
 | `/api/runs/{run}/resume`·`redeliver` | POST | 이 프로세스의 런타임. 관찰 전용 방식에서는 409 | 409 |
 | `/api/settings`, `/api/secrets` | GET | `.adw/config.yaml`, `$ADW_HOME/secrets.yaml`(값은 힌트만) | 동작 |
 | `/api/settings`, `/api/secrets` | POST | 위 파일에 기록 | 동작 |
 | `/api/app/status`, `/api/app/browse` | GET | 데스크톱 컨트롤러 | 동작 |
 | `/api/app/project`, `/api/app/runtime/start`·`stop`·`restart`, `/api/app/pick-folder` | POST | 데스크톱 컨트롤러 | 동작 |
+| `/api/app/fix` | POST | 데스크톱 컨트롤러의 조치 실행. 본문은 조치의 `id`와 선택 항목 `run`, `code`다. `run`은 run 목록에 있는 id만 받는다(형식이 잘못되면 400, 목록에 없으면 404). 조치가 실패하면 400과 이유 문장을 돌려준다 | 동작(런타임이 필요한 조치는 400) |
 
 모든 POST는 `Content-Type: application/json`과 JSON 객체 본문을 요구한다(그 외는 415·400). `Host` 헤더 검사(421)와 `Sec-Fetch-Site` 검사(403)는 모든 경로에 적용된다.
 
@@ -234,7 +347,8 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 구성 요소 | 파일 | 역할 |
 |---|---|---|
 | 진입점 | `src/desktop/app.py`(`adw-desktop`, `python -m src.desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html))을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
-| 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
+| 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 시작 전 점검과 로그인 점검에서 찾은 문제를 상태의 `runtime.problems`로 보고하고(시작을 막는 문제는 `blocking: true`), 운영자가 선택한 조치를 `Remedies`에 전달한다(`fix`). 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
+| 문제 점검과 조치 | `src/preflight.py`, `src/desktop/remedies.py`, `dashboard/routes_app.py`의 `/api/app/fix` | 런타임 시작을 막는 문제의 수집, Claude Code 로그인 점검, 운영자가 선택한 조치의 실행(`claude update`, Discord 봇의 Message Content Intent 켜기, 첫 커밋, 재전달, 안내 페이지 열기). 동작과 미검증 항목은 7절의 '문제 진단과 조치'에 있다 |
 | 열기 화면·상단 막대·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 프로젝트를 열기 전의 열기 화면(프로젝트 폴더), 상단 막대(프로젝트 이름, 실행 방식, 시작/중지/재시작, 런타임 상태와 오류)와 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 이 세 화면을 메뉴에서 숨긴다 |
 | 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
 | 하위 프로세스의 콘솔 창 | `src/desktop/console.py`의 `hide_child_consoles`(`app.py`의 `main`이 시작할 때 호출) | Windows에서 콘솔이 없는 프로그램이 콘솔 프로그램을 실행하면 그 프로그램의 콘솔 창이 새로 생기고 프로그램이 끝나면 닫힌다(출처: [subprocess, Hiding the window of a child process on Windows](https://docs.python.org/3/library/subprocess.html#subprocess-hide-window)). `--windowed`로 빌드한 실행 파일은 콘솔이 없어 `git`, `claude` CLI, `docker`, Worker의 명령을 실행할 때마다 창이 표시되므로, 시작할 때 `subprocess.Popen`의 `creationflags` 기본값에 `CREATE_NO_WINDOW`를 추가한다. 실행 지점마다 플래그를 전달하지 않는 이유는 `claude-agent-sdk`가 `claude` CLI를 직접 실행하고(`anyio.open_process`) 호출자의 플래그를 받지 않기 때문이다. asyncio와 anyio도 `subprocess.Popen`의 하위 클래스(`asyncio.windows_utils.Popen`)로 프로세스를 생성하므로 기본값 하나가 모든 실행 지점에 적용된다. Windows가 아닌 운영체제에서는 아무것도 변경하지 않는다 |
@@ -260,7 +374,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
 - `uv run python scripts/build_desktop.py`(당시 경로. 현재는 `python -m src.desktop.build`)로 `dist/adw-desktop`(약 37 MB) 생성.
 - 실행 파일을 `--browser --no-open --project <새 git 저장소>`로 실행: `GET /api/app/status`가 `frozen: true`를 보고하고, 페이지가 제공되며, 번들 안의 `adw.example.yaml`로 `.adw/config.yaml`과 레지스트리가 만들어졌다. `POST /api/secrets`가 `~/.adw/secrets.yaml`을 0600으로 만들었고, `POST /api/app/runtime/start`(관찰 전용)는 Discord 로그인 단계까지 진행해 토큰 오류를 앱 패널의 상태로 보고했다(프로세스는 계속 동작).
-- 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트를 열기 전의 열기 화면(상단 막대와 메뉴 없음) → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)과 실행 화면 이동·중지, 모서리 곡률 0과 라이트·다크 배경, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼, IEC 60073 상태 색)은 `tests/browser/test_run_page.py`.
+- 헤드리스 Chromium(playwright) 페이지 테스트 `tests/browser/test_desktop_page.py`: 프로젝트를 열기 전의 열기 화면(상단 막대와 메뉴 없음) → 폴더 탐색기로 저장소 선택·초기화 → 설정 폼 편집(서버 id 18자리, 예산, 전략, 검증 명령, 프로바이더 추가) 저장과 재조회 일치 → 잘못된 값의 400과 항목별 오류 표시 → 비밀값 저장(응답과 페이지에 값이 없음, 마지막 4자만) → 런타임 시작(InMemory 메신저)과 실행 화면 이동·중지, 모서리 곡률 0과 라이트·다크 배경, 그리고 프로젝트 전환 시 저장하지 않은 편집이 다음 프로젝트로 넘어가지 않는 회귀 테스트. run 화면(답변 초안의 run·질문별 보존, 늦게 도착한 상세 응답, 전환 중 답변 폼 부재, 다음 질문의 빈 폼, IEC 60073 상태 색, Markdown 입력란의 자동 높이·미리보기·목록 입력 보조)은 `tests/browser/test_run_page.py`.
 - 단위 테스트: `tests/unit/test_desktop.py`, `tests/unit/test_secrets.py`.
 
 ### 검증(워크플로 빌드와 실행 파일 run, 2026-10-10~11)
@@ -314,12 +428,24 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 ### 검증하지 못한 항목과 제약
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다. PyInstaller는 실행 중인 OS용 파일만 만들므로 Windows용은 Windows에서, macOS용은 macOS에서 빌드해야 한다(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html)). 이 조건이 충족되지 않는 경우의 동작은 모릅니다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push). 빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다. Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다. 이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
+- Linux 실행 파일은 x64와 ARM64 두 아키텍처로 빌드한다(사용자 요청, 2026-12-23).
+  실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
+  이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
+  ARM64 파일은 아티팩트 `adw-desktop-ubuntu-22.04-arm`의 `adw-desktop-linux-arm64.tar.gz`이고, x64 파일은 아티팩트 `adw-desktop-ubuntu-22.04`의 `adw-desktop-linux.tar.gz`다.
+  작업 브랜치에서 워크플로를 실행하여 ARM64 job의 빌드, 스모크 테스트(`frozen: true`, `optional_sdks.claude_agent_sdk: true`), 아티팩트 업로드가 성공하는 것을 확인했다(run 51322671556, 커밋 `8073ad3`, 2026-12-23, 출처: 해당 run의 job 로그).
+  ARM64 job의 빌드 환경은 Python 3.12.16, PyInstaller 6.22.3, `Linux-6.8.0-1077-azure-aarch64-with-glibc2.35`이고, `adw-desktop-linux-arm64.tar.gz`는 46,303,149 B이며 job 소요 시간은 59초다.
+  같은 run의 x64 job은 `adw-desktop-linux.tar.gz`(47,467,260 B)를 77초에 생성했다.
+  ARM64 실행 파일을 러너가 아닌 ARM64 기기에서 실행하지는 않았다.
 - 워크플로의 실행 제목은 `run-name`에 따라 `Desktop build v<버전>` 형식으로 표시된다.
   `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
   버전을 올릴 때 `run-name`의 버전도 함께 변경한다(CLAUDE.md '버전 번호').
   실행 목록에 제목이 이 형식으로 표시되는지는 이 변경 뒤의 첫 실행에서 확인해야 한다.
-- Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다. 워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`(glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
+- Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다.
+  워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`와 `ubuntu-22.04-arm`(두 이미지 모두 glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
+  두 아키텍처의 glibc 기준이 같도록 같은 Ubuntu 버전의 이미지를 사용하며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release`가 이를 검사한다.
+  GitHub는 두 이미지를 2027-04-17에 종료하고, 그 전의 2027-03-23, 03-30, 04-06, 04-13에는 14:00 UTC부터 10시간 동안 두 이미지의 job을 실패시킨다(출처: [actions/runner-images 이슈 14254](https://github.com/actions/runner-images/issues/14254), 2026-12-23 확인).
+  2027-03-23 전에 두 Linux 빌드의 이미지를 함께 변경해야 하며, 변경하면 실행 파일이 요구하는 glibc 버전이 높아진다(`ubuntu-24.04`는 glibc 2.39).
 - 실행 파일에 코드 서명이 없다. Windows SmartScreen과 macOS Gatekeeper가 경고를 표시할 수 있다.
 - Linux 실행 파일은 GTK 또는 Qt Python 바인딩이 없는 기기에서 시스템 브라우저를 연다(대시보드 기능은 같다).
 - `claude_code` 프로바이더(구독 로그인)는 실행 파일 안의 `claude-agent-sdk`(빌드 시 `claude-code` extra)와 실행 파일 밖의 `claude` CLI가 모두 필요하다. 2026-10-10 첫 워크플로 실행에서 전자가 빠져 있었고, 워크플로는 이제 이 extra를 설치하고 `--require claude_agent_sdk`로 빌드 환경을, 스모크 테스트의 `optional_sdks.claude_agent_sdk: true`로 실행 파일 자체를 검사한다(실패하면 임포트 오류가 담긴 `app.log`를 출력)(`tests/unit/test_desktop_build.py`). Windows에서는 SDK가 npm 설치본의 `claude.cmd` 심을 실행 거부하므로(SDK `_reject_windows_batch_cli`, 출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) 네이티브 설치본(`irm https://claude.ai/install.ps1 | iex`)을 쓰거나 `models.providers.<name>.cli_path`에 `claude.exe` 경로를 지정해야 한다. 소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다. Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.

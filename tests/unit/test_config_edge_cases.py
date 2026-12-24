@@ -27,8 +27,11 @@ from src.dashboard.settings import json_safe
 from src.errors import SetupError
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
+    CLI_LOGIN_KINDS,
     KIND_ANTHROPIC,
+    KIND_ANTIGRAVITY,
     KIND_CLAUDE_CODE,
+    KIND_CODEX,
     KIND_FAKE,
     KIND_GEMINI,
     KIND_OPENAI_COMPAT,
@@ -157,6 +160,20 @@ def test_a_section_of_the_wrong_shape_is_reported_by_the_path_of_the_item(tmp_pa
     assert providers["anthropic"].kind == "claude_code" and providers["anthropic"].api_key_env is None
 
 
+def test_the_discord_category_is_the_configured_name_or_the_project_name():
+    """The channels of a project are grouped in a category of the Discord server: without a configured name the
+    category carries the name of the project."""
+    cfg = AdwConfig(project="demo")
+    assert cfg.messenger.discord.category is None and cfg.discord_category() == "demo"
+    cfg.messenger.discord.category = "  Team A  "
+    assert cfg.discord_category() == "Team A"
+    cfg.messenger.discord.category = "   "  # blank: the default
+    assert cfg.discord_category() == "demo"
+    assert AdwConfig(project="p" * 150).discord_category() == "p" * 100  # the length Discord accepts in a name
+    with pytest.raises(ValidationError, match="at most 100 characters"):
+        AdwConfig.model_validate({"messenger": {"discord": {"category": "c" * 101}}})
+
+
 def test_a_new_project_keeps_a_numeric_looking_folder_name_a_string(tmp_path):
     for name in ("2026", "1.0", "no", "my repo", 'q"uote'):
         root = tmp_path / name
@@ -212,7 +229,19 @@ def test_a_relative_worktree_root_is_relative_to_the_project(tmp_path, monkeypat
     cfg.git.worktree_root = "wt"
     with caplog.at_level("WARNING", logger="src.config"):
         assert cfg.worktree_root(project) == (project / "wt").resolve()
-    assert "inside the repository" in caplog.text
+    assert caplog.text == ""  # GitService keeps a root inside the repository out of the repository's status
+
+
+def test_worktrees_are_created_inside_the_project_unless_a_root_is_configured(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))  # the operator's ADW directory holds no worktrees
+    project = tmp_path / "repo"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level("WARNING", logger="src.config"):
+        assert AdwConfig(project="another-name").worktree_root(project) == (project / ".adw" / "worktree").resolve()
+        # a project root relative to the working directory: git and Python must agree on one absolute path
+        assert AdwConfig(project="p").worktree_root(Path("repo")) == (project / ".adw" / "worktree").resolve()
+    assert caplog.text == ""
 
 
 async def test_tool_arguments_must_be_an_object(tmp_path):
@@ -280,8 +309,9 @@ def test_the_named_kinds_are_the_values_the_configuration_accepts():
     def allowed(model: type, field: str) -> set[str]:
         return set(get_args(model.model_fields[field].annotation))
 
-    assert allowed(ProviderConfig, "kind") == {KIND_ANTHROPIC, KIND_CLAUDE_CODE, KIND_OPENAI_COMPAT, KIND_GEMINI,
-                                               KIND_FAKE}
+    assert allowed(ProviderConfig, "kind") == {KIND_ANTHROPIC, KIND_CLAUDE_CODE, KIND_CODEX, KIND_ANTIGRAVITY,
+                                               KIND_OPENAI_COMPAT, KIND_GEMINI, KIND_FAKE}
+    assert CLI_LOGIN_KINDS == {KIND_CLAUDE_CODE, KIND_CODEX, KIND_ANTIGRAVITY}
     assert allowed(SandboxConfig, "kind") == {SANDBOX_NONE, SANDBOX_DOCKER}
     assert allowed(MessengerConfig, "type") == {MESSENGER_DISCORD, MESSENGER_MEMORY, MESSENGER_FILE}
     assert SandboxConfig().kind == SANDBOX_NONE and MessengerConfig().type == MESSENGER_DISCORD

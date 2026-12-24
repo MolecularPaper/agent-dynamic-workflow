@@ -21,7 +21,9 @@
 | 어댑터 | 대상 | 비고 |
 |---|---|---|
 | `AnthropicProvider` | Claude(Management 전용 + 하위 계층 후보) | 공식 `anthropic` SDK, 스트리밍 `get_final_message()`, `output_config.effort`, `stop_reason=="refusal"` 처리, 서버측 fallbacks(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), fallback 경계 이전 블록 제거(출처: Claude Code의 `claude-api` 스킬 참고 자료) |
-| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)) |
+| `ClaudeCodeProvider` | Claude를 Claude Code 로그인(Pro/Max 구독 등)으로 실행 | 선택 extra `claude-code`(`claude-agent-sdk`). Claude Code가 도구 루프를 직접 돌리는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 in-process MCP 서버로 제공하고, 내장 도구는 모두 끈다(`tools=[]`). 설정·CLAUDE.md는 읽지 않는다(`setting_sources=[]`). root에서는 `bypassPermissions`가 거부되므로 `default` 모드에서 허용 목록으로만 실행한다. 비용은 Claude Code의 정가 추정치(`total_cost_usd`)이다(출처: [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)). 구독 로그인으로 실행한 세션의 비용은 run 예산에 집계하지 않는다(`subscription`, 07 문서 2절) |
+| `CodexProvider` | Codex CLI의 모델을 Codex 로그인(ChatGPT 요금제 등)으로 실행한다 | 추가 Python 패키지가 없다. 설치된 `codex` 프로그램의 `codex app-server`를 턴마다 시작하여 표준 입출력의 JSON-RPC로 통신한다(`codex_app_server.py`, 출처: [app-server 문서](https://developers.openai.com/codex/app-server), 2026-12-23 확인). Codex가 도구 루프를 직접 실행하는 `AgentLoopProvider`이다. ADW 도구와 `submit`을 thread의 `dynamicTools`로 제공하고 서버가 `item/tool/call` 요청으로 호출을 전달하면 ADW가 도구를 실행하여 결과를 응답한다. 내장 도구, MCP 서버, `AGENTS.md`는 사용하지 않는다(`isolatedDynamicTools`, 아래 목록의 'Codex thread의 격리' 항목). Codex는 토큰 수만 보고하므로 비용은 실행기가 카탈로그의 가격으로 계산한다. ChatGPT 요금제 로그인으로 실행한 세션의 비용은 run 예산에 집계하지 않는다(`subscription`, 07 문서 2절) |
+| `AntigravityProvider` | Antigravity CLI의 모델을 Antigravity 로그인(Google 계정의 요금제)으로 실행한다 | 추가 Python 패키지가 없다. 설치된 `agy` 프로그램을 턴마다 시작하여 표준 입출력의 stream-json 이벤트로 통신한다(`antigravity_cli.py`). Antigravity CLI가 도구 루프를 직접 실행하는 `AgentLoopProvider`다. ADW 도구와 `submit`은 ADW 프로세스 안의 MCP 서버(`mcp_http.py`, Streamable HTTP)로 제공한다. CLI의 내장 도구는 세션 전용 에이전트 정의와 권한 설정으로 제외한다(아래 목록의 'Antigravity 세션의 격리' 항목). Antigravity CLI는 토큰 수만 보고하므로 비용은 실행기가 카탈로그의 가격으로 계산한다. Google 계정 로그인으로 실행한 세션의 비용은 run 예산에 집계하지 않는다(`subscription`, 07 문서 2절). effort는 모델 ID에 포함되어 있으므로(예: `gemini-helium-high`) CLI에 전달하지 않는다 |
 | `OpenAICompatProvider` | OpenAI 및 OpenAI Chat Completions 호환 서버(DeepSeek, xAI, Mistral, Groq, OpenRouter, Ollama, vLLM 등) | `base_url`, `max_tokens_param` 설정 |
 | `GeminiProvider` | Google Gemini | 선택 extra(`google-genai`). 실 API로는 검증하지 않았다. |
 | `FakeProvider` | 테스트·오프라인 시나리오 | 응답을 스크립트로 정의 |
@@ -29,6 +31,95 @@
 - Claude의 thinking은 기본값(adaptive)을 유지하고 effort로 깊이를 조절한다. Claude Opus 5는 thinking이 기본으로 켜져 있다(출처: Claude Code의 `claude-api` 스킬 참고 자료).
 - **구독 사용량 한도**: 턴이 실패했고 `rate_limit_event`가 `rejected`(또는 API 429)이면 `UsageLimitError`로 올린다. 실행기는 이를 `UsageLimitReached`(재설정 시각 포함)로 바꾼다. Runtime은 메시지를 ack하지 않은 채 **그 프로바이더**의 에이전트만 멈춘다(`_pauses[provider]`; 수신 주소의 모델이 속한 프로바이더로 판정). 다른 프로바이더의 메일박스는 계속 처리되므로 Claude의 한도가 GPT·Gemini로 돌아가는 팀을 멈추지 않는다. 재설정 시각 + 30초에 보류된 run의 미처리 메시지를 자동으로 다시 넣는다(재설정 시각을 알 수 없거나 이미 지난 경우에는 5분 뒤). 정지는 `STATUS(kind=usage_limit, provider, resumes_at)`로 이력에 남아 재시작 후에도 복원되고(`_restore_pauses`), `health()`의 `pauses`(프로바이더·종류·해제 시각·대기 run)와 `paused_runs`(그 밖에 처리 중인 것이 없는 run)로 대시보드에 보인다. 한 run의 재전달이 실패하면 그 run은 오류 목록에 남고 `/adw resume`으로 이어간다. 성공한 턴에도 `rejected` 이벤트가 함께 올 수 있으므로(실측 2026-09-26, Claude Code 로그인: 5시간 창 사용률 105%에서도 응답이 나옴) 이벤트만으로는 멈추지 않는다. 한도에 걸리기 전에 `submit`이 이미 검증을 통과했다면 그 결과를 유지하고 정상 반환한다. 한도는 다음 턴에서 다시 드러나 그때 멈춘다(같은 턴을 재실행하면 비용이 중복되고, 멱등하지 않은 핸들러는 과제를 중복 발행한다).
 - 어시스턴트 원본 블록은 `ChatMessage.raw`에 보관해 같은 턴 안에서 그대로 재전송한다. thinking 블록을 원본 그대로 되돌려 보내야 한다는 요구사항 때문이다(출처: Claude Code의 `claude-api` 스킬 참고 자료).
+- Codex thread의 격리: thread를 `isolatedDynamicTools: true`, `environments: []`, `ephemeral: true`로 시작한다.
+  이렇게 시작한 thread에는 Codex의 내장 도구(셸, 파일 수정, 하위 에이전트), MCP 서버, 운영자와 프로젝트의 지침(`AGENTS.md`, 스킬)이 없고 모델은 ADW의 프롬프트와 도구만 받는다.
+  따라서 파일 접근은 ADW의 도구(샌드박스와 권한 규칙 적용)로만 이루어진다.
+  서버는 모르는 매개변수를 오류 없이 무시한다.
+  그래서 `thread/start` 응답의 `isolatedDynamicTools`가 true가 아니면 턴을 시작하지 않고 그 프로바이더를 배정에서 제외한다(`ProviderExhaustedError`, 오류 문구가 Codex CLI 업데이트를 안내한다).
+  `dynamicTools`와 `isolatedDynamicTools`는 experimental 필드이며(`capabilities.experimentalApi`) CLI 버전에 따라 변경될 수 있다.
+  `dynamicTools`는 app-server 문서에 있고 `isolatedDynamicTools`는 codex-cli 0.180.0의 `codex app-server generate-json-schema`가 생성한 스키마에서 확인했다.
+  둘째 차단 장치로 sandbox는 `read-only`, `approvalPolicy`는 `never`로 지정하고 도구 호출이 아닌 서버의 요청(명령 실행 승인, 파일 변경 승인 등)은 모두 거절한다.
+  2026-12-23에 Linux에서 codex-cli 0.180.0을 로컬 모의 모델 API에 연결하여 실행했고 모델 요청에 ADW의 도구만 전달되었으며 모델이 `shell`과 `apply_patch`를 호출하면 `unsupported call`이 응답됨을 확인했다.
+  실제 ChatGPT 계정의 모델과 Windows에서는 확인하지 않았다.
+  `codex app-server` 프로세스는 `$ADW_HOME/codex`(`src/paths.py`의 `codex_working_dir`)에서 시작한다.
+  이 디렉터리가 없으면 소유자 전용 권한(0700)으로 생성한다.
+  Codex CLI는 실행 디렉터리와 그 상위 디렉터리의 설정(`.codex`, `AGENTS.md`)을 읽는다.
+  대상 프로젝트의 설정은 운영자의 설정이 아니다.
+  임시 디렉터리(Linux와 macOS의 `/tmp`)에는 같은 PC의 모든 계정이 파일을 생성할 수 있다.
+  그래서 대상 프로젝트의 디렉터리와 임시 디렉터리를 실행 디렉터리로 사용하지 않는다.
+  2026-12-23에 Linux에서 codex-cli 0.180.0을 로컬 모의 모델 API에 연결하여 실행한 결과는 다음과 같다.
+  격리하지 않은 thread는 실행 디렉터리의 `AGENTS.md`를 모델에 전달했다.
+  격리하지 않은 thread는 상위 디렉터리에 `.git`이 있으면 상위 디렉터리의 `AGENTS.md`도 모델에 전달했다.
+  격리하지 않은 thread는 신뢰하는 프로젝트로 등록한 디렉터리에서 `.codex/config.toml`에 적힌 MCP 서버의 명령을 실행했다.
+  격리한 thread(ADW가 시작하는 방식)는 같은 조건에서 `AGENTS.md`를 모델에 전달하지 않았고 MCP 서버의 명령을 실행하지 않았다.
+  따라서 실행 디렉터리의 지정은 격리 필드가 동작하지 않는 CLI 버전에 대비한 조치다.
+- Codex의 턴 한도: app-server에는 턴 한도 옵션이 없다.
+  어댑터가 모델 응답 수를 센다.
+  모델 응답마다 `thread/tokenUsage/updated` 알림이 한 번 온다.
+  `max_turns`에 도달하면 이후의 도구 호출에는 오류를 응답하고 `turn/interrupt`로 턴을 중단한 뒤 `TurnLimitError`를 발생시킨다.
+  턴이 `submit` 없이 끝나면 같은 thread에서 `submit` 호출을 요청하는 턴을 2회까지 추가로 실행한다.
+- Codex의 오류와 사용량 한도: 실패한 턴은 `codexErrorInfo`로 원인을 알린다.
+  `usageLimitExceeded`(요금제 한도)는 `UsageLimitError`로 처리한다.
+  재설정 시각은 `account/rateLimits/read`가 반환한 창 가운데 사용률(`usedPercent`)이 100 이상인 창의 `resetsAt` 중 가장 늦은 값이다.
+  읽지 못하면 시각 없이 전달하고 이 경우 런타임은 5분 뒤에 다시 시도한다.
+  거부된 로그인(`unauthorized`, API 상태 401과 403)과 지출 한도 초과는 그 프로바이더를 배정에서 제외한다.
+  없는 모델(`modelNotFound`, API 상태 404)은 그 모델을 배정에서 제외한다.
+  과부하와 요청 속도 제한(`serverOverloaded`, `rateLimitExceeded`, `internalServerError`, API 상태 429), 연결 실패는 `TransientLLMError`로 재시도한다.
+  Codex는 기본 설정에서 끊어진 연결을 횟수 제한 없이 재시도하므로 thread 설정에서 `features.unbounded_connection_retries`를 false로 지정하여 실패가 런타임에 전달되게 한다.
+  로그인되어 있지 않으면(`account/read`에 계정이 없고 `requiresOpenaiAuth`가 true) thread를 시작하지 않고 프로바이더를 배정에서 제외하며 오류 문구가 `codex login` 실행을 안내한다.
+  한도나 오류가 발생하기 전에 `submit`이 검증을 통과했으면 그 결과를 유지한다.
+  오류 분류는 모의 모델 API가 반환한 응답(429, 401, 404, 400, 500)으로 확인했다.
+  실제 요금제 한도 소진 시의 `resetsAt` 값과 만료된 로그인의 오류 형태는 확인하지 않았다.
+- Antigravity 세션의 격리: 세션마다 `$ADW_HOME/antigravity` 아래에 세션 디렉터리를 소유자 전용 권한(0700)으로 생성하고 세션이 끝나면 삭제한다.
+  `agy`는 세션 디렉터리의 `workspace` 디렉터리에서 시작한다.
+  명령은 `agy --no-server --agent adw --settings <설정 파일> --input-format stream-json --output-format stream-json --model <모델 ID>`다.
+  `workspace/.agents/agents/adw.md`는 에이전트 정의다.
+  본문은 ADW의 system 프롬프트이고, 머리말의 `excludeDefaultComponents: true`와 `tools: []`가 CLI의 내장 도구와 기본 지침을 제외한다.
+  `workspace/.agents/mcp_config.json`은 ADW의 MCP 서버 주소와 세션 토큰을 적고 모든 도구를 `eager`로 지정한다.
+  모델에는 도구가 `mcp_adw_<도구 이름>`으로 전달된다.
+  `timeoutSeconds`는 86400으로 지정한다.
+  Antigravity MCP 문서는 도구 호출의 기본 제한이 180초이고 양수 값이 이 제한을 대체한다고 적는다(출처: [Antigravity MCP 문서](https://antigravity.google/docs/mcp/?tab=cli), 2026-12-24 확인).
+  ADW의 도구는 자체 제한 시간으로 종료된다.
+  설정 파일(`settings.json`)은 `permissions.allow`에 `mcp(adw/*)`만 적고 `permissions.deny`에 `command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`를 적는다.
+  설정 파일은 `trustedWorkspaces`에 `workspace` 디렉터리를 적는다.
+  `trustedWorkspaces`에 적지 않은 디렉터리의 에이전트 정의는 `agy agents`의 목록에 나타나지 않았기 때문이다.
+  설정 파일은 `useG1Credits`를 `false`로 지정한다.
+  요금제 한도를 다 쓴 뒤 AI 크레딧이 사용되지 않게 하려는 설정이다(07 문서 2절).
+  CLI가 시작할 때 출력하는 `init` 이벤트의 `agent`가 `adw`가 아니면 프롬프트를 보내지 않고 그 프로바이더를 배정에서 제외한다(`ProviderExhaustedError`).
+  이 구성에서 모델에 남는 CLI의 도구는 `list_resources`, `read_resource`, `manage_task` 세 개다.
+  둘째 차단 장치로 어댑터는 `step_update` 이벤트를 감시한다.
+  이 이벤트는 도구 호출을 실행 중에 알린다.
+  ADW의 도구가 아닌 도구(위 세 개 포함)가 실행되면 프로세스를 종료하고 턴을 실패로 처리한다(`LLMError`).
+  MCP 서버는 127.0.0.1의 임의 포트에서만 수신하고 세션마다 생성한 토큰(`Authorization: Bearer`)을 확인하며 `Origin` 헤더가 있는 요청을 거절한다.
+  MCP 사양의 전송 문서는 서버가 `Origin` 헤더를 검증하고 로컬에서는 localhost에만 바인딩하도록 적는다(출처: [MCP 사양의 전송 문서](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), 2026-12-24 확인).
+  2026-12-24에 Windows에서 `agy` 1.6.3으로 같은 구성을 실행했다.
+  모델은 MCP 도구(`read_file`, `run_command`, `write_file`, `submit`이라는 이름의 도구 포함)를 호출했고, 모델에 확인용 파일의 읽기와 파일의 생성을 요청했을 때 CLI의 파일 도구가 없어 둘 다 실패했다.
+  확인에는 같은 구성을 사용하는 별도의 스크립트를 사용했다.
+  운영자의 전역 MCP 설정(`~/.gemini/config/mcp_config.json`)에 서버가 있을 때의 동작, Linux와 macOS에서의 동작은 확인하지 않았다.
+- Antigravity의 턴 한도: Antigravity CLI에는 턴 한도 옵션이 없다.
+  어댑터가 모델 응답 수를 센다.
+  모델 응답마다 `step_type`이 `agent_response`이고 `state`가 `DONE`인 `step_update` 이벤트가 한 번 온다.
+  응답 수가 `max_turns`를 넘으면 프로세스를 종료하고 `TurnLimitError`를 발생시킨다.
+  `submit`이 검증을 통과하면 모델의 마무리 응답을 기다리지 않고 프로세스를 종료한다.
+  마무리 응답도 대화 전체를 다시 보내는 모델 요청 한 번이기 때문이다.
+  프롬프트의 작업이 `submit` 없이 끝나면 같은 세션에 `submit` 호출을 요청하는 프롬프트를 2회까지 추가로 보낸다.
+- Antigravity의 오류와 사용량 한도: 실패한 프롬프트는 `result` 이벤트의 `status`가 `ERROR`이고, CLI는 표준 오류에 `AGY_ERROR:`로 시작하는 줄(gRPC 상태 이름 `status`, 재시도 가능 여부 `retryable`)을 출력한다.
+  프롬프트가 실패하면 `agy usage --json`으로 요금제 한도를 조회한다.
+  남은 비율(`remaining_fraction`)이 0.02 이하인 한도가 있으면 `UsageLimitError`로 처리하고, 재설정 시각은 그런 한도의 `reset_time` 가운데 가장 늦은 값이다.
+  사용량이 변하지 않은 계정에서 두 번 조회한 값이 0.008까지 달랐다.
+  그래서 기준을 0이 아니라 0.02로 둔다.
+  한도를 조회하지 못하거나 소진된 한도가 없으면 gRPC 상태로 분류한다(출처: [gRPC 상태 코드 문서](https://grpc.io/docs/guides/status-codes/), 2026-12-24 확인).
+  `UNAUTHENTICATED`와 `PERMISSION_DENIED`는 그 프로바이더를 배정에서 제외한다.
+  `UNAVAILABLE`, `RESOURCE_EXHAUSTED`, CLI가 `retryable`을 `true`로 알린 실패는 `TransientLLMError`로 재시도한다.
+  그 밖의 실패는 턴의 실패로 처리한다(`LLMError`).
+  프로세스가 중간에 종료되거나 시작을 알리지 않으면(`init` 이벤트를 60초 안에 출력하지 않으면) `TransientLLMError`로 재시도한다.
+  첫 프롬프트의 작업이 끝날 때까지 CLI가 ADW의 MCP 서버에서 도구 목록을 조회하지 않았으면 그 프로바이더를 배정에서 제외한다(`ProviderExhaustedError`).
+  이는 CLI가 MCP 서버에 접속하지 못하여 모델에 ADW의 도구가 전달되지 않은 경우이기 때문이다.
+  로그인되어 있지 않으면(`agy login --status`의 종료 코드가 0이 아니면) 세션을 시작하지 않고 프로바이더를 배정에서 제외하며 오류 문구가 `agy login` 실행을 안내한다.
+  Antigravity CLI 레퍼런스는 이 명령이 로그인되어 있으면 0, 아니면 1로 종료한다고 적는다(출처: [Antigravity CLI 레퍼런스](https://antigravity.google/docs/cli/reference), 2026-12-23 확인).
+  한도나 오류가 발생하기 전에 `submit`이 검증을 통과했으면 그 결과를 유지한다.
+  실제 호출에서 관찰한 gRPC 상태는 `UNKNOWN`뿐이다.
+  요금제 한도가 소진되었을 때의 오류 형태는 확인하지 않았다.
 
 ## 3. 모델 카탈로그와 라우터
 - 카탈로그: `src/resources/models.yaml`(Anthropic 모델). 프로젝트의 `.adw/models.yaml`로 확장한다.

@@ -14,7 +14,7 @@ from src.domain.envelope import MsgType, Verdict
 from src.domain.work import RunView
 from src.llm.base import AgentLoopOutcome, AgentLoopProvider, TokenUsage, TransientLLMError, UsageLimitError
 from src.llm.catalog import ModelCatalog, ModelInfo
-from src.llm.claude_code_provider import ClaudeCodeProvider, foreign_tools
+from src.llm.claude_code_provider import ClaudeCodeProvider, api_key_source, foreign_tools
 from src.tools.base import Tool, ToolBox, schema
 from tests.conftest import build_runtime
 from tests.integration.scenario import Scenario
@@ -126,6 +126,12 @@ def result(**kw):
                 usage={"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 5}, total_cost_usd=0.001,
                 stop_reason="end_turn", result="")
     return real.ResultMessage(**{**base, **kw})
+
+
+def session_start(**fields):
+    """The init message that opens a session, as the CLI sends it."""
+    real = sdk_types()
+    return real.SystemMessage(subtype="init", data={"type": "system", "subtype": "init", **fields})
 
 
 def rejected(resets_at):
@@ -292,6 +298,82 @@ async def test_an_unreported_cost_is_priced_with_the_catalog():
         await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
             agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
     assert info.value.usage.usd == pytest.approx(CAT.get("m").cost(10, 2, 0, 5))
+
+
+# ---------------------------------------------------------------------------- who pays for a session
+def test_only_an_init_message_that_names_an_api_key_says_the_session_is_billed():
+    """``apiKeySource`` as the CLI bundled with claude-agent-sdk 0.2.159 (2.1.281) describes it: the three sources
+    of an API key, and ``none`` for a session without one."""
+    real = sdk_types()
+    for source in ("ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"):
+        assert api_key_source(session_start(apiKeySource=source)) == source
+    for login in ("none", "oauth", "", None):
+        assert api_key_source(session_start(apiKeySource=login)) is None
+    assert api_key_source(session_start(tools=[])) is None  # a CLI that names no source
+    assert api_key_source(real.SystemMessage(subtype="status", data={"apiKeySource": "ANTHROPIC_API_KEY"})) is None
+    assert api_key_source(result()) is None
+
+
+async def test_the_cost_of_a_turn_on_the_login_is_kept_apart_from_what_an_api_key_is_billed(caplog):
+    """Claude Code prices every turn at list price. On the login of a subscription nobody is billed that amount, so
+    it is booked as the subscription part of the usage, which the run budget leaves out. A session that an API key
+    pays for is billed, and is counted."""
+    source = {"now": "none"}
+
+    async def script(rec, n):
+        await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
+        return [session_start(apiKeySource=source["now"]), result(total_cost_usd=0.004)]
+
+    sdk, _ = fake_sdk(script)
+    provider = ClaudeCodeProvider(sdk=sdk)
+    executor = AgentExecutor({"cc": provider}, CAT)
+
+    async def turn():
+        _, usage = await executor.run(agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+        return usage
+
+    usage = await turn()
+    assert provider.subscription
+    assert usage.usd == usage.subscription_usd == pytest.approx(0.004) and usage.billed_usd == 0
+
+    source["now"] = "ANTHROPIC_API_KEY"
+    with caplog.at_level("WARNING", logger="src.llm.claude_code_provider"):
+        billed = [await turn() for _ in range(2)]
+    assert not provider.subscription
+    assert all(u.subscription_usd == 0 and u.billed_usd == u.usd == pytest.approx(0.004) for u in billed)
+    warnings = [r.getMessage() for r in caplog.records if "paid with an API key" in r.getMessage()]
+    assert len(warnings) == 1 and "ANTHROPIC_API_KEY" in warnings[0]  # once, not once per turn
+
+    source["now"] = "none"  # the operator took the key away: the login pays again
+    assert (await turn()).billed_usd == 0 and provider.subscription
+
+
+async def test_catalog_priced_cost_and_the_cost_before_a_failure_are_subscription_spend_on_the_login():
+    async def unreported(rec, n):
+        await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
+        return [result(total_cost_usd=None)]
+
+    sdk, _ = fake_sdk(unreported)
+    _, usage = await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
+        agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert usage.subscription_usd == usage.usd > 0 and usage.billed_usd == 0
+
+    async def limited(rec, n):
+        return [rejected(9), result(is_error=True, api_error_status=429, total_cost_usd=0.003)]
+
+    sdk, _ = fake_sdk(limited)
+    with pytest.raises(UsageLimitReached) as info:
+        await AgentExecutor({"cc": ClaudeCodeProvider(sdk=sdk)}, CAT).run(
+            agent="a", model="m", system="s", prompt="p", output=ReviewDecision)
+    assert info.value.usage.subscription_usd == info.value.usage.usd == pytest.approx(0.003)
+
+
+async def test_a_loop_provider_that_names_no_subscription_is_billed():
+    loop = ScriptedLoop([("submit", {"verdict": "APPROVE", "comments": ""})])
+    _, usage = await AgentExecutor({"cc": loop}, CAT).run(agent="a", model="m", system="s", prompt="p",
+                                                          output=ReviewDecision)
+    assert not loop.subscription
+    assert usage.subscription_usd == 0 and usage.billed_usd == usage.usd == pytest.approx(0.01)
 
 
 @pytest.mark.skipif(not os.environ.get("ADW_LIVE_CLAUDE_CODE"), reason="set ADW_LIVE_CLAUDE_CODE=1 to call Claude Code")

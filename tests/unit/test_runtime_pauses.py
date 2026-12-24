@@ -137,7 +137,7 @@ async def test_a_provider_that_keeps_failing_is_retried_after_a_growing_cooldown
     assert len(calls) == 3 and calls[1] - calls[0] >= 0.05 and calls[2] - calls[1] >= 0.1
     view = RunView(await messenger.history("r1"))
     errors = view.of_type(MsgType.ERROR)
-    assert len(errors) == 2 and all(e.payload["retryable"] and "automatically" in e.summary for e in errors)
+    assert len(errors) == 2 and all(e.payload["retryable"] and "자동으로 다시 시도합니다" in e.summary for e in errors)
     retries = [e for e in view.of_type(MsgType.STATUS) if e.payload.get("kind") == "retry"]
     assert [(e.payload["provider"], e.payload["attempt"]) for e in retries] == [("gpt", 1), ("gpt", 2)]
     assert retries[0].to == "log" and retries[0].payload["message_id"] and "429" in retries[0].payload["error"]

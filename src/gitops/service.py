@@ -21,6 +21,7 @@ from pathlib import Path
 
 from src.errors import SetupError
 from src.gitops import naming
+from src.problems import GIT_MISSING
 
 log = logging.getLogger(__name__)
 
@@ -37,11 +38,15 @@ _BRANCH_LINE = "branch " + naming.HEADS_PREFIX  # the line of an entry that name
 _PARTIAL_ENTRY = "/worktrees/"  # part of git's error about an entry it is still writing; that error is retried
 _LIST_RETRY_DELAY = 0.05  # seconds before the first retry of `worktree list`; each later one waits that much longer
 _DIR_SEPARATOR = "__"  # stands for "/" of a branch name in the name of its checkout directory
+_IGNORE_FILE = ".gitignore"  # written into a worktree root that is inside the repository
+_IGNORE_ALL = "*\n"  # its content: git ignores every entry of the directory, this file included
+_NOT_IGNORED = 1  # exit status of `git check-ignore` for a path that no ignore rule matches
 _ERROR_LINE_MAX = 300  # characters of git's own message quoted when merge-tree fails
 _FILE_MODE = "100644"  # a regular file that is not executable
 _INDEX_PREFIX = "adw-index-"  # name prefix of the temporary index of a commit made without a working tree
 _LOG_LIMIT = 30  # commits `log` lists unless the caller asks for another number
 _GIT = "git"  # the executable every command is run with
+_FIRST_COMMIT_MESSAGE = "Initial empty commit"  # of the commit ``create_first_commit`` makes
 HEAD = "HEAD"  # the commit a working tree is on
 _MERGE_HEAD = "MERGE_HEAD"  # the commit being merged into a working tree while a merge is in progress
 
@@ -73,12 +78,12 @@ def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> 
     version = found if found is not None or not probe else git_version()
     if version is None:
         raise SetupError("git을 찾을 수 없거나 git --version이 응답하지 않습니다. git "
-                         f"{MIN_GIT[0]}.{MIN_GIT[1]} 이상을 설치하세요.")
+                         f"{MIN_GIT[0]}.{MIN_GIT[1]} 이상을 설치하세요.", problem=GIT_MISSING)
     if version[:2] < MIN_GIT:
         raise SetupError(f"설치된 git의 버전({'.'.join(map(str, version))})이 낮습니다. ADW는 브랜치를 병합할 때 "
                          f"git merge-tree --write-tree를 사용하므로 git {MIN_GIT[0]}.{MIN_GIT[1]} 이상이 필요합니다. "
                          "git을 업그레이드한 뒤 다시 시작하세요(Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && "
-                         "sudo apt-get update && sudo apt-get install git`).")
+                         "sudo apt-get update && sudo apt-get install git`).", problem=GIT_MISSING)
 
 
 @dataclass
@@ -101,6 +106,7 @@ class GitService:
         # always taken BEFORE the ref lock and never while holding it: a task waiting for a checkout waits
         # without the ref lock, and the commits and merges of other branches go on meanwhile.
         self._worktree_lock = asyncio.Lock()
+        self._root_checked = False  # whether git was asked if it ignores the worktrees of a root inside the repository
 
     # ------------------------------------------------------------------ plumbing
     async def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -131,6 +137,16 @@ class GitService:
     async def rev(self, ref: str) -> str:
         return await self.out("rev-parse", "--verify", f"{ref}^{{commit}}")
 
+    async def has_commits(self) -> bool:
+        """Whether the checked-out branch has a commit (False right after ``git init``)."""
+        code, _, _ = await self.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
+        return code == 0
+
+    async def current_branch(self) -> str | None:
+        """The branch that is checked out in the repository; None on a detached HEAD."""
+        _, name, _ = await self.run("branch", "--show-current", check=False)
+        return name.strip() or None
+
     async def branch_exists(self, branch: str) -> bool:
         code, _, _ = await self.run("show-ref", "--verify", "--quiet", naming.branch_ref(branch), check=False)
         return code == 0
@@ -149,19 +165,21 @@ class GitService:
     async def reset_branch(self, branch: str, to: str) -> None:
         """Point ``branch`` at ``to``; resets its worktree when it has one.
 
-        Integration branches (the usual callers' targets) never have a worktree. Under the branch lock no
-        checkout or removal of this branch can run meanwhile, so a missing checkout directory means there is
-        nothing to reset: the update-ref takes the ref lock only and never waits for another branch's
-        checkout (the worktree lock, held for the whole `worktree add`). Lock order: branch -> worktree -> ref."""
+        Integration branches (the usual callers' targets) never have a worktree: the update-ref takes the ref
+        lock only and never waits for another branch's checkout (the worktree lock, held for the whole
+        `worktree add`). For any other branch git is asked where it is checked out, so a worktree made under
+        an earlier worktree root is reset too; one whose directory was deleted has nothing to reset and only
+        its ref moves. The repository's own working tree is the operator's and is left as it is, even when it
+        is on ``branch``. Lock order: branch -> worktree -> ref."""
         async with self._branch_locks.setdefault(branch, asyncio.Lock()):
-            if not self.worktree_path(branch).exists():
+            if naming.is_integration(branch):
                 async with self.lock:
                     await self.run("update-ref", naming.branch_ref(branch), await self.rev(to))
                 return
             async with self._worktree_lock, self.lock:
                 target = await self.rev(to)
-                wt = (await self._list_worktrees()).get(branch)
-                if wt is not None:
+                wt = await self._checkout_of(branch)
+                if wt is not None and wt.resolve() != self.repo:
                     await self.run("merge", "--abort", cwd=wt, check=False)
                     await self.run("reset", "--hard", target, cwd=wt)
                     await self.run("clean", "-fd", cwd=wt)
@@ -178,7 +196,29 @@ class GitService:
 
     # ------------------------------------------------------------------ worktrees
     def worktree_path(self, branch: str) -> Path:
+        """Where a new worktree of ``branch`` is created. One made under an earlier worktree root stays where
+        it is: ask ``checkout_of`` for the checkout a branch has."""
         return self.worktree_root / branch.replace("/", _DIR_SEPARATOR)
+
+    def _prepare_root(self) -> None:
+        """Create the worktree root. One inside the repository ignores everything it holds, so the checkouts
+        are neither untracked files of the repository's own working tree nor staged by ``git add -A`` there."""
+        self.worktree_root.mkdir(parents=True, exist_ok=True)
+        ignore = self.worktree_root / _IGNORE_FILE
+        if self.repo in self.worktree_root.resolve().parents and not ignore.exists():
+            ignore.write_text(_IGNORE_ALL, encoding="utf-8")
+
+    async def _report_root(self, checkout: Path) -> None:
+        """Warn, once, that the worktrees are untracked files of the repository's own working tree. That is the
+        case where ``_prepare_root`` writes no ignore file (the root is the repository itself, or the directory
+        has an ignore file already) and no other ignore rule of the repository matches ``checkout``."""
+        if self._root_checked or not self.worktree_root.resolve().is_relative_to(self.repo):
+            return
+        self._root_checked = True
+        code, _, _ = await self.run("check-ignore", "--quiet", str(checkout), check=False)
+        if code == _NOT_IGNORED:
+            log.warning("worktree root %s is inside the repository and git does not ignore the worktrees in it: "
+                        "they become untracked files there", self.worktree_root)
 
     async def _list_worktrees(self) -> dict[str, Path]:
         """``worktree list --porcelain`` parsed (a ``worktree <path>`` line followed by its ``branch
@@ -217,6 +257,17 @@ class GitService:
     async def worktree_of(self, branch: str) -> Path | None:
         return (await self.worktrees()).get(branch)
 
+    async def _checkout_of(self, branch: str) -> Path | None:
+        """Where ``branch`` is checked out; None when it has no worktree or the directory of the one git lists
+        was deleted (git keeps such an entry until ``worktree prune``). The caller holds the worktree lock."""
+        path = (await self._list_worktrees()).get(branch)
+        return path if path is not None and path.exists() else None
+
+    async def checkout_of(self, branch: str) -> Path | None:
+        """``_checkout_of`` for a caller without the worktree lock; waits for a checkout in progress."""
+        async with self._worktree_lock:
+            return await self._checkout_of(branch)
+
     async def worktree_run(self, *args: str, check: bool = True) -> tuple[int, str, str]:
         """``git worktree <args>`` (add, remove, prune) under the worktree lock, so it never overlaps a listing."""
         async with self._worktree_lock:
@@ -229,15 +280,16 @@ class GitService:
         and other branches' commits and merges are not held up meanwhile."""
         async with self._branch_locks.setdefault(branch, asyncio.Lock()), self._worktree_lock:
             async with self.lock:
-                existing = (await self._list_worktrees()).get(branch)
-                if existing is not None and existing.exists():
+                existing = await self._checkout_of(branch)
+                if existing is not None:
                     return existing
                 await self.run("worktree", "prune")
                 path = self.worktree_path(branch)
                 if path.exists():
                     await asyncio.to_thread(shutil.rmtree, path)
-                path.parent.mkdir(parents=True, exist_ok=True)
+                self._prepare_root()
             await self.run("worktree", "add", str(path), branch)  # ref lock released, worktree lock kept
+            await self._report_root(path)
             return path
 
     async def remove_worktrees(self, branches: list[str]) -> None:
@@ -404,6 +456,18 @@ class GitService:
         return (await self.run(*args, env=self.author_env(*author)))[1].strip()
 
     # ------------------------------------------------------------------ system commits
+    async def create_first_commit(self) -> str:
+        """Give a repository without a commit an empty first one and return it. The commit holds no file: it is
+        built from the empty tree, so files that are staged or lie in the folder stay as they are. A run
+        branches from a commit, so a repository right after ``git init`` cannot start one."""
+        async with self.lock:
+            if await self.has_commits():
+                raise GitError("the repository already has a commit", "the repository already has a commit")
+            tree = (await self.run("mktree", input_text=""))[1].strip()
+            commit = await self.out_env(RUNTIME_AUTHOR, "commit-tree", tree, "-m", _FIRST_COMMIT_MESSAGE)
+            await self.run("update-ref", "HEAD", commit)
+            return commit
+
     async def commit_file(self, branch: str, path: str, content: str, message: str) -> str:
         """Commit one file onto ``branch`` without a working tree (runtime system commit)."""
         async with self.lock:

@@ -1,5 +1,5 @@
 """Read models of the admin dashboard: JSON-able views derived from the messenger transcript
-(``RunView``), the organization registry, the model catalog and the configuration.
+(``RunView``), the organization registry, the model catalog, the configuration and the repository's branches.
 
 Nothing here talks to the network or keeps state; the route handlers (``routes_pages.py``,
 ``routes_actions.py``) collect the inputs.
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.config import AdwConfig
+from src.diagnosis import AT_NEW_RUN, Diagnosis, describe_record
 from src.domain.address import USER
 from src.domain.envelope import Envelope, MsgType, Verdict
 from src.domain.org import AgentSpec, OrgRegistry
@@ -21,11 +22,14 @@ from src.domain.work import (
     RunView,
     depth,
 )
+from src.gitops import naming
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter, NoEligibleModel
+from src.markdown import render_html, title_of
 from src.orchestration.status import render_status
+from src.problems import REPO_WITHOUT_COMMIT
 
-SUMMARY_CHARS = 500  # characters of a summary or a directive shown in a row
+SUMMARY_CHARS = 500  # characters of a summary or a run's title shown in a row
 _PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
 _STATUS_NOTES = 20  # newest STATUS records listed on a run's page
 _MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
@@ -45,6 +49,9 @@ _STATE_UNKNOWN = "unknown"  # a run this process has not loaded
 _PROVIDER_PAUSE_STATES = (_STATE_PAUSED_USAGE_LIMIT, _STATE_PAUSED_PROVIDER_RETRY)
 # The states of a run that waits for the operator or for a provider.
 WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
+# The states in which stopped work is what the operator attends to first (a question or a pause outranks it).
+_ACTION_STATES = (_STATE_BLOCKED, STATE_IN_PROGRESS)
+_FAILURE_KEYS = ("attempts", "error")  # of a failure, shown with its dead letter
 
 
 def open_questions(view: RunView) -> list[Envelope]:
@@ -84,6 +91,26 @@ def envelope_row(env: Envelope) -> dict[str, Any]:
     }
 
 
+def _dead_letters(view: RunView) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The run's dead letters as the page shows them: ``(problems, rows)``.
+
+    A dead letter that stopped for a diagnosed problem belongs to the entry of that problem: what it is, why,
+    the remedies the operator may choose and the ``messages`` it stopped (one entry for every message that
+    stopped for the same reason). ``rows`` are the dead letters without a diagnosis."""
+    failures = view.failures()
+    problems: dict[tuple[str, str], dict[str, Any]] = {}
+    rows = []
+    for stored in view.dead_letters():
+        failure = failures.get(stored.envelope.id, {})
+        row = {**envelope_row(stored.envelope), **{k: v for k, v in failure.items() if k in _FAILURE_KEYS}}
+        shown = describe_record(failure.get("diagnosis"), str(failure.get("error", "")))
+        if shown is None:
+            rows.append(row)
+        else:
+            problems.setdefault((shown["code"], shown["cause"]), {**shown, "messages": []})["messages"].append(row)
+    return list(problems.values()), rows
+
+
 def work_items(view: RunView) -> list[dict[str, Any]]:
     """Every issued work item in issue order with its latest state, as the status document lists them."""
     rows: list[dict[str, Any]] = []
@@ -119,13 +146,22 @@ def usage_by_agent(view: RunView) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda r: (-r["usd"], r["agent"]))
 
 
+def _instruction(view: RunView) -> str:
+    """What the operator asked of the run, as written (Markdown); ``""`` for a run without a DIRECTIVE."""
+    directive = view.directive
+    return str(directive.payload.get("instruction", "")) if directive is not None else ""
+
+
 def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
                 paused_kind: str = USAGE_LIMIT_PAUSE, items: list[dict[str, Any]] | None = None,
-                paused_until: str | None = None) -> dict[str, Any]:
+                paused_until: str | None = None,
+                dead: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
 
     ``paused_for_limit`` says the run only waits for a provider: a plan's usage limit (``paused_usage_limit``)
-    or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``)."""
+    or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``).
+    ``action_needed`` says that every stopped message of the run stopped for a diagnosed problem, so the run
+    waits for a remedy the operator chooses and not for the repair of an unknown fault."""
     directive = view.directive
     if directive is None:
         return {"run": run, "loaded": False, "state": _STATE_UNKNOWN, "messages": len(view.envelopes)}
@@ -136,19 +172,23 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
     state = run_state(view, paused_for_limit)
     if state == _STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
         state = _STATE_PAUSED_PROVIDER_RETRY
+    problems, undiagnosed = _dead_letters(view) if dead is None else dead
     return {
         "run": run, "loaded": True, "state": state,
+        "action_needed": state in _ACTION_STATES and bool(problems) and not undiagnosed,
         # named only while the pause is what the run waits for (an open question outranks it in run_state)
         "paused_provider": paused_provider if state in _PROVIDER_PAUSE_STATES else None,
         # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
         "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
         "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
-        "directive": str(directive.payload.get("instruction", ""))[:SUMMARY_CHARS],
+        "title": title_of(_instruction(view))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
         "requested_by": directive.payload.get("requested_by"),
         "started_at": directive.ts, "updated_at": view.envelopes[-1].ts,
         "messages": len(view.envelopes),
         "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "cost_usd": usage.usd,
+        # the part of the cost spent on a subscription login: an estimate the run budget does not count
+        "subscription_usd": usage.subscription_usd,
         "budget_increase_usd": view.approved_budget_increase(),
         "errors": sum(1 for e in view.of_type(MsgType.ERROR) if e.to == USER),
         "escalations": len(view.of_type(MsgType.ESCALATION)),
@@ -167,14 +207,15 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
                paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = USAGE_LIMIT_PAUSE,
                message_limit: int = _MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
+    problems, undiagnosed = _dead_letters(view)
     detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
-                         paused_kind=paused_kind, items=items, paused_until=paused_until)
+                         paused_kind=paused_kind, items=items, paused_until=paused_until, dead=(problems, undiagnosed))
     if not detail["loaded"]:
         return detail
     report = view.last(MsgType.FINAL_REPORT)
-    failures = view.failures()
     answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
     detail.update({
+        "instruction_html": render_html(_instruction(view)),
         "work_item_rows": items,
         "usage_by_agent": usage_by_agent(view),
         "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", CLARIFICATION_QUESTION)}
@@ -182,9 +223,8 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
         "escalations": [envelope_row(e) for e in view.of_type(MsgType.ESCALATION)],
         "arbitration_rows": [{**envelope_row(e), "decision": e.payload.get("decision"),
                               "reviewer": e.payload.get("reviewer")} for e in view.of_type(MsgType.ARBITRATION)],
-        "dead_letter_rows": [{**envelope_row(m.envelope), **{k: v for k, v in failures.get(m.envelope.id, {}).items()
-                                                               if k in ("attempts", "error")}}
-                             for m in view.dead_letters()],
+        "problems": problems,  # the dead letters that stopped for a diagnosed problem, by problem
+        "dead_letter_rows": undiagnosed,
         "status_notes": [envelope_row(e) for e in view.of_type(MsgType.STATUS)[-_STATUS_NOTES:]],
         "error_rows": [envelope_row(e) for e in view.of_type(MsgType.ERROR)],
         "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
@@ -196,6 +236,16 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
         "org_summary": org_summary,
     })
     return detail
+
+
+def new_run(branches: list[str], current: str | None, *, has_commits: bool) -> dict[str, Any]:
+    """What the dialog of a new run is drawn from: the ``branches`` a run can start from (the runtime's own
+    are left out), the one chosen at first (the branch that is checked out, when it is one of them) and the
+    ``problem`` that keeps any run from starting (a repository without a commit)."""
+    offered = [b for b in branches if not b.startswith(naming.BRANCH_NAMESPACE)]
+    chosen = current if current in offered else (offered[0] if offered else None)
+    problem = None if has_commits else Diagnosis(REPO_WITHOUT_COMMIT).describe(AT_NEW_RUN)
+    return {"branches": offered, "base_branch": chosen, "problem": problem}
 
 
 def _agent_row(spec: AgentSpec, catalog: ModelCatalog) -> dict[str, Any]:

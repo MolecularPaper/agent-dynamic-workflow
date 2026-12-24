@@ -1,5 +1,5 @@
 """Read side of the dashboard's API: the page itself and the JSON its screens are drawn from (the overview of
-all runs, one run, the organization).
+all runs, one run, the dialog of a new run, the organization, the preview of a Markdown text).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
@@ -16,11 +16,13 @@ from aiohttp import web
 from src.clock import utc_now
 from src.dashboard import data
 from src.dashboard.context import DashboardContext
+from src.dashboard.jsonapi import json_object
 from src.dashboard.run_list import RunList
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
 from src.domain.work import USAGE_LIMIT_PAUSE
 from src.gitops import naming
+from src.markdown import render_html
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
@@ -46,6 +48,14 @@ class PageRoutes:
         return web.Response(text=html, content_type="text/html", charset="utf-8",
                             headers={"Content-Security-Policy": "frame-ancestors 'none'",
                                      "X-Frame-Options": "DENY"})
+
+    async def markdown(self, request: web.Request) -> web.Response:
+        """The HTML of a Markdown text the operator is writing: the preview tab of an input box. A POST only
+        because the text is too long for a query string; nothing is stored."""
+        text = (await json_object(request)).get("text", "")
+        if not isinstance(text, str):
+            return web.json_response({"error": "미리보기할 내용(text)은 문자열이어야 합니다."}, status=400)
+        return web.json_response({"html": render_html(text)})
 
     def _health(self) -> dict[str, Any]:
         return self._context.rt.health() if self._context.live else {"live": False}
@@ -118,6 +128,14 @@ class PageRoutes:
                                                  paused_for_limit=run in paused,
                                                  paused_provider=provider or None, paused_kind=kind,
                                                  paused_until=(health.get("paused_until") or {}).get(run)))
+
+    async def new_run(self, request: web.Request) -> web.Response:
+        """The branches a new run can start from and, for a repository without a commit, the problem that keeps
+        a run from starting."""
+        git = self._context.rt.git
+        has_commits = await git.has_commits()
+        branches = await git.list_branches("") if has_commits else []
+        return web.json_response(data.new_run(branches, await git.current_branch(), has_commits=has_commits))
 
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")

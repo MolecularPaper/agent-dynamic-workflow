@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.config import DiscordConfig
-from src.domain.envelope import Envelope, MsgType
+from src.domain.envelope import Envelope, MsgType, Usage
 from src.messaging.discord_transport import resolve_destination, run_of_thread
 from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
 from src.messaging.memory_transport import InMemoryMessenger
@@ -31,6 +31,24 @@ def test_codec_large_payload_goes_to_attachment():
     wire = encode(e)
     assert ATTACHMENT_NAME in wire.attachments and len(wire.content) <= 2000
     assert decode(wire.content, wire.attachments) == e
+
+
+def test_usage_keeps_its_subscription_part_through_sums_and_the_codec():
+    login = Usage(model="opus", input_tokens=10, output_tokens=2, usd=0.3, subscription_usd=0.3)
+    key = Usage(model="gpt", input_tokens=5, output_tokens=1, usd=0.2)
+    total = login + key + login
+    assert (total.usd, total.subscription_usd, total.billed_usd) == (0.8, 0.6, 0.2)
+    assert (login.billed_usd, key.billed_usd, Usage().billed_usd) == (0.0, 0.2, 0.0)
+    e = env(usage=login)
+    assert decode(encode(e).content) == e and decode(encode(e).content).usage.subscription_usd == 0.3
+
+
+def test_a_record_written_before_the_subscription_part_is_billed_in_full():
+    """The histories of earlier versions carry no ``subscription_usd``: their cost stays in the run budget."""
+    old = encode(env(usage=Usage(model="opus", usd=0.5))).content.replace(',"subscription_usd":0.0', "")
+    assert "subscription_usd" not in old
+    usage = decode(old).usage
+    assert (usage.usd, usage.subscription_usd, usage.billed_usd) == (0.5, 0.0, 0.5)
 
 
 def test_decode_ignores_plain_messages():
@@ -201,32 +219,44 @@ async def test_a_thread_archived_after_the_scan_is_still_found():
 async def test_discord_without_a_guild_or_a_token_is_a_setup_error(monkeypatch):
     from src.errors import SetupError
     from src.messaging.discord_transport import DiscordMessenger
+    from src.problems import DISCORD_GUILD_UNREACHABLE, DISCORD_TOKEN_MISSING
 
-    with pytest.raises(SetupError, match="Discord 서버 id가 없습니다"):
-        DiscordMessenger(DiscordConfig())
+    with pytest.raises(SetupError, match="Discord 서버 id가 없습니다") as no_guild:
+        DiscordMessenger(DiscordConfig(), category="demo")
+    assert no_guild.value.problem == DISCORD_GUILD_UNREACHABLE
+    with pytest.raises(SetupError, match="Discord 카테고리 이름이 없습니다"):  # a project whose name is blank
+        DiscordMessenger(DiscordConfig(guild_id=1), category="")
     monkeypatch.delenv("ADW_TEST_TOKEN", raising=False)
-    messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"))
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1, token_env="ADW_TEST_TOKEN"), category="demo")
 
     async def handler(stored):
         return None
 
-    with pytest.raises(SetupError, match="Discord 봇 토큰이 없습니다"):
+    with pytest.raises(SetupError, match="Discord 봇 토큰이 없습니다") as no_token:
         await messenger.start(handler)
+    assert no_token.value.problem == DISCORD_TOKEN_MISSING
 
 
 def test_discord_startup_failures_say_what_the_operator_does_about_them():
-    """The failures an operator meets while setting the bot up are explained by their kind; any other keeps the
-    exception, which is what the log needs."""
+    """The failures an operator meets while setting the bot up are explained by their kind and name the problem
+    the dashboard offers remedies for; any other keeps the exception, which is what the log needs."""
     import discord
 
-    from src.messaging.discord_transport import _explain_startup
+    from src.messaging.discord_transport import _startup_error
+    from src.problems import DISCORD_GUILD_UNREACHABLE, DISCORD_INTENT_DISABLED, DISCORD_TOKEN_REJECTED
 
     response = SimpleNamespace(status=403, reason="Forbidden")
-    assert "봇 토큰을 거부했습니다" in _explain_startup(discord.LoginFailure("Improper token has been passed."))
-    assert "Message Content Intent를 켜세요" in _explain_startup(discord.PrivilegedIntentsRequired(None))
-    assert "'서버(길드) id'가 맞는지 확인하세요" in _explain_startup(discord.NotFound(response, "Unknown Guild"))
-    assert "applications.commands" in _explain_startup(discord.Forbidden(response, "Missing Access"))
-    assert _explain_startup(RuntimeError("boom")) == "Discord 연결을 준비하지 못했습니다(RuntimeError('boom'))."
+    cases = [
+        (discord.LoginFailure("Improper token has been passed."), "봇 토큰을 거부했습니다", DISCORD_TOKEN_REJECTED),
+        (discord.PrivilegedIntentsRequired(None), "Message Content Intent를 켜세요", DISCORD_INTENT_DISABLED),
+        (discord.NotFound(response, "Unknown Guild"), "'서버(길드) id'가 맞는지 확인하세요", DISCORD_GUILD_UNREACHABLE),
+        (discord.Forbidden(response, "Missing Access"), "applications.commands", DISCORD_GUILD_UNREACHABLE),
+    ]
+    for exc, text, problem in cases:
+        error = _startup_error(exc)
+        assert text in str(error) and error.problem == problem
+    other = _startup_error(RuntimeError("boom"))
+    assert str(other) == "Discord 연결을 준비하지 못했습니다(RuntimeError('boom'))." and other.problem is None
 
 
 async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
@@ -239,7 +269,7 @@ async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     async def handler(stored):
         return None
 
-    login_failed = DiscordMessenger(cfg)
+    login_failed = DiscordMessenger(cfg, category="demo")
 
     async def bad_login(token):
         raise RuntimeError("401 Unauthorized")
@@ -248,7 +278,7 @@ async def test_discord_start_reports_login_and_setup_failures(monkeypatch):
     with pytest.raises(RuntimeError, match="401 Unauthorized"):
         await asyncio.wait_for(login_failed.start(handler), timeout=5)  # fails fast, not after 60s
 
-    setup_failed = DiscordMessenger(cfg)
+    setup_failed = DiscordMessenger(cfg, category="demo")
 
     async def missing_guild(guild_id):
         raise RuntimeError("Missing Access")
@@ -302,7 +332,7 @@ def test_the_command_tree_reports_errors():
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
 
-    messenger = DiscordMessenger(DiscordConfig(guild_id=1))
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1), category="demo")
     assert messenger.tree.on_error.__name__ == "on_command_error"
 
 
@@ -312,8 +342,8 @@ def test_an_observe_only_messenger_registers_no_slash_commands():
     from src.config import DiscordConfig
     from src.messaging.discord_transport import DiscordMessenger
 
-    serving = DiscordMessenger(DiscordConfig(guild_id=1))
+    serving = DiscordMessenger(DiscordConfig(guild_id=1), category="demo")
     assert [c.name for c in serving.tree.get_commands()] == ["adw"]
-    observer = DiscordMessenger(DiscordConfig(guild_id=1), register_commands=False)
+    observer = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=False)
     assert observer.tree.get_commands() == [] and observer.register_commands is False
 
