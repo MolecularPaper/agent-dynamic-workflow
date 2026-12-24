@@ -179,7 +179,48 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
   값의 의미처럼 조작에 필요한 설명만 툴팁으로 제공하며, 툴팁이 있는 레이블은 점선 밑줄로 표시한다.
   툴팁 문구는 요소의 `data-tip` 속성에 두고, 마우스를 올리거나 키보드 초점을 두면 페이지의 툴팁 상자(`#tipbox`) 하나가 그 요소 옆에 표시한다.
   스크롤 영역 안의 요소도 툴팁이 잘리지 않도록 CSS 의사 요소 대신 이 상자를 사용한다.
-  설정 항목의 툴팁 문구는 `src/dashboard/settings.py`의 `_LABELS`에 있다.
+  설정 항목의 툴팁 문구는 문구 파일의 `settings.fields.<설정 경로>` 아래 `help` 키에 있다.
+- 화면 문구: 화면 문구는 코드에 직접 적지 않고 `src/locales/ko.json`(한국어)과 `src/locales/en.json`(영어)에 같은 키로 둔다(사용자 결정, 2026-12-24).
+  문구 파일은 영역별로 중첩한 JSON 객체다.
+  키는 중첩한 이름을 점으로 이은 것이다(예: `settings.language.label`).
+  문구에 들어가는 값은 `{{name}}`으로 적는다(예: `"{{name}} 저장"`).
+  서버(Python)는 `src/i18n.py`의 `t("키", name=값)`으로 현재 화면 언어의 문구를 조회한다.
+  대시보드 페이지(`src/resources/dashboard.html`)는 서버가 `/locales/<언어>.json`으로 제공하는 같은 문구 파일을 읽고, `tr("키", { name: 값 })`으로 문구를 조회한다.
+  `tx`는 같은 문구를 HTML에 삽입할 수 있게 이스케이프하여 반환한다.
+  분리한 화면 문구의 범위는 대시보드 페이지의 문구, 설정 항목의 이름과 툴팁, 오류 문구, 문제 진단의 제목과 원인과 조치 버튼, 조치 결과, 메신저에 남기는 운영자용 알림, 명령 결과 알림, Discord `/adw` 명령의 설명과 응답, 창 제목이다.
+  번역하지 않고 영어로 유지하는 글은 에이전트가 읽는 글(프롬프트, 상태 문서, 조직 요약, 메시지 요약), 에이전트와 외부 프로그램이 생성한 내용(run 제목, 보고서, 메시지 본문, git과 LLM 프로바이더의 오류 원문), 로그 파일과 콘솔 출력(`adw-desktop --help`의 설명 포함)이다.
+  상태 문서는 Director의 입력으로도 사용되므로 화면 언어를 변경하면 에이전트의 입력이 달라지기 때문이다.
+  `tests/unit/test_i18n.py`는 두 문구 파일의 키, `{{name}}` 변수, 줄 수가 같은지 검사한다.
+  `tests/integration/test_locale_regressions.py`는 코드가 참조하는 키가 문구 파일에 있는지, 문구 파일에 사용하지 않는 키가 없는지, `src/`의 Python 파일과 대시보드 페이지에 한글 문자열이 없는지 검사한다.
+  툴팁 작성 규칙(존댓말, 한 줄에 한 문장, 40자 이하)은 한국어 문구에 적용하며, 영어 툴팁은 한국어 툴팁과 같은 줄 수로 작성한다.
+- 화면 언어: 화면 언어는 설정 화면의 '언어' 메뉴에서 선택한다(사용자 결정, 2026-12-24).
+  '언어'는 설정 화면 왼쪽 메뉴의 마지막 항목이며 'API 키·토큰' 다음에 있다.
+  주소는 `#/settings/language`다.
+  '언어'는 프로젝트의 설정 파일(`.adw/config.yaml`)의 항목이 아니라 프로그램의 설정이다.
+  그래서 '저장' 버튼을 누르지 않아도 선택한 즉시 적용된다.
+  선택한 언어는 `$ADW_HOME/desktop.json`의 `language`에 저장된다.
+  이 PC에서 여는 모든 프로젝트, 프로젝트를 열기 전의 열기 화면, 창 제목에 적용된다.
+  언어 목록에는 각 언어를 그 언어의 이름으로 표시한다(한국어, English).
+  페이지는 `POST /api/app/language`로 언어 변경을 요청하고, `GET /api/app/status`의 `language`와 `languages`에서 현재 화면 언어와 언어 목록을 읽는다.
+  앱 컨트롤러(`src/desktop/controller.py`)의 `change_language`가 화면 언어를 변경하고 `desktop.json`에 저장하며, pywebview 창이 있으면 창 제목을 새 언어로 변경한다.
+  운영자가 언어를 선택한 적이 없으면(처음 실행 포함) 프로그램을 시작할 때마다 컴퓨터의 로케일에서 언어를 선택한다(사용자 결정, 2026-12-24).
+  로케일의 언어가 한국어나 영어가 아니거나 로케일을 읽을 수 없으면 영어를 사용한다.
+  로케일은 `src/desktop/system_locale.py`의 `system_locales`가 읽는다.
+  Windows에서는 Kernel32의 `GetUserDefaultLocaleName`으로 읽는다(출처: [GetUserDefaultLocaleName 문서](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserdefaultlocalename)).
+  Windows가 아닌 운영 체제에서는 환경 변수 `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`의 순서로 읽으며, 값이 있는 첫 변수를 사용한다.
+  이 순서는 gettext가 읽는 순서와 같다(출처: [Python gettext 문서](https://docs.python.org/3/library/gettext.html#gettext.find)).
+  값이 `C`나 `POSIX`인 로케일은 언어를 나타내지 않으므로 제외한다.
+  macOS에서는 환경 변수에 로케일이 없으면 `defaults read -g AppleLocale` 명령의 출력을 사용한다.
+  Finder에서 시작한 프로그램에는 로케일 환경 변수가 없기 때문이다.
+  화면 언어를 변경하기 전에 이미 생성된 문구는 변경되지 않는다.
+  해당하는 문구는 세 가지로, 런타임 시작 오류와 문제 목록, 메신저의 이력에 기록된 알림, Discord에 등록된 `/adw` 명령의 설명이다.
+  런타임 시작 오류와 문제 목록, Discord 명령의 설명은 런타임을 다시 시작하면 새 언어로 생성된다.
+  이력에 기록된 알림은 기록할 때의 언어로 남는다.
+  `tests/unit/test_system_locale.py`는 운영 체제별 로케일 조회를 검사한다.
+  Windows와 macOS의 조회는 대역(fake)으로 검사한다.
+  `tests/browser/test_desktop_page.py`의 `test_the_language_chosen_in_the_settings_applies_at_once_and_is_kept`는 설정 화면에서 언어를 선택하면 화면 문구가 바로 변경되고, 페이지를 다시 읽거나 다른 프로젝트를 열어도 유지되는지 검사한다.
+  Windows와 macOS의 실제 로케일 조회, pywebview 창의 제목 변경, 실제 Discord 서버의 명령 설명은 실행하여 확인하지 않았다.
+  Linux에서는 단일 실행 파일을 로케일 `ko_KR.UTF-8`, `ja_JP.UTF-8`, `en_US.UTF-8`로 실행하여 화면 언어가 각각 `ko`, `en`, `en`으로 선택되는 것을 확인했다(2026-12-24).
 - 툴팁 문구: 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 짧게 작성한다(사용자 결정, 2026-12-21).
   전문 용어는 쉬운 단어로 풀어서 적는다.
   존댓말로 작성하고, 한 줄에 한 문장만 적는다(사용자 결정, 2026-12-23).
@@ -197,7 +238,8 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
   설정 화면의 모든 섹션과 설정 항목, 프로바이더 표의 모든 열에 툴팁이 있으며, 섹션 제목의 툴팁에는 설정 경로를 표시하지 않는다.
   `tests/unit/test_dashboard.py`의 `test_every_setting_and_section_has_a_short_tooltip_in_plain_words`가 툴팁이 있는지, 한 줄에 한 문장인지, 문장이 두 개 이하인지, 존댓말인지, 문장에 쉼표가 없는지, 문장에 괄호가 없는지, 문장이 40자 이하인지를 검사한다.
   검사 기준은 `tests/wording.py`의 `tooltip_faults`이며, 조치 버튼의 툴팁(`tests/unit/test_diagnosis.py`)과 화면에 표시된 툴팁(`tests/browser/`)도 같은 기준으로 검사한다.
-- 오류 문구: 화면에 표시하는 오류는 원인과 운영자가 할 조치를 적은 한국어 문장이다(사용자 결정, 2026-12-21).
+- 오류 문구: 화면에 표시하는 오류는 원인과 운영자가 할 조치를 적은 문장이다(사용자 결정, 2026-12-21).
+  오류 문구도 한국어와 영어로 작성하여 문구 파일에 둔다(사용자 결정, 2026-12-24).
   설정 값의 검증 오류와 비밀값 변수 이름의 오류에는 운영자가 입력한 값을 표시하지 않고, 파일을 읽지 못한 오류에는 파일의 내용을 표시하지 않는다.
   API 키나 토큰을 다른 칸에 입력했을 때 그 값이 화면에 표시되지 않게 하기 위해서다.
   모델 이름, 브랜치 이름, 폴더 경로, run 이름처럼 조치에 필요한 이름은 표시한다.
@@ -224,7 +266,9 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
   이 값은 규격의 점멸 주파수 f1 범위인 0.4~0.8 Hz(4.2.3)에 있다.
   위험 동작 버튼(run 취소, 런타임 중지, 값 삭제)은 빨간 글자와 테두리로 표시한다.
   규격은 정지 조작기에 검정을 우선하되 빨강도 허용한다(5.2.1.2).
-- 설정 화면의 메뉴: 왼쪽 메뉴는 설정 파일의 최상위 섹션마다 한 항목(일반, 메신저, 모델, 워크플로우, Git, 도구, 규칙, 로깅)과 'API 키·토큰'으로 구성된다.
+- 설정 화면의 메뉴: 왼쪽 메뉴는 설정 파일의 최상위 섹션마다 한 항목(일반, 메신저, 모델, 워크플로우, Git, 도구, 규칙, 로깅)과 'API 키·토큰', '언어'로 구성된다.
+  '언어'는 설정 파일의 항목이 아니라 프로그램의 설정이다.
+  그래서 '저장' 버튼을 누르지 않아도 선택한 즉시 적용된다.
   한 번에 한 항목의 폼만 표시하며 주소는 `#/settings/<항목>`이다(예: `#/settings/workflow`).
   항목 분류는 서버가 섹션마다 `group`과 `group_label`로 내려 준다(`form_sections`).
   다른 항목으로 이동해도 저장하지 않은 편집 내용은 유지되며, 메뉴 전환은 설정을 다시 조회하지 않는다.
@@ -347,9 +391,9 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 구성 요소 | 파일 | 역할 |
 |---|---|---|
 | 진입점 | `src/desktop/app.py`(`adw-desktop`, `python -m src.desktop`, 실행 파일) | 루프백 주소에 대시보드 서버를 띄우고 pywebview 창(`desktop` extra, 출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html))을 연다. 창을 열 수 없으면(extra 미설치, Linux에 GTK/Qt 바인딩 없음, `--browser`) 시스템 브라우저를 연다. asyncio 루프(HTTP 서버, Discord 클라이언트, 에이전트)는 백그라운드 스레드에서 돌고 GUI는 메인 스레드를 쓴다. 창을 닫으면 런타임과 서버를 정지한다 |
-| 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 시작 전 점검과 로그인 점검에서 찾은 문제를 상태의 `runtime.problems`로 보고하고(시작을 막는 문제는 `blocking: true`), 운영자가 선택한 조치를 `Remedies`에 전달한다(`fix`). 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다 |
+| 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 시작 전 점검과 로그인 점검에서 찾은 문제를 상태의 `runtime.problems`로 보고하고(시작을 막는 문제는 `blocking: true`), 운영자가 선택한 조치를 `Remedies`에 전달한다(`fix`). 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다. 운영자가 선택한 화면 언어도 같은 파일에 저장하고(`change_language`), 선택한 언어가 없으면 컴퓨터의 로케일에서 선택한다(`src/desktop/system_locale.py`) |
 | 문제 점검과 조치 | `src/preflight.py`, `src/desktop/remedies.py`, `dashboard/routes_app.py`의 `/api/app/fix` | 런타임 시작을 막는 문제의 수집, Claude Code 로그인 점검, 운영자가 선택한 조치의 실행(`claude update`, Discord 봇의 Message Content Intent 켜기, 첫 커밋, 재전달, 안내 페이지 열기). 동작과 미검증 항목은 7절의 '문제 진단과 조치'에 있다 |
-| 열기 화면·상단 막대·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 프로젝트를 열기 전의 열기 화면(프로젝트 폴더), 상단 막대(프로젝트 이름, 실행 방식, 시작/중지/재시작, 런타임 상태와 오류)와 설정 화면(설정 폼, API 키·토큰). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 이 세 화면을 메뉴에서 숨긴다 |
+| 열기 화면·상단 막대·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 프로젝트를 열기 전의 열기 화면(프로젝트 폴더), 상단 막대(프로젝트 이름, 실행 방식, 시작/중지/재시작, 런타임 상태와 오류)와 설정 화면(설정 폼, API 키·토큰, 언어 선택). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 이 세 화면을 메뉴에서 숨긴다 |
 | 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
 | 하위 프로세스의 콘솔 창 | `src/desktop/console.py`의 `hide_child_consoles`(`app.py`의 `main`이 시작할 때 호출) | Windows에서 콘솔이 없는 프로그램이 콘솔 프로그램을 실행하면 그 프로그램의 콘솔 창이 새로 생기고 프로그램이 끝나면 닫힌다(출처: [subprocess, Hiding the window of a child process on Windows](https://docs.python.org/3/library/subprocess.html#subprocess-hide-window)). `--windowed`로 빌드한 실행 파일은 콘솔이 없어 `git`, `claude` CLI, `docker`, Worker의 명령을 실행할 때마다 창이 표시되므로, 시작할 때 `subprocess.Popen`의 `creationflags` 기본값에 `CREATE_NO_WINDOW`를 추가한다. 실행 지점마다 플래그를 전달하지 않는 이유는 `claude-agent-sdk`가 `claude` CLI를 직접 실행하고(`anyio.open_process`) 호출자의 플래그를 받지 않기 때문이다. asyncio와 anyio도 `subprocess.Popen`의 하위 클래스(`asyncio.windows_utils.Popen`)로 프로세스를 생성하므로 기본값 하나가 모든 실행 지점에 적용된다. Windows가 아닌 운영체제에서는 아무것도 변경하지 않는다 |
 
