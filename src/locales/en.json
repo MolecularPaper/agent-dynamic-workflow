@@ -9,7 +9,11 @@
     "config": {
       "positive_numbers": "Enter only numbers greater than 0.",
       "mirror_branch": "Enter a name in the form {{namespace}}name (for example {{namespace}}ledger). The name may contain letters, digits, dots, underscores and hyphens, and cannot have the form of a run id.",
-      "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file."
+      "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file.",
+      "secret_name": "{{problem}} Enter the value of a key or token in 'API keys & tokens' of the left menu, not in this box.",
+      "form_not_a_mapping": "The settings are not in the right form. Open the screen again, then save again.",
+      "provider_item": "'{{label}}' of the provider {{provider}}",
+      "item_problem": "{{item}}: {{problem}}"
     },
     "models": {
       "no_providers": "No provider can be used. Save a provider's API key in 'API keys & tokens' of the settings. The management agents (Director, Division, HR) need a provider that offers Claude.",
@@ -121,6 +125,312 @@
       "cancelled": "the run was cancelled",
       "question": "the run is waiting for an answer (use /adw answer)",
       "nothing_pending": "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
+    }
+  },
+  "settings": {
+    "fields": {
+      "project": {
+        "label": "Project name",
+        "help": "The project name shown on the screen."
+      },
+      "messenger": {
+        "label": "Messenger",
+        "help": "Sets how messages are exchanged.",
+        "type": {
+          "label": "Messenger type",
+          "help": "Selects where messages are exchanged.\n- file: this screen\n- memory: for tests"
+        },
+        "discord": {
+          "label": "Discord",
+          "help": "Used when the messenger type is Discord.",
+          "guild_id": {
+            "label": "Server (guild) id",
+            "help": "The unique number of the Discord server ADW uses.\nIn developer mode, right-click the server name and copy it."
+          },
+          "token_env": {
+            "label": "Bot token environment variable",
+            "help": "The name of the entry that holds the bot token.\nEnter the token in 'API keys & tokens'."
+          },
+          "category": {
+            "label": "Category",
+            "help": "The name of the Discord category that groups the channels.\nIf empty, the project name is used."
+          },
+          "control_channel": {
+            "label": "Command channel",
+            "help": "The name of the channel where /adw commands are entered."
+          },
+          "org_channel": {
+            "label": "Organization channel",
+            "help": "The name of the channel where organization changes are discussed."
+          },
+          "runs_forum": {
+            "label": "Run forum",
+            "help": "The name of the forum channel where a post is created for each run."
+          },
+          "dept_channel_prefix": {
+            "label": "Department channel prefix",
+            "help": "The first part of each department channel's name."
+          },
+          "avatar_base_url": {
+            "label": "Avatar base URL",
+            "help": "The base address where the agent profile images are located."
+          }
+        },
+        "file": {
+          "label": "Message history file",
+          "help": "Used when the messenger type is file.",
+          "dir": {
+            "label": "History directory",
+            "help": "The folder where message history files are saved.\nIf empty, .adw/ledger of the user folder is used."
+          },
+          "fsync": {
+            "label": "fsync per record",
+            "help": "Saves to disk immediately each time a message is recorded.\nIf off, the last message can be lost in a power failure."
+          },
+          "mirror": {
+            "label": "History mirror",
+            "help": "Settings for keeping a copy of the message history.",
+            "enabled": {
+              "label": "Use mirror",
+              "help": "Uploads a copy of the message history to the remote repository."
+            },
+            "branch": {
+              "label": "Mirror branch",
+              "help": "The name of the branch the copy is uploaded to.\nThe name must start with adw/."
+            },
+            "interval_seconds": {
+              "label": "Sync interval (seconds)",
+              "help": "The interval at which the copy is uploaded.\nEnter 10 seconds or more."
+            },
+            "push_branches": {
+              "label": "Also push adw/* branches",
+              "help": "Also uploads the branches the agents worked on."
+            }
+          }
+        }
+      },
+      "models": {
+        "label": "Models",
+        "help": "Sets the AI models the agents use.",
+        "management_model": {
+          "label": "Management model",
+          "help": "The Claude model the management agents use.\nExample: claude-opus-5-5"
+        },
+        "management_effort": {
+          "label": "Management effort",
+          "help": "How deeply the management agents review.\nHigher values take more time and cost."
+        },
+        "strategy": {
+          "label": "Lower-tier selection strategy",
+          "help": "The criterion for choosing models for department and team agents.\n- cost_efficient: cost efficiency\n- quality_first: quality first\n- balanced: balance"
+        },
+        "catalog_path": {
+          "label": "Extra catalog path",
+          "help": "The location of the file that registers additional models.\nIf empty, .adw/models.yaml of the project is used."
+        },
+        "providers": {
+          "label": "Providers",
+          "help": "The list of services that provide AI models.",
+          "*": {
+            "kind": {
+              "label": "Kind",
+              "help": "How the service is accessed.\n- claude_code: Claude Code login instead of an API key\n- codex: Codex login instead of an API key\n- antigravity: Antigravity login instead of an API key"
+            },
+            "api_key_env": {
+              "label": "API key environment variable",
+              "help": "The name of the entry that holds the API key.\nEnter the key in 'API keys & tokens'."
+            },
+            "base_url": {
+              "label": "Base URL",
+              "help": "The address of the service.\nExample: https://api.deepseek.com"
+            },
+            "cli_path": {
+              "label": "CLI path",
+              "help": "The location of the claude, codex or agy program.\nIf empty, it is found automatically."
+            },
+            "max_tokens_param": {
+              "label": "max tokens parameter",
+              "help": "The parameter name used to pass the response length limit.\n- OpenAI: max_completion_tokens\n- Others: max_tokens"
+            },
+            "enabled": {
+              "label": "Enabled",
+              "help": "Sets whether this service is used."
+            }
+          }
+        }
+      },
+      "workflow": {
+        "label": "Workflow",
+        "help": "Sets how work proceeds and its limits.",
+        "max_feedback_rounds": {
+          "label": "Max FEEDBACK rounds",
+          "help": "The number of change requests allowed.\nEnter 0 for no limit."
+        },
+        "max_rejects": {
+          "label": "Max REJECT count",
+          "help": "The number of rejections allowed.\nEnter 0 for no limit."
+        },
+        "max_agent_turns": {
+          "label": "Tool loop limit per agent turn",
+          "help": "The maximum number of iterations an agent takes to handle one message."
+        },
+        "budget_usd": {
+          "label": "Run budget (USD)",
+          "help": "The amount that can be spent on one run."
+        },
+        "max_parallel_llm": {
+          "label": "Concurrent LLM calls",
+          "help": "The number of requests sent to one AI service at the same time."
+        },
+        "auto_resume": {
+          "label": "Resume on start",
+          "help": "Continues unfinished runs when the runtime starts.\nIt does not work with Discord."
+        },
+        "retry_backoff_minutes": {
+          "label": "Provider retry wait (minutes)",
+          "help": "Enter, in order, how long to wait when an AI service fails.\nIf empty, there is no retry."
+        },
+        "max_handler_attempts": {
+          "label": "Message handling attempts",
+          "help": "The total number of attempts to handle a message."
+        },
+        "handler_retry_seconds": {
+          "label": "Message retry interval (seconds)",
+          "help": "The time to wait before handling a failed message again."
+        },
+        "review_limit_action": {
+          "label": "Action at the review limit",
+          "help": "What happens when all change requests have been used.\n- arbitrate: the upper agent decides\n- accept: approve"
+        },
+        "tool_repeat_limit": {
+          "label": "Repeated tool call limit",
+          "help": "Stops when the same tool call is repeated more than this many times.\nEnter 0 to turn it off."
+        },
+        "tool_idle_limit": {
+          "label": "Warning limit for calls without changes",
+          "help": "Warns when tools are called this many times without a file change.\nEnter 0 to turn it off."
+        },
+        "ownership": {
+          "label": "File ownership",
+          "help": "Limits the files each task can modify.\n- off: no limit"
+        },
+        "failover_after_minutes": {
+          "label": "Wait before model failover (minutes)",
+          "help": "Switches to another model when an AI service asks to wait this long or longer.\nEnter 0 to turn it off."
+        },
+        "failover_on_usage_limit": {
+          "label": "Model failover at the usage limit",
+          "help": "Switches to another model when the usage limit is reached.\nIt does not return to the previous model when the limit is lifted."
+        }
+      },
+      "logging": {
+        "label": "Logging",
+        "help": "Sets the record files used to investigate problems.",
+        "trace_dir": {
+          "label": "Trace directory",
+          "help": "The folder that records the agents' conversations and tool use.\nIf empty, nothing is recorded."
+        },
+        "file": {
+          "label": "Log file",
+          "help": "The file that stores the program's activity log.\nIf empty, nothing is saved."
+        },
+        "level": {
+          "label": "Log file level",
+          "help": "The level of detail recorded in the log file.\nDEBUG is the most detailed."
+        }
+      },
+      "git": {
+        "label": "Git",
+        "help": "Sets how the results are uploaded to the repository.",
+        "remote": {
+          "label": "Remote name",
+          "help": "The name of the remote repository the results are uploaded to.\nThe default is origin."
+        },
+        "push": {
+          "label": "Push on completion",
+          "help": "Uploads the result branch to the remote repository when a run finishes."
+        },
+        "create_pr": {
+          "label": "Create PR/MR on completion",
+          "help": "Creates a merge request when a run finishes.\nGITHUB_TOKEN or GITLAB_TOKEN is needed."
+        },
+        "hosting": {
+          "label": "Hosting",
+          "help": "The hosting service where the PR is created.\n- auto: decided from the remote address"
+        },
+        "gitlab_url": {
+          "label": "GitLab address",
+          "help": "The address of a self-hosted GitLab.\nLeave it empty when you use gitlab.com."
+        },
+        "keep_branches": {
+          "label": "Keep run branches",
+          "help": "Keeps the intermediate branches after a run finishes."
+        },
+        "worktree_root": {
+          "label": "Worktree root",
+          "help": "The location where the agents' work folders are created.\nIf empty, .adw/worktree of the project is used."
+        }
+      },
+      "tools": {
+        "label": "Tools",
+        "help": "Sets the commands the agents can run.",
+        "allowed_commands": {
+          "label": "Commands allowed to Workers",
+          "help": "The beginnings of the commands the agents can run.\nEnter one per line."
+        },
+        "command_timeout": {
+          "label": "Command time limit (seconds)",
+          "help": "Stops a command that does not finish within this time."
+        },
+        "sandbox": {
+          "label": "Sandbox",
+          "help": "Sets whether the commands the agents run are separated from this PC.",
+          "kind": {
+            "label": "Run location",
+            "help": "Where commands are run.\n- none: this PC\n- docker: a container"
+          },
+          "image": {
+            "label": "Container image",
+            "help": "The image used when running with docker."
+          },
+          "network": {
+            "label": "Container network",
+            "help": "Sets whether the container can use the internet.\n- none: blocked\n- bridge: allowed"
+          },
+          "memory": {
+            "label": "Memory limit",
+            "help": "The memory one container can use.\nExample: 4g"
+          },
+          "cpus": {
+            "label": "CPU limit",
+            "help": "The number of CPU cores one container can use."
+          },
+          "pids_limit": {
+            "label": "Process limit",
+            "help": "The number of processes that can run in one container."
+          },
+          "docker_path": {
+            "label": "docker executable",
+            "help": "The name or path of the Docker program.\nThe default is docker."
+          },
+          "extra_args": {
+            "label": "Extra docker run arguments",
+            "help": "Options added to docker run.\nEnter one per line."
+          }
+        }
+      },
+      "rules": {
+        "label": "Rules",
+        "help": "The rule files the agents must follow.",
+        "paths": {
+          "label": "Rule file paths",
+          "help": "The rule files or folders passed to the agents.\nEnter one per line."
+        }
+      }
+    },
+    "root": {
+      "label": "General",
+      "help": "Settings that apply to the whole project."
     }
   },
   "app": {
