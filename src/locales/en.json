@@ -113,6 +113,45 @@
   "app": {
     "title": "ADW Admin Dashboard"
   },
+  "remedies": {
+    "unknown": "Unknown action. Open the screen again, then choose again.",
+    "busy": "Another action is running. Choose again when it has finished.",
+    "needs_runtime": "This action is possible only while the runtime is running. Start the runtime, then choose again.",
+    "needs_serve": "This action is possible only while the runtime runs in the 'Run agents' mode. Choose 'Run agents' as the run mode, start the runtime, then choose again.",
+    "no_run": "It is not known which run the work belongs to. Choose again on the run screen.",
+    "run_not_found": "The run cannot be found ({{run}}).",
+    "nothing_to_retry": "There is no work to retry. Open the screen again and check the state.",
+    "retrying": "Retrying {{count}} stopped task(s).",
+    "claude": {
+      "no_provider": "The settings have no provider that uses Claude Code. Check the Models screen of the settings.",
+      "bundled": "ADW is using the Claude Code bundled with the claude-agent-sdk package, so it cannot be updated with claude update. Update the claude-agent-sdk package, then restart the program.",
+      "not_found": "The claude program cannot be found on this PC. Install Claude Code, then choose again.",
+      "update_timeout": "The Claude Code update did not finish within {{minutes}} minutes and was stopped. Check the network connection, then choose again, or run claude update yourself in a command prompt.",
+      "update_failed": "The Claude Code update failed (exit code {{code}}). Run claude update yourself in a command prompt to check. Output of the command: {{output}}",
+      "still_old": "Claude Code was updated, but its version ({{version}}) is lower than the required version ({{required}}). The stable release channel does not get the latest version. Change autoUpdatesChannel to latest in the Claude Code settings, then choose again.",
+      "already_latest": "Claude Code is already the latest version ({{version}}).",
+      "updated_from": "Claude Code was updated ({{before}} → {{after}}).",
+      "updated": "Claude Code was updated."
+    },
+    "program_failed": "The program could not be run ({{program}}). Check the program's location and its permission to run.",
+    "discord": {
+      "unreachable": "Could not connect to Discord. Check the network connection, then choose again.",
+      "intent_enabled": "Message Content Intent of the Discord bot was turned on. The runtime restarts.",
+      "refused": "Discord refused the request (HTTP {{status}}). Choose 'Open the Discord Developer Portal' and turn on Message Content Intent in the Bot menu yourself.",
+      "refused_reason": "Discord refused the request (HTTP {{status}}). Discord's answer: {{reason}} Choose 'Open the Discord Developer Portal' and turn on Message Content Intent in the Bot menu yourself."
+    },
+    "git": {
+      "first_commit_failed": "The first commit could not be made. git's answer: {{output}}",
+      "first_commit_made": "An empty commit was made. A run can start now."
+    },
+    "restarting": "The runtime restarts.",
+    "still_there": "The problem is still there.",
+    "resolved": "The problem is resolved.",
+    "browser_failed": "The browser could not be opened. Open this address in a browser yourself: {{url}}",
+    "page_opened": "The page was opened in the default browser.",
+    "no_output": "none",
+    "then_retry": "{{done}} The stopped work is retried."
+  },
   "diagnosis": {
     "actions": {
       "retry": {
