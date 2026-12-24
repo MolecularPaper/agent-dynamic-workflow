@@ -26,7 +26,9 @@
       "runtime_stopped": "The runtime is not running. Open a project and start the runtime, then try again.",
       "internal": "An error occurred inside the program ({{kind}}: {{detail}}).",
       "body_not_json": "The request content cannot be read as JSON.",
-      "body_not_object": "The request content must be a JSON object."
+      "body_not_object": "The request content must be a JSON object.",
+      "bad_run_id": "The run id is not in the right form.",
+      "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again."
     },
     "validation": {
       "integer": "Enter a whole number.",
