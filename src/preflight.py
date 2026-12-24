@@ -2,9 +2,9 @@
 
 The start itself stops at its first problem, so an operator who is setting a project up would resolve one, start
 again and meet the next. ``start_errors`` calls the checks of the start path themselves (``require_git``,
-``require_management_provider``, ``require_sandbox``, ``build_router``, the Discord settings), so what it
-reports and what the start refuses cannot differ. ``login_warning`` asks the Claude Code CLI whether someone is
-logged in: the runtime starts without a login, and the first model call of a run would fail.
+``require_cli_paths``, ``require_management_provider``, ``require_sandbox``, ``build_router``, the Discord
+settings), so what it reports and what the start refuses cannot differ. ``login_warning`` asks the Claude Code CLI
+whether someone is logged in: the runtime starts without a login, and the first model call of a run would fail.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ def start_errors(project_root: Path, cfg: AdwConfig) -> list[SetupError]:
             return None
 
     attempt(require_git)
+    attempt(lambda: factory.require_cli_paths(cfg))
     catalog = attempt(lambda: factory.load_catalog(cfg, project_root))
     providers = attempt(lambda: factory.build_providers(cfg, catalog)) if catalog is not None else None
     if catalog is not None and providers is not None:
