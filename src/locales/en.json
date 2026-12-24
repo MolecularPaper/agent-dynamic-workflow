@@ -1,5 +1,10 @@
 {
   "errors": {
+    "config": {
+      "positive_numbers": "Enter only numbers greater than 0.",
+      "mirror_branch": "Enter a name in the form {{namespace}}name (for example {{namespace}}ledger). The name may contain letters, digits, dots, underscores and hyphens, and cannot have the form of a run id.",
+      "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file."
+    },
     "validation": {
       "integer": "Enter a whole number.",
       "number": "Enter a number.",
