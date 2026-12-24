@@ -106,6 +106,11 @@ class TokenUsage:
     def total_input(self) -> int:
         return self.input_tokens + self.cache_write_tokens + self.cache_read_tokens
 
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        return TokenUsage(self.input_tokens + other.input_tokens, self.output_tokens + other.output_tokens,
+                          self.cache_write_tokens + other.cache_write_tokens,
+                          self.cache_read_tokens + other.cache_read_tokens)
+
 
 @dataclass
 class Completion:
@@ -247,6 +252,11 @@ class ToolHandler:
 class AgentLoopOutcome:
     usage: TokenUsage
     usd: float | None = None  # provider-reported cost; None to price the tokens with the catalog
+
+
+# What an agent-loop provider tells a session whose turn ended without a result, and how often it does so.
+SUBMIT_NUDGE: Final = "Finish this turn by calling the `submit` tool with the required fields."
+MAX_NUDGES: Final = 2
 
 
 class AgentLoopProvider(ABC):
