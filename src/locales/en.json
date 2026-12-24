@@ -4,6 +4,7 @@
       "claude_code_missing": "The claude program that the management agents (Director, Division, HR) use cannot be found. Install Claude Code. If it is installed but still not found, enter the program's location in 'CLI path' on the Models screen of the settings.",
       "claude_unavailable": "Claude is not ready for the management agents (Director, Division, HR). Save ANTHROPIC_API_KEY in 'API keys & tokens' of the settings. To use a Claude Code login instead of an API key, change 'Kind' of the provider anthropic to claude_code (this needs a logged-in claude program and the 'claude-code' extra).",
       "docker_missing": "'Run location' in the settings is docker, but the docker program ({{path}}) cannot be found. Install Docker or change 'Run location' to none.",
+      "unexpected": "The start failed with an unexpected error ({{kind}}: {{detail}}).",
       "claude_agent_sdk_missing": "The provider kind claude_code needs claude-agent-sdk. Install the 'claude-code' extra (pip install 'agent-dynamic-workflow[claude-code]')."
     },
     "config": {
@@ -47,7 +48,16 @@
       "secret_name_unused": "The variable name is not used by the settings, so it cannot be saved. Names that can be saved: {{names}}.",
       "secret_not_stored": "No {{name}} value is stored in this program. A value set as an environment variable of the operating system cannot be deleted on this screen.",
       "bad_run_id": "The run id is not in the right form.",
-      "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again."
+      "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again.",
+      "bad_mode": "The run mode must be one of {{modes}}.",
+      "open_project_first": "Open a project first.",
+      "unknown_language": "This language is not supported. Choose a language from the list in the settings."
+    },
+    "folder": {
+      "unreadable": "The folder cannot be checked ({{path}}). {{reason}}",
+      "missing": "The folder does not exist or the path is not a folder ({{path}}). Check the path.",
+      "not_git": "The folder is not a git repository ({{path}}). It has no .git. Go to this folder in a terminal and run git init, then open it again.",
+      "unlistable": "The contents of the folder cannot be read ({{path}}). {{reason}}"
     },
     "validation": {
       "integer": "Enter a whole number.",

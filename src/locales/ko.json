@@ -4,6 +4,7 @@
       "claude_code_missing": "관리 역할 에이전트(Director, Division, HR)가 사용할 claude 프로그램을 찾을 수 없습니다. Claude Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 화면에서 'CLI 경로'에 프로그램의 위치를 적으세요.",
       "claude_unavailable": "관리 역할 에이전트(Director, Division, HR)가 사용할 Claude가 준비되지 않았습니다. 설정의 'API 키·토큰'에서 ANTHROPIC_API_KEY를 저장하세요. API 키 대신 Claude Code 로그인을 사용하려면 프로바이더 anthropic의 '종류'를 claude_code로 변경하세요(로그인한 claude 프로그램과 'claude-code' 추가 구성 요소가 필요합니다).",
       "docker_missing": "설정의 '실행 위치'가 docker인데 docker 프로그램({{path}})을 찾을 수 없습니다. Docker를 설치하거나 '실행 위치'를 none으로 변경하세요.",
+      "unexpected": "예상하지 못한 오류로 시작하지 못했습니다({{kind}}: {{detail}}).",
       "claude_agent_sdk_missing": "프로바이더 종류 claude_code에는 claude-agent-sdk가 필요합니다. 'claude-code' 추가 구성 요소를 설치하세요(pip install 'agent-dynamic-workflow[claude-code]')."
     },
     "config": {
@@ -47,7 +48,16 @@
       "secret_name_unused": "설정에서 사용하지 않는 변수 이름이어서 저장할 수 없습니다. 저장할 수 있는 이름: {{names}}.",
       "secret_not_stored": "이 프로그램에 저장된 {{name}} 값이 없습니다. 운영체제의 환경 변수로 설정한 값은 이 화면에서 삭제할 수 없습니다.",
       "bad_run_id": "run id의 형식이 올바르지 않습니다.",
-      "unknown_run": "목록에 없는 run입니다({{run}}). 목록을 새로고침한 뒤 다시 시도하세요."
+      "unknown_run": "목록에 없는 run입니다({{run}}). 목록을 새로고침한 뒤 다시 시도하세요.",
+      "bad_mode": "실행 방식은 {{modes}} 가운데 하나여야 합니다.",
+      "open_project_first": "프로젝트를 먼저 여세요.",
+      "unknown_language": "이 언어는 지원하지 않습니다. 설정의 '언어' 목록에서 언어를 선택해주세요."
+    },
+    "folder": {
+      "unreadable": "폴더를 확인할 수 없습니다({{path}}). {{reason}}",
+      "missing": "폴더가 없거나 폴더가 아닌 경로입니다({{path}}). 경로를 확인하세요.",
+      "not_git": "git 저장소가 아닌 폴더입니다({{path}}). 이 폴더에 .git이 없습니다. 터미널에서 이 폴더로 이동하여 git init을 실행한 뒤 다시 여세요.",
+      "unlistable": "폴더의 내용을 읽을 수 없습니다({{path}}). {{reason}}"
     },
     "validation": {
       "integer": "정수를 입력하세요.",

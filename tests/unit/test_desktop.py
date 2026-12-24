@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -19,7 +20,7 @@ from src.dashboard.server import DashboardServer
 from src.dashboard.settings import form_sections, json_safe
 from src.desktop.controller import AppController
 from src.diagnosis import RECHECK, RESTART, RETRY
-from src.i18n import t
+from src.i18n import language, set_language, t
 from src.llm.fake_provider import FakeProvider
 from src.messaging.memory_transport import InMemoryMessenger
 from src.problems import (
@@ -442,6 +443,58 @@ def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_
     assert gone.project is None
     (tmp_path / "desktop.json").write_text("not json")
     AppController(state_path=tmp_path / "desktop.json").load_state()  # no exception
+
+
+def _controller(tmp_path: Path) -> AppController:
+    return AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+
+
+def test_the_first_launch_speaks_the_language_of_the_computer(tmp_path, monkeypatch):
+    """Until the operator has chosen a language the program takes the one of the computer's locale, and English
+    when ADW has no texts for it or the computer names none."""
+    for locales, expected in ((["ko-KR"], "ko"), (["en_US.UTF-8"], "en"), (["ja_JP.UTF-8"], "en"), ([], "en"),
+                              (["fr_FR", "ko_KR"], "ko")):
+        monkeypatch.setattr("src.desktop.controller.system_locales", lambda found=locales: found)
+        ctl = _controller(tmp_path)
+        ctl.load_state()
+        assert language() == expected and ctl.status()["language"] == expected, locales
+    ctl.save_state()  # what the program saves when it ends: no language, so the next launch reads the locale again
+    assert json.loads((tmp_path / "desktop.json").read_text(encoding="utf-8"))["language"] is None
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: ["en-US"])
+    _controller(tmp_path).load_state()
+    assert language() == "en"
+    assert ctl.status()["languages"] == [{"code": "ko", "name": "한국어"}, {"code": "en", "name": "English"}]
+
+
+async def test_a_chosen_language_is_kept_whatever_the_language_of_the_computer(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: ["ko_KR.UTF-8"])
+    ctl = _controller(tmp_path)
+    ctl.load_state()
+    assert language() == "ko"
+    status = await ctl.change_language("en")
+    assert status["language"] == "en" and language() == "en"
+    assert json.loads((tmp_path / "desktop.json").read_text(encoding="utf-8"))["language"] == "en"
+    set_language("ko")  # another launch, on a Korean computer
+    again = _controller(tmp_path)
+    again.load_state()
+    assert language() == "en"
+    for unknown in ("fr", "", None, ["en"], 5):
+        with pytest.raises(ValueError, match="This language is not supported"):
+            await again.change_language(unknown)
+    assert language() == "en"
+    # a state file written by hand with a language ADW has no texts for: the computer's language again
+    (tmp_path / "desktop.json").write_text(json.dumps({"language": "fr"}), encoding="utf-8")
+    _controller(tmp_path).load_state()
+    assert language() == "ko"
+
+
+async def test_changing_the_language_renames_the_window(tmp_path):
+    titles: list[str] = []
+    ctl = _controller(tmp_path)
+    ctl.window = SimpleNamespace(set_title=titles.append)
+    await ctl.change_language("en")
+    await ctl.change_language("ko")
+    assert titles == ["ADW Admin Dashboard", "ADW 관리자 대시보드"]
 
 
 async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, repo, monkeypatch):

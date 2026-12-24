@@ -43,10 +43,14 @@ def sh(*args: str, cwd: Path) -> str:
                           env=_git_env()).stdout.strip()
 
 
+_TEST_LOCALE = "ko_KR.UTF-8"  # the locale of the computer every test runs on, as the controller reads it
+
+
 @pytest.fixture(autouse=True)
-def korean_texts():
+def korean_texts(monkeypatch: pytest.MonkeyPatch):
     """Every test reads the Korean texts, whatever language the host computer has: the tests compare the texts
-    ADW shows with Korean sentences."""
+    ADW shows with Korean sentences. A controller that loads its state finds a Korean computer."""
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: [_TEST_LOCALE])
     set_language("ko")
     yield
     set_language(DEFAULT_LANGUAGE)
