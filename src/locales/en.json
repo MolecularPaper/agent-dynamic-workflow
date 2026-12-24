@@ -1,0 +1,20 @@
+{
+  "errors": {
+    "catalog": {
+      "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
+    }
+  },
+  "app": {
+    "title": "ADW Admin Dashboard"
+  },
+  "language": {
+    "name": "English"
+  },
+  "common": {
+    "save": "Save"
+  },
+  "actions": {
+    "failed": "{{label}} failed: {{error}}",
+    "save_secret": "Save {{name}}"
+  }
+}

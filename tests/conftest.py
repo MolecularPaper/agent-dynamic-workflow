@@ -9,6 +9,7 @@ import pytest
 from src.agents.executor import AgentExecutor
 from src.config import AdwConfig, ProviderConfig
 from src.gitops.service import GitService
+from src.i18n import DEFAULT_LANGUAGE, set_language
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.fake_provider import FakeProvider
 from src.llm.router import ModelRouter
@@ -40,6 +41,15 @@ def _git_env() -> dict[str, str]:
 def sh(*args: str, cwd: Path) -> str:
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True,
                           env=_git_env()).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def korean_texts():
+    """Every test reads the Korean texts, whatever language the host computer has: the tests compare the texts
+    ADW shows with Korean sentences."""
+    set_language("ko")
+    yield
+    set_language(DEFAULT_LANGUAGE)
 
 
 @pytest.fixture
