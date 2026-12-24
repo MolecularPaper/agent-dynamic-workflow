@@ -594,6 +594,12 @@ async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tm
 
 
 _TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
+_CHOICE_LINE = "- "  # starts a line that names one choice of the item ("- codex: ..."): no sentence of the tooltip
+
+
+def _sentences(tooltip: str) -> str:
+    """The sentences of a tooltip: what is left of it without the lines that name its choices."""
+    return "\n".join(line for line in tooltip.split("\n") if not line.startswith(_CHOICE_LINE))
 
 
 def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
@@ -607,7 +613,7 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
             helps.update({f"{field['path']}.*.{column['path']}": column["help"] for column in field.get("fields", [])})
     assert len(helps) > 70
     assert [path for path, text in helps.items() if not text] == []
-    assert [path for path, text in helps.items() if len(text) > _TOOLTIP_MAX_CHARS] == []
+    assert [path for path, text in helps.items() if len(_sentences(text)) > _TOOLTIP_MAX_CHARS] == []
     dotted = [path for path in helps if "." in path]
     assert [path for path, text in helps.items() if any(other in text for other in dotted)] == []
     # the name fields say where the value itself is entered
