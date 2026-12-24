@@ -42,6 +42,10 @@
       "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
       "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
       "provider_timeout": "It did not answer within {{seconds}} seconds",
+      "no_project": "No project is open. Open a project folder first.",
+      "config_unreadable": "The current configuration file cannot be read. {{reason}}",
+      "secret_name_unused": "The variable name is not used by the settings, so it cannot be saved. Names that can be saved: {{names}}.",
+      "secret_not_stored": "No {{name}} value is stored in this program. A value set as an environment variable of the operating system cannot be deleted on this screen.",
       "bad_run_id": "The run id is not in the right form.",
       "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again."
     },
@@ -119,7 +123,12 @@
   "results": {
     "runs_listed": "{{count}} runs listed",
     "models_added": "added {{count}} models to {{path}}: set performance_score, prices and context there, then restart the runtime",
-    "no_models_added": "no models were added to {{path}}"
+    "no_models_added": "no models were added to {{path}}",
+    "config_saved": "{{path}} saved",
+    "secrets_file_moved": "moved the unreadable file to {{path}}",
+    "secrets_file_readable": "the file is readable; nothing was moved",
+    "secret_removed": "{{name}} removed",
+    "secret_saved": "{{name}} saved"
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",
@@ -142,6 +151,9 @@
     }
   },
   "settings": {
+    "warnings": {
+      "unknown_key": "Unknown item {{name}}: it is ignored in the file and disappears when saved"
+    },
     "fields": {
       "project": {
         "label": "Project name",

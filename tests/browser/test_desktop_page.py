@@ -59,7 +59,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert await page.input_value("#prov-deepseek-api_key_env") == "DEEPSEEK_API_KEY"
     assert await page.inner_text("#settings-save .n") == "5"
     await page.click("#settings-save")
-    await page.wait_for_selector(".msg.ok:has-text('saved')")
+    await page.wait_for_selector(".msg.ok:has-text('저장이 완료되었습니다')")
     await page.wait_for_function("document.querySelector('#f-models-strategy').value === 'quality_first'")
     await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     assert await page.input_value("#f-messenger-discord-guild_id") == "123456789012345678"
@@ -93,7 +93,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
     await page.fill("#sec-DEEPSEEK_API_KEY", "sk-deepseek-0123456789abcdef")
     await page.click("[data-secret-save='DEEPSEEK_API_KEY']")
-    await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY saved')")
+    await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY 항목이 저장되었습니다')")
     row = page.locator(".secret-row:has(code:text-is('DEEPSEEK_API_KEY'))")
     assert re.search(r"저장됨 …cdef", await row.locator(".chip.normal").inner_text())
     assert await row.locator("input").input_value() == ""
@@ -279,7 +279,7 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
 
     await page.fill("#f-workflow-budget_usd", "7")
     await page.click("#settings-save")
-    await page.wait_for_selector(".msg.ok:has-text('saved')")
+    await page.wait_for_selector(".msg.ok:has-text('저장이 완료되었습니다')")
     bravo = yaml.safe_load((desktop.bravo / CONFIG_PATH).read_text(encoding="utf-8"))
     assert bravo["workflow"]["budget_usd"] == 7 and bravo["workflow"].get("max_rejects", 2) == 2
     assert "bravo_llm" in bravo["models"]["providers"] and "alphallm" not in bravo["models"]["providers"]

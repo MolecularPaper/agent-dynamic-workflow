@@ -19,6 +19,7 @@ from src.dashboard.server import DashboardServer
 from src.dashboard.settings import form_sections, json_safe
 from src.desktop.controller import AppController
 from src.diagnosis import RECHECK, RESTART, RETRY
+from src.i18n import t
 from src.llm.fake_provider import FakeProvider
 from src.messaging.memory_transport import InMemoryMessenger
 from src.problems import (
@@ -498,7 +499,7 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
             res = await client.get("/api/secrets")
             assert res.json()["error"] is None and res.json()["secrets"]
             res = await client.post("/api/secrets", json={"reset": True})
-            assert "nothing was moved" in res.json()["result"]
+            assert res.json()["result"] == t("results.secrets_file_readable")
             # repaired outside the app: the panel message goes on the next status poll
             ctl.secrets_error = "stale"
             assert (await client.get("/api/app/status")).json()["secrets_error"] is None
