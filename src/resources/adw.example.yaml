@@ -33,6 +33,11 @@ models:
     # button of the model page adds its models to the catalog; they serve the Department and Team tiers:
     # codex:
     #   kind: codex
+    # Run the models of the Antigravity CLI on its login (the plan of a Google account) instead of an API key.
+    # The sync button of the model page adds its models to the catalog; they serve the Department and Team
+    # tiers. A run can use up the weekly limit of the plan:
+    # antigravity:
+    #   kind: antigravity
     # anthropic, openai and gemini are configured by default from ANTHROPIC_API_KEY, OPENAI_API_KEY and
     # GEMINI_API_KEY. Any OpenAI-compatible server can be added:
     deepseek:
