@@ -33,6 +33,13 @@
       "internal": "An error occurred inside the program ({{kind}}: {{detail}}).",
       "body_not_json": "The request content cannot be read as JSON.",
       "body_not_object": "The request content must be a JSON object.",
+      "instruction_empty": "The instruction is empty. Enter the content.",
+      "answer_empty": "The answer is empty. Enter the content.",
+      "budget_not_number": "Enter the extra budget as a number.",
+      "no_open_question": "No question is waiting for an answer (run {{run}}). It may already have been answered on another screen or in Discord.",
+      "question_changed": "This question was already answered and another question is open now (run {{run}}). Check the question shown on the screen, then answer again.",
+      "resume_needs_serve": "Only the program that runs the agents can redeliver. Use the screen of the program whose run mode is 'Run agents', or enter /adw resume in Discord.",
+      "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
       "bad_run_id": "The run id is not in the right form.",
       "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again."
     },
@@ -106,6 +113,9 @@
       "unreadable": "{{path}}: {{reason}} Edit or delete the file, then try again.",
       "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
     }
+  },
+  "results": {
+    "runs_listed": "{{count}} runs listed"
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",
