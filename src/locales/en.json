@@ -82,7 +82,13 @@
     }
   },
   "commands": {
-    "started": "run `{{run}}` started on base `{{base}}`"
+    "started": "run `{{run}}` started on base `{{base}}`",
+    "wait": {
+      "finished": "the run has already finished",
+      "cancelled": "the run was cancelled",
+      "question": "the run is waiting for an answer (use /adw answer)",
+      "nothing_pending": "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
+    }
   },
   "app": {
     "title": "ADW Admin Dashboard"

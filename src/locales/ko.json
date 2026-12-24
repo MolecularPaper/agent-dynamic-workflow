@@ -82,7 +82,13 @@
     }
   },
   "commands": {
-    "started": "기준 브랜치 `{{base}}`에서 run `{{run}}`의 작업이 시작되었습니다."
+    "started": "기준 브랜치 `{{base}}`에서 run `{{run}}`의 작업이 시작되었습니다.",
+    "wait": {
+      "finished": "해당 run은 이미 완료되었습니다.",
+      "cancelled": "해당 run은 취소되었습니다.",
+      "question": "해당 run이 운영자의 답변을 기다리는 중입니다. run 화면의 답변 입력란이나 Discord의 /adw answer 명령으로 답변해주세요.",
+      "nothing_pending": "처리할 메시지가 없어 run이 멈춘 상태일 수 있습니다. 사용 중인 worktree를 정리하려면 해당 run을 취소해주세요."
+    }
   },
   "app": {
     "title": "ADW 관리자 대시보드"
