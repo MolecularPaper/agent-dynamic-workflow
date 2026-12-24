@@ -55,6 +55,9 @@
     "catalog": {
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
     },
+    "messenger": {
+      "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}."
+    },
     "secrets": {
       "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
       "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
