@@ -77,6 +77,9 @@
       "unknown_base": "The base branch cannot be found ({{base}}). The repository has no branch with this name. Give a branch that exists in the repository as the base branch.",
       "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch."
     },
+    "delivery": {
+      "base_not_branch": "The value given as the base branch ({{base}}) is not a branch. A PR must target a branch. Give a branch, or turn off 'Create PR/MR on completion' in the settings to run from a commit or tag."
+    },
     "secrets": {
       "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
       "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
