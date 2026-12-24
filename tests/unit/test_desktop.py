@@ -20,7 +20,7 @@ from src.dashboard.server import DashboardServer
 from src.dashboard.settings import form_sections, json_safe
 from src.desktop.controller import AppController
 from src.diagnosis import RECHECK, RESTART, RETRY
-from src.i18n import language, set_language, t
+from src.i18n import LANGUAGES, catalog_text, language, set_language, t
 from src.llm.fake_provider import FakeProvider
 from src.messaging.memory_transport import InMemoryMessenger
 from src.problems import (
@@ -495,6 +495,41 @@ async def test_changing_the_language_renames_the_window(tmp_path):
     await ctl.change_language("en")
     await ctl.change_language("ko")
     assert titles == ["ADW Admin Dashboard", "ADW 관리자 대시보드"]
+
+
+async def test_the_language_route_changes_the_texts_of_every_answer(tmp_path, monkeypatch, repo):
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        status = (await d.client.get("/api/app/status")).json()
+        assert status["language"] == "ko" and [item["code"] for item in status["languages"]] == ["ko", "en"]
+        assert (await d.client.post("/api/app/project", json={"path": str(repo)})).status_code == 200
+        labels = [section["label"] for section in (await d.client.get("/api/settings")).json()["form"]]
+        assert "일반" in labels
+
+        res = await d.client.post("/api/app/language", json={"language": "en"})
+        assert res.status_code == 200 and res.json()["language"] == "en" and res.json()["result"] == "changed to English"
+        assert (await d.client.get("/api/app/status")).json()["language"] == "en"
+        labels = [section["label"] for section in (await d.client.get("/api/settings")).json()["form"]]
+        assert "General" in labels and "일반" not in labels
+        res = await d.client.post("/api/app/project", json={"path": str(tmp_path)})
+        assert res.status_code == 400 and "is not a git repository" in res.json()["error"]
+
+        for unknown in ("fr", None, 3):
+            res = await d.client.post("/api/app/language", json={"language": unknown})
+            assert res.status_code == 400 and res.json()["error"].startswith("This language is not supported.")
+        res = await d.client.post("/api/app/language", json={"language": "ko"})
+        assert res.json()["result"] == "화면 언어가 한국어로 변경되었습니다."
+
+
+async def test_the_page_reads_its_texts_from_the_catalog_files(tmp_path, monkeypatch):
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        for code in LANGUAGES:
+            res = await d.client.get(f"/locales/{code}.json")
+            assert res.status_code == 200 and res.headers["Content-Type"].startswith("application/json")
+            assert res.headers["Cache-Control"] == "no-cache" and res.text == catalog_text(code)
+        assert res.json()["language"]["name"] == "English"
+        for missing in ("fr", "ko.json", "KO"):
+            assert (await d.client.get(f"/locales/{missing}.json")).status_code == 404
+        assert (await d.client.get("/locales/")).status_code == 404
 
 
 async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, repo, monkeypatch):

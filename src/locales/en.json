@@ -4,6 +4,7 @@
       "claude_code_missing": "The claude program that the management agents (Director, Division, HR) use cannot be found. Install Claude Code. If it is installed but still not found, enter the program's location in 'CLI path' on the Models screen of the settings.",
       "claude_unavailable": "Claude is not ready for the management agents (Director, Division, HR). Save ANTHROPIC_API_KEY in 'API keys & tokens' of the settings. To use a Claude Code login instead of an API key, change 'Kind' of the provider anthropic to claude_code (this needs a logged-in claude program and the 'claude-code' extra).",
       "docker_missing": "'Run location' in the settings is docker, but the docker program ({{path}}) cannot be found. Install Docker or change 'Run location' to none.",
+      "port_in_use": "The dashboard cannot be opened at {{host}}:{{port}} ({{reason}}). Another adw-desktop program may be using this port. Close that program or give another port with the --port option.",
       "unexpected": "The start failed with an unexpected error ({{kind}}: {{detail}}).",
       "claude_agent_sdk_missing": "The provider kind claude_code needs claude-agent-sdk. Install the 'claude-code' extra (pip install 'agent-dynamic-workflow[claude-code]')."
     },
