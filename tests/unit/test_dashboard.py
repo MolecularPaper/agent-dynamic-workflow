@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -20,7 +21,9 @@ from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
+from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
+from tests.wording import tooltip_faults
 
 
 def _view(*envs: Envelope) -> RunView:
@@ -593,18 +596,10 @@ async def test_the_settings_form_offers_the_unattended_operation_fields(repo, tm
         assert res.status_code == 400 and "'미러 브랜치' 항목" in res.json()["error"]
 
 
-_TOOLTIP_MAX_CHARS = 120  # a tooltip is one or two short sentences
-_CHOICE_LINE = "- "  # starts a line that names one choice of the item ("- codex: ..."): no sentence of the tooltip
-
-
-def _sentences(tooltip: str) -> str:
-    """The sentences of a tooltip: what is left of it without the lines that name its choices."""
-    return "\n".join(line for line in tooltip.split("\n") if not line.startswith(_CHOICE_LINE))
-
-
 def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
     """The tooltips are written for an operator who knows nothing about the item: each item and each section of
-    the form has one, short, as full sentences, and none sends the reader to a configuration path."""
+    the form has one, a single short sentence in the polite form, and none sends the reader to a configuration
+    path."""
     sections = form_sections(AdwConfig())
     helps = {section["path"] or section["label"]: section["help"] for section in sections}
     for section in sections:
@@ -612,13 +607,18 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
             helps[field["path"]] = field["help"]
             helps.update({f"{field['path']}.*.{column['path']}": column["help"] for column in field.get("fields", [])})
     assert len(helps) > 70
-    assert [path for path, text in helps.items() if not text] == []
-    assert [path for path, text in helps.items() if len(_sentences(text)) > _TOOLTIP_MAX_CHARS] == []
+    assert {path: faults for path, text in helps.items() if (faults := tooltip_faults(text))} == {}
     dotted = [path for path in helps if "." in path]
     assert [path for path, text in helps.items() if any(other in text for other in dotted)] == []
     # the name fields say where the value itself is entered
     for path in ("messenger.discord.token_env", "models.providers.*.api_key_env"):
-        assert "이 칸이 아니라 왼쪽 메뉴 'API 키·토큰'에 입력한다." in helps[path]
+        assert helps[path].endswith("'API 키·토큰'에 입력해주세요.")
+
+
+def test_the_page_words_no_sentence_in_the_plain_form():
+    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
+    the documents (-한다, -이다)."""
+    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
 
 
 def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():

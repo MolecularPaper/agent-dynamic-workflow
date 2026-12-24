@@ -4,6 +4,7 @@ of an instruction and an answer."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -11,6 +12,7 @@ import pytest
 
 from src.dashboard.server import DashboardServer
 from src.domain.envelope import Envelope, MsgType, Usage
+from tests.browser.conftest import tooltip_faults_on
 from tests.conftest import build_runtime
 
 A, B = "r20260926-000001", "r20260926-000002"
@@ -139,6 +141,26 @@ async def test_the_cost_of_a_run_names_the_part_the_budget_leaves_out(page, live
     await page.wait_for_selector(f"#answer-form[data-run='{B}']")
     assert await page.inner_text(cost) == "$0.5000"
     assert "예산에서 제외한" not in await page.get_attribute(cost, "data-tip")
+
+
+async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, live):
+    """The run list, the head of a run and each of its tabs: a tooltip is one sentence in the polite form or
+    lines that only name facts (times, counts, a branch)."""
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.wait_for_selector(f"#answer-form[data-run='{A}']")
+    # the question asks for a budget: what the state means, then on the next line what the operator does
+    budget = "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."
+    assert await page.get_attribute(".head .meta .chip", "data-tip") == budget
+    refreshed = await page.get_attribute("[data-refresh]", "data-tip")  # the sentence, then the age on the next line
+    assert re.fullmatch(r"작업 목록을 새로고침 합니다\.\n\d+초 전에 새로고침되었습니다\.", refreshed)
+    tabs = await page.locator(".tabs [data-tab]").evaluate_all("(tabs) => tabs.map((tab) => tab.dataset.tab)")
+    assert "messages" in tabs
+    for tab in tabs:
+        await page.click(f".tabs [data-tab='{tab}']")
+        await page.wait_for_selector(f".tabs [data-tab='{tab}'].active")
+        assert await tooltip_faults_on(page) == {}
+    await page.click(".tabs [data-tab='messages']")
+    assert await page.get_attribute(".tip:has-text('2/2')", "data-tip") == "최근 메시지 2건만 표시합니다."
 
 
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
@@ -424,5 +446,5 @@ async def test_the_write_tab_says_how_the_box_helps_without_explaining_markdown(
     await _new_run_dialog(page, live)
     await page.hover("#start-instruction-write")
     await page.wait_for_selector("#tipbox:not([hidden])")
-    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성한다.\n"
-                                                "목록에서 Enter는 다음 항목을 만들고 Tab은 한 단계 들여 쓴다.")
+    assert await page.inner_text("#tipbox") == ("Markdown 서식으로 작성합니다.\n"
+                                                "- 목록에서 Enter: 다음 항목\n- 목록에서 Tab: 들여쓰기")
