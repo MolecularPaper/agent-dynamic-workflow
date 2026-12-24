@@ -69,7 +69,7 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
         "--workpath", str(_ROOT / "build/pyinstaller"),
         "--specpath", str(_ROOT / "build/pyinstaller"),
         # every ADW module (providers and handlers are imported lazily) and every packaged data file
-        # (resources/*.yaml, dashboard.html, agents/prompts/*.md)
+        # (resources/*.yaml, dashboard.html, agents/prompts/*.md, locales/*.json)
         "--collect-submodules", _PACKAGE,
         "--collect-data", _PACKAGE,
     ]
