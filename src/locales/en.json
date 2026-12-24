@@ -34,6 +34,10 @@
       "yaml": "The YAML syntax is not valid.",
       "yaml_at": "The YAML syntax is not valid near line {{line}}, column {{column}}."
     },
+    "git": {
+      "missing": "git cannot be found, or git --version does not answer. Install git {{major}}.{{minor}} or later.",
+      "too_old": "The installed git ({{version}}) is too old. ADW merges branches with git merge-tree --write-tree, which needs git {{major}}.{{minor}} or later. Upgrade git, then start again (Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && sudo apt-get update && sudo apt-get install git`)."
+    },
     "catalog": {
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
     },

@@ -34,6 +34,10 @@
       "yaml": "YAML 문법이 올바르지 않습니다.",
       "yaml_at": "{{line}}번째 줄 {{column}}번째 글자 부근의 YAML 문법이 올바르지 않습니다."
     },
+    "git": {
+      "missing": "git을 찾을 수 없거나 git --version이 응답하지 않습니다. git {{major}}.{{minor}} 이상을 설치하세요.",
+      "too_old": "설치된 git의 버전({{version}})이 낮습니다. ADW는 브랜치를 병합할 때 git merge-tree --write-tree를 사용하므로 git {{major}}.{{minor}} 이상이 필요합니다. git을 업그레이드한 뒤 다시 시작하세요(Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && sudo apt-get update && sudo apt-get install git`)."
+    },
     "catalog": {
       "shape": "{{path}}: 파일은 {{key}}: 아래에 모델을 하나씩 나열한 목록이어야 하고, 각 모델은 'id: 모델 이름'처럼 '항목: 값'을 한 줄에 하나씩 적은 묶음이어야 합니다."
     },
