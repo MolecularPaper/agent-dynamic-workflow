@@ -70,6 +70,7 @@ from src.llm.base import (
     is_retryable_status,
     pictures_of,
 )
+from src.paths import configured_cli
 
 log = logging.getLogger(__name__)
 _SERVER = "adw"
@@ -179,7 +180,8 @@ class ClaudeCodeProvider(AgentLoopProvider):
             strict_mcp_config=True,  # no MCP server but ADW's: see the module docstring
             env=dict(_SESSION_ENV),
             effort=effort,
-            cli_path=self.cli_path,
+            # the configured path as the system starts it (``~`` replaced); None leaves the search to the SDK
+            cli_path=configured_cli(self.cli_path),
             stderr=lambda line: log.debug("claude: %s", line),
         )
         usage = TokenUsage()
