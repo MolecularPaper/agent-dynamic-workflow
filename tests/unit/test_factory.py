@@ -21,6 +21,7 @@ from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.codex_provider import CodexProvider
 from src.llm.openai_compat_provider import OpenAICompatProvider
 from src.messaging.memory_transport import InMemoryMessenger
+from tests.conftest import stand_in_program
 
 
 def _config(tmp_path: Path, **providers: ProviderConfig) -> AdwConfig:
@@ -95,10 +96,11 @@ def test_the_claude_code_login_can_stand_in_for_the_anthropic_key(tmp_path):
     with pytest.raises(RuntimeError, match="claude_code"):
         build_runtime(tmp_path, InMemoryMessenger(), _config(tmp_path))
 
-    cfg = _config(tmp_path, anthropic=ProviderConfig(kind="claude_code", cli_path="/opt/claude/bin/claude"))
+    cli = stand_in_program(tmp_path / "tools", "claude")
+    cfg = _config(tmp_path, anthropic=ProviderConfig(kind="claude_code", cli_path=cli))
     providers = build_providers(cfg, load_catalog(cfg, tmp_path))
     assert isinstance(providers["anthropic"], ClaudeCodeProvider)
-    assert providers["anthropic"].cli_path == "/opt/claude/bin/claude"
+    assert providers["anthropic"].cli_path == cli
     assert build_runtime(tmp_path, InMemoryMessenger(), cfg) is not None
 
 
