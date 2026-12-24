@@ -1,5 +1,8 @@
 {
   "errors": {
+    "setup": {
+      "claude_agent_sdk_missing": "The provider kind claude_code needs claude-agent-sdk. Install the 'claude-code' extra (pip install 'agent-dynamic-workflow[claude-code]')."
+    },
     "config": {
       "positive_numbers": "Enter only numbers greater than 0.",
       "mirror_branch": "Enter a name in the form {{namespace}}name (for example {{namespace}}ledger). The name may contain letters, digits, dots, underscores and hyphens, and cannot have the form of a run id.",

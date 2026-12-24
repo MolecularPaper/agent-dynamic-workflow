@@ -1,5 +1,8 @@
 {
   "errors": {
+    "setup": {
+      "claude_agent_sdk_missing": "프로바이더 종류 claude_code에는 claude-agent-sdk가 필요합니다. 'claude-code' 추가 구성 요소를 설치하세요(pip install 'agent-dynamic-workflow[claude-code]')."
+    },
     "config": {
       "positive_numbers": "0보다 큰 숫자만 입력하세요.",
       "mirror_branch": "{{namespace}}이름 형식으로 입력하세요(예: {{namespace}}ledger). 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용하며 run id와 같은 형식의 이름은 사용할 수 없습니다.",
