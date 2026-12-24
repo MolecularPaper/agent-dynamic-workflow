@@ -31,6 +31,15 @@
     },
     "catalog": {
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
+    },
+    "secrets": {
+      "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
+      "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
+      "name_hint": "The variable name must contain one of {{hints}}. ADW protects only variables with one of these words as secrets.",
+      "empty_value": "The value is empty. Enter a value, then save.",
+      "bad_value": "The value contains a control character such as a line break, or is longer than {{limit}} characters. Copy the value again and enter it.",
+      "unreadable": "{{path}}: {{reason}} Edit or delete the file, then try again.",
+      "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
     }
   },
   "app": {
@@ -41,6 +50,14 @@
   },
   "common": {
     "save": "Save"
+  },
+  "secrets": {
+    "used_by": {
+      "provider": "Provider {{name}}",
+      "discord": "Discord bot",
+      "github": "PR creation (GitHub)",
+      "gitlab": "MR creation (GitLab)"
+    }
   },
   "actions": {
     "failed": "{{label}} failed: {{error}}",
