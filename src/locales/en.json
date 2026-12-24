@@ -5,6 +5,14 @@
       "mirror_branch": "Enter a name in the form {{namespace}}name (for example {{namespace}}ledger). The name may contain letters, digits, dots, underscores and hyphens, and cannot have the form of a run id.",
       "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file."
     },
+    "models": {
+      "pick_one": "Enter one of these: {{choices}}.",
+      "no_claude_models": "The model list has no Claude model.",
+      "unknown_kind": "unknown",
+      "management_missing": "The model entered in 'Management model' of the settings ({{model}}) is not in the model list. {{pick}} A model that is not in the list must be registered in the file at 'Extra catalog path' of the settings before it can be used.",
+      "management_not_claude": "The model entered in 'Management model' of the settings ({{model}}) is not a Claude model (provider {{provider}}, kind {{kind}}). The management agents (Director, Division, HR) use Claude models only. {{pick}}",
+      "management_no_score": "The model entered in 'Management model' of the settings ({{model}}) has no performance score (performance_score). Lower tiers are assigned only models with a lower score, so the score is required. Enter this model's performance_score in the file at 'Extra catalog path' of the settings."
+    },
     "validation": {
       "integer": "Enter a whole number.",
       "number": "Enter a number.",
