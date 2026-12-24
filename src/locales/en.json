@@ -126,6 +126,15 @@
     },
     "error": "error: {{cause}}"
   },
+  "failures": {
+    "moved": "The agent is moved to another model ({{model}}) and the message is retried.",
+    "stopped": "Retrying would give the same result, so automatic retries were stopped. Choose an action under 'Action needed' on the dashboard.",
+    "retry": "The message stays pending and is retried automatically after a while.",
+    "resume": "The message stays pending and can be retried with the `/adw resume` command.",
+    "partial": "The unfinished work was submitted to the Leader.",
+    "gave_up": "It failed after several attempts, so automatic retries were stopped. Redeliver it from the dashboard or retry with the `/adw resume` command.",
+    "summary": "{{agent}} could not handle the {{type}} message. {{title}}. {{cause}} {{told}}"
+  },
   "common": {
     "save": "Save"
   },
