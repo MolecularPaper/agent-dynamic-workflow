@@ -27,7 +27,8 @@ from src.llm.base import (
     UsageLimitError,
 )
 from src.llm.catalog import ModelCatalog, ModelInfo
-from src.llm.codex_app_server import AppServerClosed, AppServerError, ServerMessage
+from src.llm.cli_process import CliProcessClosed
+from src.llm.codex_app_server import AppServerError, ServerMessage
 from src.llm.codex_provider import CodexProvider
 
 CHATGPT = {"account": {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True}
@@ -114,7 +115,7 @@ class FakeServer:
 
     async def receive(self) -> ServerMessage:
         if not self._arriving:
-            raise AppServerClosed("codex app-server stopped (it closed its output)")
+            raise CliProcessClosed("codex app-server stopped (it closed its output)")
         return self._arriving.popleft()
 
     async def aclose(self) -> None:
@@ -325,7 +326,7 @@ async def test_the_plan_limit_is_a_usage_limit_with_the_reset_of_the_exhausted_w
     assert raised.value.resets_at == 1798500000.0  # the limit lasts until the later reset
 
 
-@pytest.mark.parametrize("limits", [None, AppServerClosed("gone"), {"rateLimits": {"primary": None}},
+@pytest.mark.parametrize("limits", [None, CliProcessClosed("gone"), {"rateLimits": {"primary": None}},
                                     {"rateLimits": {"primary": {"usedPercent": 30, "resetsAt": 1798070000}}}])
 async def test_a_plan_limit_whose_reset_cannot_be_read_names_no_time(limits):
     server = FakeServer([ended("failed", "usageLimitExceeded")], limits=limits)
@@ -345,7 +346,7 @@ async def test_a_result_accepted_before_the_turn_failed_or_the_session_broke_is_
 
 async def test_a_session_that_breaks_outside_the_model_is_retried_with_its_spend():
     server = FakeServer([call(0, "read_file", {"path": "a"}), usage(50, 0, 5)])
-    with pytest.raises(TransientLLMError, match="codex session failed .AppServerClosed.") as raised:
+    with pytest.raises(TransientLLMError, match="codex session failed .CliProcessClosed.") as raised:
         await run(server)
     assert raised.value.usage == TokenUsage(50, 5, 0, 0) and server.closed == 1
 
@@ -407,7 +408,7 @@ async def test_the_models_of_the_cli_are_listed_page_by_page():
     assert server.sent("model/list") == [{}, {"cursor": "next"}] and server.closed == 1
     assert server.sent("thread/start") == []  # listing starts no thread
 
-    broken = FakeServer(models=AppServerClosed("the Codex CLI could not be started (codex)"))
+    broken = FakeServer(models=CliProcessClosed("codex app-server could not be started (codex)"))
     with pytest.raises(LLMError, match="could not list its models"):
         await CodexProvider(connect=broken.connect).list_models()
 

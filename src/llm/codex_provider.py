@@ -40,13 +40,14 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from importlib import metadata
 from typing import Any
 
 from src.llm.base import (
     INVALID_JSON,
+    MAX_NUDGES,
     REJECTED_CREDENTIAL_STATUSES,
     SCOPE_MODEL,
+    SUBMIT_NUDGE,
     AgentLoopOutcome,
     AgentLoopProvider,
     LLMError,
@@ -60,8 +61,10 @@ from src.llm.base import (
     is_retryable_status,
     pictures_of,
 )
-from src.llm.codex_app_server import AppServerClosed, AppServerConnection, AppServerError, open_app_server
+from src.llm.cli_process import CliProcessClosed
+from src.llm.codex_app_server import AppServerConnection, AppServerError, open_app_server
 from src.paths import CODEX_COMMAND, codex_cli
+from src.version import package_version
 
 log = logging.getLogger(__name__)
 
@@ -69,12 +72,8 @@ Connect = Callable[[str], Awaitable[AppServerConnection]]
 
 _CLIENT_NAME = "adw"
 _CLIENT_TITLE = "ADW"
-_DISTRIBUTION = "agent-dynamic-workflow"  # the installed package whose version the client reports
-_UNKNOWN_VERSION = "0"  # reported where the package metadata is not installed (a bundled executable)
-_NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
-_MAX_NUDGES = 2
 # The isolation requires developer instructions besides the base instructions (ADW's system prompt).
-_DEVELOPER_INSTRUCTIONS = "Work only with the tools you are given. " + _NUDGE
+_DEVELOPER_INSTRUCTIONS = "Work only with the tools you are given. " + SUBMIT_NUDGE
 _SANDBOX = "read-only"
 _APPROVAL_POLICY = "never"
 _CONFIG = {"features": {"unbounded_connection_retries": False}}  # see the module docstring
@@ -100,13 +99,6 @@ _REJECTED = frozenset({"unauthorized", "apiKeySpendLimitExceeded", "projectSpend
                        "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded"})
 _OVERLOADS = frozenset({"rateLimitExceeded", "serverOverloaded", "internalServerError"})
 _HTTP_STATUS = "httpStatusCode"  # member of the values that describe a failed connection to the model API
-
-
-def _client_version() -> str:
-    try:
-        return metadata.version(_DISTRIBUTION)
-    except metadata.PackageNotFoundError:
-        return _UNKNOWN_VERSION
 
 
 def _usage(total: dict[str, Any]) -> TokenUsage:
@@ -243,7 +235,7 @@ class CodexProvider(AgentLoopProvider):
         connection = await self._connect(codex_cli(self.cli_path) or CODEX_COMMAND)
         try:
             await connection.request("initialize", {
-                "clientInfo": {"name": _CLIENT_NAME, "title": _CLIENT_TITLE, "version": _client_version()},
+                "clientInfo": {"name": _CLIENT_NAME, "title": _CLIENT_TITLE, "version": package_version()},
                 "capabilities": {"experimentalApi": True}})
             await connection.notify("initialized")
             yield connection
@@ -270,7 +262,7 @@ class CodexProvider(AgentLoopProvider):
         used up. None when the server does not say."""
         try:
             limits = (await connection.request("account/rateLimits/read")).get("rateLimits")
-        except (AppServerError, AppServerClosed) as exc:
+        except (AppServerError, CliProcessClosed) as exc:
             log.debug("the Codex rate limits could not be read: %s", exc)
             return None
         windows = [limits.get(name) for name in ("primary", "secondary")] if isinstance(limits, dict) else []
@@ -287,7 +279,7 @@ class CodexProvider(AgentLoopProvider):
                 thread = _Thread(connection, handlers, max_turns)
                 await thread.start(system)
                 message = prompt
-                for _ in range(1 + _MAX_NUDGES):
+                for _ in range(1 + MAX_NUDGES):
                     try:
                         turn = await thread.turn(message, model, effort)
                     finally:
@@ -304,7 +296,7 @@ class CodexProvider(AgentLoopProvider):
                         raise _turn_error(error, usage)
                     if turn.get("status") != _TURN_OK:
                         raise LLMError(f"codex ended the turn as {turn.get('status')!r}", usage=usage)
-                    message = _NUDGE
+                    message = SUBMIT_NUDGE
         except (LLMError, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - the session broke outside the model: see the module docstring
@@ -326,5 +318,5 @@ class CodexProvider(AgentLoopProvider):
                     cursor = page.get("nextCursor")
                     if not cursor:
                         return ids
-        except (AppServerError, AppServerClosed) as exc:
+        except (AppServerError, CliProcessClosed) as exc:
             raise LLMError(f"codex could not list its models: {exc}") from exc

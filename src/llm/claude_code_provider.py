@@ -54,8 +54,10 @@ from typing import Any
 
 from src.errors import SetupError
 from src.llm.base import (
+    MAX_NUDGES,
     REJECTED_CREDENTIAL_STATUSES,
     STOP_REFUSAL,
+    SUBMIT_NUDGE,
     AgentLoopOutcome,
     AgentLoopProvider,
     LLMError,
@@ -73,8 +75,6 @@ log = logging.getLogger(__name__)
 _SERVER = "adw"
 _SESSION_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}  # the account's connectors stay out of the agents' sessions
 _SKIP_VERSION_CHECK = "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"
-_NUDGE = "Finish this turn by calling the `submit` tool with the required fields."
-_MAX_NUDGES = 2
 _TOOL_PREFIX = f"mcp__{_SERVER}__"  # Claude Code's name for a tool of the ADW MCP server starts with it
 _FOREIGN_TOOLS_NAMED = 6  # how many foreign tools a warning lists by name
 _INIT_SUBTYPE = "init"  # the first system message of a session, which lists its tools
@@ -114,11 +114,6 @@ def api_key_source(message: Any) -> str | None:
     data = _init_data(message)
     source = str(data.get(_KEY_SOURCE) or "") if data is not None else ""
     return source if source and source not in _LOGIN_SOURCES else None
-
-
-def _add(a: TokenUsage, b: TokenUsage) -> TokenUsage:
-    return TokenUsage(a.input_tokens + b.input_tokens, a.output_tokens + b.output_tokens,
-                      a.cache_write_tokens + b.cache_write_tokens, a.cache_read_tokens + b.cache_read_tokens)
 
 
 class ClaudeCodeProvider(AgentLoopProvider):
@@ -192,7 +187,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
         try:
             async with sdk.ClaudeSDKClient(options=options) as client:
                 message = prompt
-                for _ in range(1 + _MAX_NUDGES):
+                for _ in range(1 + MAX_NUDGES):
                     await client.query(message)
                     limit_reset: float | None = None
                     limited = False
@@ -206,7 +201,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
                             self._warn_foreign(foreign_tools(m))
                             self._note_credential(m)
                     if result is not None:
-                        usage = _add(usage, _usage(result.usage))  # usage is per query
+                        usage = usage + _usage(result.usage)  # usage is per query
                         if result.total_cost_usd is not None:
                             usd = result.total_cost_usd  # cost is cumulative over the client session
                     failed = result is None or result.is_error
@@ -222,7 +217,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
                         raise _result_error(result, usage, usd)
                     if done():
                         break
-                    message = _NUDGE
+                    message = SUBMIT_NUDGE
         except (LLMError, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - the session broke outside the model: see the module docstring
