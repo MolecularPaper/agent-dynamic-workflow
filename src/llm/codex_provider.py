@@ -60,7 +60,8 @@ from src.llm.base import (
     is_retryable_status,
     pictures_of,
 )
-from src.llm.codex_app_server import AppServerClosed, AppServerConnection, AppServerError, open_app_server
+from src.llm.cli_process import CliProcessClosed
+from src.llm.codex_app_server import AppServerConnection, AppServerError, open_app_server
 from src.paths import CODEX_COMMAND, codex_cli
 
 log = logging.getLogger(__name__)
@@ -270,7 +271,7 @@ class CodexProvider(AgentLoopProvider):
         used up. None when the server does not say."""
         try:
             limits = (await connection.request("account/rateLimits/read")).get("rateLimits")
-        except (AppServerError, AppServerClosed) as exc:
+        except (AppServerError, CliProcessClosed) as exc:
             log.debug("the Codex rate limits could not be read: %s", exc)
             return None
         windows = [limits.get(name) for name in ("primary", "secondary")] if isinstance(limits, dict) else []
@@ -326,5 +327,5 @@ class CodexProvider(AgentLoopProvider):
                     cursor = page.get("nextCursor")
                     if not cursor:
                         return ids
-        except (AppServerError, AppServerClosed) as exc:
+        except (AppServerError, CliProcessClosed) as exc:
             raise LLMError(f"codex could not list its models: {exc}") from exc
