@@ -31,6 +31,14 @@ PROGRAM = textwrap.dedent("""
         time.sleep(60)
 """)
 
+# Ends at once and leaves a process behind that keeps the error output open for a while.
+HEIR = textwrap.dedent("""
+    import subprocess, sys
+
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+""")
+
 
 async def start(tmp_path, *args: str) -> CliProcess:
     return await start_cli_process("the tool", (sys.executable, "-c", PROGRAM, *args), tmp_path)
@@ -79,6 +87,16 @@ async def test_closing_terminates_a_process_that_stays_and_kill_ends_it_at_once(
     with pytest.raises(CliProcessClosed):
         await process.read()
 
+
+async def test_a_process_is_ended_twice_while_its_error_output_stays_open(tmp_path, monkeypatch):
+    """A session is closed after a failed prompt and ended again when the turn is left. The first end stops the
+    reader of an error output that never ended; the second must not raise for that."""
+    monkeypatch.setattr(cli_process, "_STDERR_GRACE", 0.05)
+    process = await start_cli_process("the tool", (sys.executable, "-c", HEIR), tmp_path)
+    await process.aclose()
+    await process.kill()
+    await process.aclose()
+    assert process.returncode == 0
 
 async def test_a_program_that_cannot_be_started_is_a_closed_process(tmp_path):
     with pytest.raises(CliProcessClosed, match=r"the tool could not be started \(.*no-such-program\)"):
