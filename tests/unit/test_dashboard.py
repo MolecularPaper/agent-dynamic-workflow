@@ -626,9 +626,11 @@ def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
 def test_the_key_variable_name_is_checked_only_for_the_kinds_that_read_a_key():
     unused = "not a variable name"
     logins = {"anthropic": {"kind": "claude_code", "api_key_env": unused},
-              "codex": {"kind": "codex", "api_key_env": unused}}
+              "codex": {"kind": "codex", "api_key_env": unused},
+              "antigravity": {"kind": "antigravity", "api_key_env": unused}}
     cfg = validate_config({"models": {"providers": logins}})  # a CLI login reads no key: the name is not checked
     assert cfg.models.providers["codex"].kind == "codex"
+    assert cfg.models.providers["antigravity"].kind == "antigravity"
     keyed = {"local": {"kind": "openai_compat", "api_key_env": unused, "base_url": "http://localhost:1/v1"}}
     with pytest.raises(ConfigInvalid) as refused:
         validate_config({"models": {"providers": keyed}})
