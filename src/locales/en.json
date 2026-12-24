@@ -19,6 +19,12 @@
       "management_not_claude": "The model entered in 'Management model' of the settings ({{model}}) is not a Claude model (provider {{provider}}, kind {{kind}}). The management agents (Director, Division, HR) use Claude models only. {{pick}}",
       "management_no_score": "The model entered in 'Management model' of the settings ({{model}}) has no performance score (performance_score). Lower tiers are assigned only models with a lower score, so the score is required. Enter this model's performance_score in the file at 'Extra catalog path' of the settings."
     },
+    "api": {
+      "not_loopback": "The dashboard can be opened only on this PC. Open it with an address that starts with http://127.0.0.1 or http://localhost.",
+      "cross_site": "The request came from another site, so it was not handled (Sec-Fetch-Site: {{site}}).",
+      "not_json": "The content of an action request must be JSON (Content-Type: application/json).",
+      "runtime_stopped": "The runtime is not running. Open a project and start the runtime, then try again."
+    },
     "validation": {
       "integer": "Enter a whole number.",
       "number": "Enter a number.",

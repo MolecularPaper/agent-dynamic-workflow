@@ -19,6 +19,12 @@
       "management_not_claude": "설정의 'Management 모델'에 적은 모델({{model}})은 Claude 모델이 아닙니다(프로바이더 {{provider}}, 종류 {{kind}}). 관리 역할 에이전트(Director, Division, HR)는 Claude 모델만 사용합니다. {{pick}}",
       "management_no_score": "설정의 'Management 모델'에 적은 모델({{model}})에 성능 점수(performance_score)가 없습니다. 하위 계층에는 이 점수보다 낮은 모델만 배정하므로 점수가 필요합니다. 설정의 '추가 카탈로그 경로'에 있는 파일에 이 모델의 performance_score를 적으세요."
     },
+    "api": {
+      "not_loopback": "대시보드는 이 PC에서만 열 수 있습니다. http://127.0.0.1 또는 http://localhost로 시작하는 주소로 여세요.",
+      "cross_site": "다른 사이트에서 보낸 요청이어서 처리하지 않았습니다(Sec-Fetch-Site: {{site}}).",
+      "not_json": "조작 요청의 내용은 JSON 형식이어야 합니다(Content-Type: application/json).",
+      "runtime_stopped": "런타임이 실행 중이 아닙니다. 프로젝트를 열고 런타임을 시작한 뒤 다시 시도하세요."
+    },
     "validation": {
       "integer": "정수를 입력하세요.",
       "number": "숫자를 입력하세요.",
