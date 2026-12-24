@@ -56,7 +56,9 @@
       "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
     },
     "messenger": {
-      "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}."
+      "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
+      "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
+      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen."
     },
     "secrets": {
       "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
