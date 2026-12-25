@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from src.dashboard.context import DashboardContext
@@ -30,6 +31,26 @@ def test_hidden_runs_are_kept_in_a_file_of_the_adw_directory_named_like_the_proj
     hidden.unhide("r1")
     hidden.unhide("r9")  # a run that is not hidden changes nothing
     assert hidden.ids() == {"r2"} and list(path.parent.iterdir()) == [path]  # no temporary file is left
+
+
+def test_two_dashboards_that_write_at_the_same_moment_leave_a_whole_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    project = tmp_path / "demo"
+    first, second = _hidden(project), _hidden(project)  # serve mode and observe mode of one project
+    replace, moved = os.replace, []
+
+    def replace_after_the_other_dashboard(source, target):
+        moved.append(source)
+        if len(moved) == 1:  # the second dashboard writes between the first one's write and its move
+            second.hide("r2")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_after_the_other_dashboard)
+    first.hide("r1")
+    path = hidden_runs_path(project)
+    assert len(set(moved)) == 2  # each write has a temporary file of its own
+    assert json.loads(path.read_text(encoding="utf-8")) == ["r1"]  # whole: the list moved last stands
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_a_file_that_cannot_be_read_hides_nothing(tmp_path, monkeypatch, caplog):
