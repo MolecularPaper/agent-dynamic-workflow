@@ -11,6 +11,7 @@ from src.domain.envelope import MsgType, Verdict
 from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
 from src.gitops.service import GitService
+from src.i18n import t
 from src.messaging.memory_transport import InMemoryMessenger
 from tests.conftest import RUN_TIMEOUT, ColdCacheMessenger, build_runtime, sh
 from tests.integration.scenario import CALC_RESOLVED, Scenario
@@ -299,7 +300,7 @@ async def test_slash_commands_load_history_after_a_restart(repo):
     rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
     run = await rt.start_run("main", "Build a calculator")
     await rt.send(run, MsgType.QUESTION, "director", "user", summary="Budget reached", payload={"kind": "budget"})
-    assert await rt.answer(None, "go on", budget_usd=5) == f"answer recorded for run `{run}`"
+    assert await rt.answer(None, "go on", budget_usd=5) == t("commands.answer_recorded", run=run)
     assert "Build a calculator" in await rt.status(run)
     view = RunView(await messenger.history(run))
     assert view.approved_budget_increase() == 5
@@ -343,7 +344,7 @@ async def test_runless_answer_only_fetches_the_newest_run(repo):
     rt, _, provider, pr = build_runtime(repo, Scenario(), messenger=messenger)
     for run in ("r1", "r2", "r3"):
         await rt.send(run, MsgType.DIRECTIVE, "user", "director", payload={"instruction": "x"})
-    assert "latest run" in await rt.answer(None, "hello")
+    assert await rt.answer(None, "hello") == t("commands.no_open_question_latest", run="r3")
     assert messenger.loaded == ["r3"]
 
 
@@ -363,7 +364,7 @@ async def test_messages_of_a_run_started_before_this_process_load_its_history_on
     await asyncio.gather(rt._process(stored), rt._ensure_loaded("r1"), rt._ensure_loaded("r1"))
     assert seen == [True] and messenger.loaded == ["r1"]  # handled with full history, fetched once
     rt.handlers["director"] = Probe()  # keep the re-dispatched DIRECTIVE from starting a real run
-    assert "re-dispatched" in await rt.resume_command("r1")
+    assert await rt.resume_command("r1") == t("commands.resumed", count=1, run="r1")
     await rt.idle()
     await rt.stop()
 
@@ -393,7 +394,8 @@ async def test_the_dashboard_reports_a_finished_run(repo):
         assert detail["branches"] and not any(b["worktree"] for b in detail["branches"])  # released at the end
 
         res = await client.post(f"/api/runs/{run}/resume", json={})
-        assert res.status_code == 200 and "re-dispatched 0" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t(
+            "commands.resumed_but", count=0, run=run, reason=t("commands.wait.finished"))
     await server.stop()
     await rt.stop()
 

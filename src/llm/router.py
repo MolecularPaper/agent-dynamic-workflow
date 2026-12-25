@@ -23,6 +23,7 @@ from src.domain.address import (
 )
 from src.domain.org import Department, ModelRequirement, OrgRegistry
 from src.errors import SetupError
+from src.i18n import t
 from src.llm.base import ANTHROPIC_PROVIDER, KIND_ANTHROPIC, KIND_CLAUDE_CODE
 from src.llm.catalog import GENERAL_DOMAIN, ModelCatalog, ModelInfo
 from src.llm.fake_provider import FAKE_PROVIDER
@@ -35,7 +36,6 @@ _QUALITY_FLOOR = {"low": 0.0, "medium": 60.0, "high": 75.0}
 _BALANCED_EXPONENT = {"high": 2.0}
 _CHAIN_LENGTH = 3  # models a selection keeps: the chosen one and its fallbacks
 _PROVIDER_BLOCK = "provider:"  # prefix of the ``blocked`` key that takes a whole provider out of the routing
-_EXTRA_CATALOG = "설정의 '추가 카탈로그 경로'에 있는 파일"  # the operator's catalog file, as the settings screen names it
 
 
 class NoEligibleModel(ValueError):
@@ -70,21 +70,19 @@ class ModelRouter:
         # the models the setting accepts, named in the message so the operator can pick one
         choices = ", ".join(m.id for m in catalog.all()
                             if kind_of(m.provider) in _CLAUDE_KINDS and m.performance_score is not None)
-        named = f"설정의 'Management 모델'에 적은 모델({management_model})"
-        pick = f"다음 가운데 하나를 적으세요: {choices}." if choices else "모델 목록에 Claude 모델이 없습니다."
+        pick = t("errors.models.pick_one", choices=choices) if choices else t("errors.models.no_claude_models")
         try:
             info = catalog.get(management_model)
         except KeyError as exc:
-            raise SetupError(f"{named}이 모델 목록에 없습니다. {pick} 목록에 없는 모델은 {_EXTRA_CATALOG}에 등록해야 "
-                             "사용할 수 있습니다.", problem=MANAGEMENT_MODEL_INVALID) from exc
+            raise SetupError(t("errors.models.management_missing", model=management_model, pick=pick),
+                             problem=MANAGEMENT_MODEL_INVALID) from exc
         kind = kind_of(info.provider)
         if kind not in _CLAUDE_KINDS and FAKE_PROVIDER not in available_providers:
-            raise SetupError(f"{named}은 Claude 모델이 아닙니다(프로바이더 {info.provider}, 종류 {kind or '알 수 없음'}). "
-                             f"관리 역할 에이전트(Director, Division, HR)는 Claude 모델만 사용합니다. {pick}",
+            raise SetupError(t("errors.models.management_not_claude", model=management_model, provider=info.provider,
+                               kind=kind or t("errors.models.unknown_kind"), pick=pick),
                              problem=MANAGEMENT_MODEL_INVALID)
         if info.performance_score is None:
-            raise SetupError(f"{named}에 성능 점수(performance_score)가 없습니다. 하위 계층에는 이 점수보다 낮은 모델만 "
-                             f"배정하므로 점수가 필요합니다. {_EXTRA_CATALOG}에 이 모델의 performance_score를 적으세요.",
+            raise SetupError(t("errors.models.management_no_score", model=management_model),
                              problem=MANAGEMENT_MODEL_INVALID)
 
     # ------------------------------------------------------------------ blocks
@@ -129,7 +127,7 @@ class ModelRouter:
             acting = org.is_single_department_division(dept.division)
             if not acting:
                 # the new Manager model must still rank above every agent of its teams
-                scores = [self.catalog.score(a.model) for t in dept.teams for a in [t.leader, *t.workers]
+                scores = [self.catalog.score(a.model) for team in dept.teams for a in [team.leader, *team.workers]
                           if a.model and self.catalog.has(a.model)]
                 move(manager_address(dept.id), dept.manager, mgmt_score, above=max(scores) if scores else None)
             move(planner_address(dept.id), dept.planner, mgmt_score)

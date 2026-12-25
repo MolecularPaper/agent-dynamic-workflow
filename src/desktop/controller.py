@@ -3,8 +3,8 @@ and the operations the dashboard's app panel offers (choose a project, start or 
 
 The controller builds the runtime with ``init_project``, ``build_messenger`` and ``build_app``, the code
 paths of every ADW process, so a project set up in the app holds nothing but the files in its ``.adw``
-directory. The controller's only file is ``$ADW_HOME/desktop.json`` (the last project and whether to start the
-runtime at launch).
+directory. The controller's only file is ``$ADW_HOME/desktop.json`` (the last project, whether to start the
+runtime at launch, and the language of the program).
 """
 
 from __future__ import annotations
@@ -20,9 +20,11 @@ from typing import Any
 
 from src.config import CONFIG_PATH, AdwConfig
 from src.desktop.remedies import Remedies
+from src.desktop.system_locale import system_locales
 from src.diagnosis import AT_CHECK, AT_START, describe_unnamed, diagnose
 from src.errors import SetupError
 from src.explain import explain_read_failure
+from src.i18n import LANGUAGES, language, language_for, languages, set_language, t
 from src.llm.optional import installed_sdks
 from src.paths import adw_home
 from src.preflight import login_warning, start_errors
@@ -39,7 +41,8 @@ _STARTING = "starting"
 RUNNING = "running"
 _STOPPING = "stopping"
 _ERROR = "error"
-_UNEXPECTED = "예상하지 못한 오류로 시작하지 못했습니다({kind}: {detail})."  # a start failure that is not a SetupError
+_UNEXPECTED = "errors.setup.unexpected"  # a start failure that is not a SetupError
+WINDOW_TITLE = "app.title"  # the title of the application's window
 
 
 def _directory(path: Path) -> Path:
@@ -47,9 +50,9 @@ def _directory(path: Path) -> Path:
     try:
         found = path.is_dir()
     except OSError as exc:  # below a folder this user may not enter: only "not found" is answered False
-        raise ValueError(f"폴더를 확인할 수 없습니다({path}). {explain_read_failure(exc)}") from exc
+        raise ValueError(t("errors.folder.unreadable", path=path, reason=explain_read_failure(exc))) from exc
     if not found:
-        raise ValueError(f"폴더가 없거나 폴더가 아닌 경로입니다({path}). 경로를 확인하세요.")
+        raise ValueError(t("errors.folder.missing", path=path))
     return path.resolve()
 
 
@@ -67,6 +70,7 @@ class AppController:
         self.project: Path | None = None
         self.auto_start = True
         self.mode = SERVE
+        self._language: str | None = None  # the language the operator chose; None: the language of this computer
         self.server: Any = None  # DashboardServer, attached by the app
         self.window: Any = None  # pywebview window, for the native folder dialog
         self.runtime: Any = None
@@ -93,24 +97,45 @@ class AppController:
         self.optional_sdks = installed_sdks()
 
     # ------------------------------------------------------------------ persistence
-    def load_state(self) -> None:
+    def _saved_state(self) -> dict[str, Any]:
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return
-        if isinstance(data, dict):
-            project = data.get("project")
-            if isinstance(project, str) and is_git_root(Path(project)):
-                self.project = Path(project)
-            self.auto_start = bool(data.get("auto_start", True))
-            if data.get("mode") in _MODES:
-                self.mode = data["mode"]
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def load_state(self) -> None:
+        data = self._saved_state()
+        project = data.get("project")
+        if isinstance(project, str) and is_git_root(Path(project)):
+            self.project = Path(project)
+        self.auto_start = bool(data.get("auto_start", True))
+        if data.get("mode") in _MODES:
+            self.mode = data["mode"]
+        # Until the operator has chosen a language the program speaks the language of this computer, and English
+        # on a computer whose language has no texts.
+        saved = data.get("language")
+        self._language = saved if saved in LANGUAGES else None
+        set_language(self._language or language_for(system_locales()))
 
     def save_state(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps({"project": str(self.project) if self.project else None,
-                                               "auto_start": self.auto_start, "mode": self.mode}, indent=1),
+                                               "auto_start": self.auto_start, "mode": self.mode,
+                                               "language": self._language}, indent=1),
                                    encoding="utf-8")
+
+    async def change_language(self, code: object) -> dict[str, Any]:
+        """Show every text in the language ``code`` from now on and keep the choice for the next launch. A text
+        produced before (the problems of the last start) stays in the language it was produced in."""
+        if code not in LANGUAGES:
+            raise ValueError(t("errors.api.unknown_language"))
+        self._language = str(code)
+        set_language(self._language)
+        self.save_state()
+        if self.window is not None:  # the toolkit changes the title on its own thread: do not hold the loop for it
+            await asyncio.get_running_loop().run_in_executor(None, self.window.set_title, t(WINDOW_TITLE))
+        return self.status()
 
     # ------------------------------------------------------------------ status
     def status(self) -> dict[str, Any]:
@@ -125,6 +150,7 @@ class AppController:
                 cfg_ok, cfg_error = False, str(exc)
         return {
             "desktop": True,
+            "language": language(), "languages": languages(),
             "project": str(self.project) if self.project else None,
             "config_exists": config_exists, "config_ok": cfg_ok, "config_error": cfg_error,
             "created": self.created,
@@ -153,8 +179,7 @@ class AppController:
     async def open_project(self, path: str) -> dict[str, Any]:
         root = _directory(Path(path).expanduser())
         if not is_git_root(root):
-            raise ValueError(f"git 저장소가 아닌 폴더입니다({root}). 이 폴더에 .git이 없습니다. 터미널에서 이 폴더로 "
-                             "이동하여 git init을 실행한 뒤 다시 여세요.")
+            raise ValueError(t("errors.folder.not_git", path=root))
         if self.runtime is not None or self.state == _STARTING:
             await self.stop_runtime()
         await self._drop_kept()
@@ -183,10 +208,10 @@ class AppController:
         failed (the Discord login alone can take many seconds)."""
         if mode is not None:
             if mode not in _MODES:
-                raise ValueError(f"실행 방식은 {', '.join(_MODES)} 가운데 하나여야 합니다.")
+                raise ValueError(t("errors.api.bad_mode", modes=", ".join(_MODES)))
             self.mode = mode
         if self.project is None:
-            raise ValueError("프로젝트를 먼저 여세요.")
+            raise ValueError(t("errors.api.open_project_first"))
         async with self._lock:
             if self.runtime is not None or self.state == _STARTING:
                 return self.status()
@@ -244,7 +269,7 @@ class AppController:
 
     def _failed(self, errors: list[Exception]) -> None:
         """Record why the start ended: every error as a problem of the page, their texts as ``error``."""
-        texts = [str(exc) if isinstance(exc, SetupError) else _UNEXPECTED.format(kind=type(exc).__name__, detail=exc)
+        texts = [str(exc) if isinstance(exc, SetupError) else t(_UNEXPECTED, kind=type(exc).__name__, detail=exc)
                  for exc in errors]
         self.state, self.error = _ERROR, " ".join(texts)
         self.problems = [{**self._shown(exc, text, AT_START), "blocking": True}
@@ -342,7 +367,7 @@ class AppController:
         try:
             children = sorted(base.iterdir(), key=lambda p: p.name.lower())
         except OSError as exc:
-            raise ValueError(f"폴더의 내용을 읽을 수 없습니다({base}). {explain_read_failure(exc)}") from exc
+            raise ValueError(t("errors.folder.unlistable", path=base, reason=explain_read_failure(exc))) from exc
         for child in children:
             try:
                 listed = not child.name.startswith(".") and child.is_dir()

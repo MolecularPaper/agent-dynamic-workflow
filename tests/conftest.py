@@ -9,6 +9,7 @@ import pytest
 from src.agents.executor import AgentExecutor
 from src.config import AdwConfig, ProviderConfig
 from src.gitops.service import GitService
+from src.i18n import DEFAULT_LANGUAGE, set_language
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.fake_provider import FakeProvider
 from src.llm.router import ModelRouter
@@ -51,6 +52,19 @@ def stand_in_program(directory: Path, name: str) -> str:
     path.write_bytes(b"")
     path.chmod(0o755)
     return str(path)
+
+
+_TEST_LOCALE = "ko_KR.UTF-8"  # the locale of the computer every test runs on, as the controller reads it
+
+
+@pytest.fixture(autouse=True)
+def korean_texts(monkeypatch: pytest.MonkeyPatch):
+    """Every test reads the Korean texts, whatever language the host computer has: the tests compare the texts
+    ADW shows with Korean sentences. A controller that loads its state finds a Korean computer."""
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: [_TEST_LOCALE])
+    set_language("ko")
+    yield
+    set_language(DEFAULT_LANGUAGE)
 
 
 @pytest.fixture

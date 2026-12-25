@@ -36,6 +36,7 @@ from src.config import (
 )
 from src.errors import SetupError
 from src.explain import explain_read_failure
+from src.i18n import t
 from src.llm.base import CLI_LOGIN_KINDS
 from src.paths import adw_home
 from src.secret_names import SECRET_HINTS, is_scrubbed
@@ -50,7 +51,6 @@ _SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # scrubbed_env strips from the environment of Worker commands and docker, so a value stored here never reaches
 # them. It also keeps the configuration (which the dashboard can edit) from naming PATH, LD_PRELOAD, PYTHONPATH, ...
 _MAX_VALUE_CHARS = 4096
-_REPAIR = "파일을 수정하거나 삭제한 뒤 다시 시도하세요."  # what to do about a secrets file that cannot be read
 _HINT_MIN_CHARS = 12  # shorter values get no hint: the tail would be most of the value
 
 
@@ -78,10 +78,10 @@ def redact(text: str, environ: MutableMapping[str, str] | None = None) -> str:
 
 
 # What reads a secret, as the secrets screen names it in the tooltip of the variable
-_USED_BY_PROVIDER = "프로바이더 {name}"
-_USED_BY_DISCORD = "Discord 봇"
-_USED_BY_GITHUB = "PR 생성(GitHub)"
-_USED_BY_GITLAB = "MR 생성(GitLab)"
+_USED_BY_PROVIDER = "secrets.used_by.provider"
+_USED_BY_DISCORD = "secrets.used_by.discord"
+_USED_BY_GITHUB = "secrets.used_by.github"
+_USED_BY_GITLAB = "secrets.used_by.gitlab"
 
 
 def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
@@ -90,16 +90,16 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
     uses: dict[str, list[str]] = {}
     for name, provider in cfg.models.providers.items():
         if provider.api_key_env and provider.kind not in CLI_LOGIN_KINDS:
-            uses.setdefault(provider.api_key_env, []).append(_USED_BY_PROVIDER.format(name=name))
+            uses.setdefault(provider.api_key_env, []).append(t(_USED_BY_PROVIDER, name=name))
     if cfg.messenger.type == MESSENGER_DISCORD:
-        uses.setdefault(cfg.messenger.discord.token_env, []).append(_USED_BY_DISCORD)
+        uses.setdefault(cfg.messenger.discord.token_env, []).append(t(_USED_BY_DISCORD))
     # Names the store would refuse anyway (a provider whose api_key_env is PATH) are not offered.
     uses = {n: u for n, u in uses.items() if _SECRET_NAME.fullmatch(n) and any(h in n for h in SECRET_HINTS)}
     if cfg.git.create_pr:
         if cfg.git.hosting in ("auto", "github"):
-            uses.setdefault(GITHUB_TOKEN_ENV, []).append(_USED_BY_GITHUB)
+            uses.setdefault(GITHUB_TOKEN_ENV, []).append(t(_USED_BY_GITHUB))
         if cfg.git.hosting in ("auto", "gitlab"):
-            uses.setdefault(GITLAB_TOKEN_ENV, []).append(_USED_BY_GITLAB)
+            uses.setdefault(GITLAB_TOKEN_ENV, []).append(t(_USED_BY_GITLAB))
     return uses
 
 
@@ -140,9 +140,9 @@ class SecretStore:
             raw = yaml.load(text, Loader=yaml.BaseLoader) or {}  # noqa: S506 - BaseLoader builds no objects
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # a hand-edited file saved as cp949, too
             # the reason without the parser's excerpt of the file: the excerpt is a line of secrets
-            raise SetupError(f"{self.path}: {explain_read_failure(exc)} {_REPAIR}") from exc
+            raise SetupError(t("errors.secrets.unreadable", path=self.path, reason=explain_read_failure(exc))) from exc
         if not isinstance(data, dict):
-            raise SetupError(f"{self.path}: 파일의 내용이 '이름: 값' 형식의 목록이 아닙니다. {_REPAIR}")
+            raise SetupError(t("errors.secrets.not_a_mapping", path=self.path))
         values: dict[str, str] = {}
         kept: dict[str, Any] = {}
         problems: list[str] = []
@@ -156,9 +156,7 @@ class SecretStore:
                             "next written", self.path, key)
                 continue
             if not isinstance(value, str):
-                problem = (f"{key}: 값이 따옴표로 감싸여 있지 않아 글자가 아닌 형식({type(value).__name__})으로 읽혔습니다. "
-                           f"이 값은 파일에 남아 있지만 사용하지 않습니다. 이 화면에서 값을 다시 저장하거나 {self.path}에서 "
-                           "값을 따옴표로 감싸세요.")
+                problem = t("errors.secrets.unquoted_value", name=key, kind=type(value).__name__, path=self.path)
                 log.warning("%s: the value of %s must be quoted (YAML read it as %s); it is kept in the file but not "
                             "exported", self.path, key, type(value).__name__)
                 source = raw.get(key) if isinstance(raw, dict) else None
@@ -220,10 +218,9 @@ class SecretStore:
         """``name`` when the store accepts it as the name of a secret (ValueError otherwise). The message does not
         repeat ``name``: what is refused here is often a key or token typed where its name belongs."""
         if not _SECRET_NAME.fullmatch(name or ""):
-            raise ValueError("변수 이름은 영문 대문자로 시작하고 영문 대문자, 숫자, 밑줄(_)만 사용할 수 있습니다.")
+            raise ValueError(t("errors.secrets.name_format"))
         if not any(h in name for h in SECRET_HINTS):
-            raise ValueError(f"변수 이름에 {', '.join(SECRET_HINTS)} 가운데 하나가 포함되어야 합니다. ADW는 이 단어가 있는 "
-                             "변수만 비밀값으로 보호합니다.")
+            raise ValueError(t("errors.secrets.name_hint", hints=", ".join(SECRET_HINTS)))
         return name
 
     def set(self, name: str, value: str, environ: dict[str, str] | None = None) -> None:
@@ -231,10 +228,9 @@ class SecretStore:
         self.check_name(name)
         value = value.strip()
         if not value:
-            raise ValueError("값이 비어 있습니다. 값을 입력한 뒤 저장하세요.")
+            raise ValueError(t("errors.secrets.empty_value"))
         if len(value) > _MAX_VALUE_CHARS or any(ch < " " for ch in value):
-            raise ValueError(f"값에 줄바꿈 같은 제어 문자가 있거나 값이 {_MAX_VALUE_CHARS}자보다 깁니다. 값을 다시 복사하여 "
-                             "입력하세요.")
+            raise ValueError(t("errors.secrets.bad_value", limit=_MAX_VALUE_CHARS))
         values, kept, _ = self.read()
         values[name] = value
         kept.pop(name, None)  # saving a proper value replaces an unquoted one of the same name

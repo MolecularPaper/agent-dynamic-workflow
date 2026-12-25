@@ -21,6 +21,7 @@ from pathlib import Path
 
 from src.errors import SetupError
 from src.gitops import naming
+from src.i18n import t
 from src.problems import GIT_MISSING
 
 log = logging.getLogger(__name__)
@@ -77,13 +78,10 @@ def require_git(found: tuple[int, ...] | None = None, *, probe: bool = True) -> 
     the first result of a Worker is merged."""
     version = found if found is not None or not probe else git_version()
     if version is None:
-        raise SetupError("git을 찾을 수 없거나 git --version이 응답하지 않습니다. git "
-                         f"{MIN_GIT[0]}.{MIN_GIT[1]} 이상을 설치하세요.", problem=GIT_MISSING)
+        raise SetupError(t("errors.git.missing", major=MIN_GIT[0], minor=MIN_GIT[1]), problem=GIT_MISSING)
     if version[:2] < MIN_GIT:
-        raise SetupError(f"설치된 git의 버전({'.'.join(map(str, version))})이 낮습니다. ADW는 브랜치를 병합할 때 "
-                         f"git merge-tree --write-tree를 사용하므로 git {MIN_GIT[0]}.{MIN_GIT[1]} 이상이 필요합니다. "
-                         "git을 업그레이드한 뒤 다시 시작하세요(Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && "
-                         "sudo apt-get update && sudo apt-get install git`).", problem=GIT_MISSING)
+        raise SetupError(t("errors.git.too_old", version=".".join(map(str, version)), major=MIN_GIT[0],
+                           minor=MIN_GIT[1]), problem=GIT_MISSING)
 
 
 @dataclass

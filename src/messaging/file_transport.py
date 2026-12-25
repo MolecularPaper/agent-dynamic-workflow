@@ -33,6 +33,7 @@ from typing import Any, NamedTuple
 from src.clock import utc_now
 from src.domain.envelope import SAFE_RUN_ID, Envelope, StoredMessage
 from src.errors import SetupError
+from src.i18n import t
 from src.messaging.base import MessageHandler
 from src.messaging.memory_transport import InMemoryMessenger
 
@@ -134,8 +135,7 @@ def _take_lock(directory: Path) -> int | None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         os.close(fd)
-        raise SetupError(f"다른 ADW 프로그램이 이 메시지 이력 폴더를 사용 중입니다({directory}). 그 프로그램을 종료한 뒤 "
-                         "다시 시작하거나 그 프로그램의 화면을 사용하세요.") from exc
+        raise SetupError(t("errors.messenger.ledger_in_use", path=directory)) from exc
     return fd
 
 
@@ -258,8 +258,7 @@ class FileMessenger(InMemoryMessenger):
             await self._load_locked(run)
             if not self.serving:
                 if _locked_elsewhere(self.ledger_dir):
-                    raise SetupError("다른 ADW 프로그램이 이 메시지 이력 폴더를 사용 중입니다. 그 프로그램의 화면에서 "
-                                     "조작하세요.")
+                    raise SetupError(t("errors.messenger.ledger_in_use_here"))
                 # No process holds the lock, so this post is the only writer: a torn last line (a crash in the
                 # middle of a write) is cut back now, or the new record would land behind those bytes and merge
                 # with them into one unparseable line. A reader never does this (the tail may be an append in

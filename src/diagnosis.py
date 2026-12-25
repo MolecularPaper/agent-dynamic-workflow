@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 from src.agents.executor import ProviderExhausted, ProviderUnavailable
 from src.errors import SetupError
+from src.i18n import t
 from src.llm.base import (
     SCOPE_MODEL,
     LLMError,
@@ -70,6 +71,8 @@ PROVIDER = "provider"
 _VALUE_KEYS = (INSTALLED, REQUIRED, MODEL, PROVIDER)
 _VALUE_CHARS = 80  # of a value kept in a record
 
+_ACTION_KEY = "diagnosis.actions.{name}.{text}"  # the texts of a remedy button
+_RULE_KEY = "diagnosis.rules.{code}.{text}"  # the texts of a problem
 _CAUSE_DEPTH = 8  # exceptions of a ``__cause__`` chain that are read
 _CLI_NOT_FOUND = "CLINotFoundError"  # claude-agent-sdk's error for a missing CLI (an optional package: by name)
 # How a turn of the agent itself ended, not a failed model call. The Claude Code provider words a session that
@@ -81,22 +84,31 @@ _MODEL_ID = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]*"
 
 @dataclass(frozen=True)
 class Action:
-    """One remedy button. ``href`` opens a page of the dashboard; an action without it is carried out by the
-    application once the operator has confirmed ``confirm`` (None: carried out without a question)."""
+    """One remedy button. Its texts are ``diagnosis.actions.<name>`` of the catalogs (``src/i18n.py``): ``label``,
+    ``tip`` and, for an action that ``asks``, ``confirm`` (what the operator confirms before the application
+    carries the action out) and ``busy`` (the label of the button while the remedy runs). ``href`` opens a page
+    of the dashboard instead."""
 
     id: str
-    label: str
-    tip: str
-    confirm: str | None = None
-    busy: str | None = None  # label of the button while the remedy runs
+    name: str = ""  # of its texts: the id unless given
+    asks: bool = False
     href: str | None = None
+
+    def shown(self) -> dict[str, Any]:
+        """The action as the page shows it, in the language of the program."""
+        def text(which: str, wanted: bool = True) -> str | None:
+            return t(_ACTION_KEY.format(name=self.name or self.id, text=which)) if wanted else None
+
+        return {"id": self.id, "label": text("label"), "tip": text("tip"), "confirm": text("confirm", self.asks),
+                "busy": text("busy", self.asks), "href": self.href}
 
 
 @dataclass(frozen=True)
 class _Rule:
-    title: str
-    # Sentences for the operator, tried in order: the first whose ``{placeholders}`` the diagnosis has values
-    # for. When none fits (or none is given) the error's own text is the cause.
+    """A problem the page names. Its texts are ``diagnosis.rules.<code>``: ``title`` and the sentences named by
+    ``causes``, tried in order: the first whose ``{{placeholders}}`` the diagnosis has values for. When none fits
+    (or none is given) the error's own text is the cause."""
+
     causes: tuple[str, ...] = ()
     actions: tuple[Action, ...] = ()
     needs_operator: bool = True  # False: a later attempt may succeed on its own
@@ -123,8 +135,9 @@ class Diagnosis:
     def describe(self, stage: str) -> dict[str, Any]:
         """What the page shows: ``title``, ``cause``, ``detail`` (the error itself) and ``actions``."""
         rule = _RULES[self.code]
-        return {"code": self.code, "title": rule.title, "cause": _cause(rule, self.values, self.text),
-                "detail": self.text, "actions": [asdict(a) for a in (*rule.actions, *_closing(stage))]}
+        return {"code": self.code, "title": t(_RULE_KEY.format(code=self.code, text="title")),
+                "cause": _cause(self.code, self.values, self.text), "detail": self.text,
+                "actions": [a.shown() for a in (*rule.actions, *_closing(stage))]}
 
 
 def describe_record(record: Any, text: str = "", *, stage: str = AT_RUN) -> dict[str, Any] | None:
@@ -140,7 +153,7 @@ def describe_record(record: Any, text: str = "", *, stage: str = AT_RUN) -> dict
 def describe_unnamed(text: str, stage: str) -> dict[str, Any]:
     """What the page shows for a failure no rule names: its own text and the closing action of ``stage``."""
     return {"code": None, "title": text, "cause": "", "detail": "",
-            "actions": [asdict(a) for a in _closing(stage)]}
+            "actions": [a.shown() for a in _closing(stage)]}
 
 
 def diagnose(exc: BaseException) -> Diagnosis | None:
@@ -187,108 +200,61 @@ def _attribute(chain: list[BaseException], name: str) -> str | None:
     return None
 
 
-def _cause(rule: _Rule, values: Mapping[str, str], text: str) -> str:
-    for sentence in rule.causes:
+def _cause(code: str, values: Mapping[str, str], text: str) -> str:
+    for name in _RULES[code].causes:
         try:
-            return sentence.format_map(values)
-        except KeyError:
+            return t(_RULE_KEY.format(code=code, text=name), **values)
+        except KeyError:  # a sentence that names a value this diagnosis does not have
             continue
     return text
 
 
 def _closing(stage: str) -> tuple[Action, ...]:
     if stage == AT_RUN:
-        return (Action(RETRY, "다시 시도", "멈춘 작업을 다시 시도합니다."),)
+        return (Action(RETRY),)
     if stage == AT_START:
-        return (Action(RESTART, "다시 시작", "런타임을 다시 시작합니다."),)
+        return (Action(RESTART),)
     if stage == AT_CHECK:
-        return (Action(RECHECK, "다시 확인", "문제가 해결되었는지 다시 확인합니다."),)
+        return (Action(RECHECK),)
     return ()
 
 
-def _settings(group: str, label: str, tip: str) -> Action:
-    return Action(f"settings_{group}", label, tip, href=f"#/settings/{group}")
+def _settings(group: str, name: str = "") -> Action:
+    return Action(f"settings_{group}", name, href=f"#/settings/{group}")
 
 
-_SECRETS = _settings("secrets", "API 키·토큰 설정 열기", "설정의 'API 키·토큰' 화면을 엽니다.")
-_MODELS = _settings("models", "모델 설정 열기", "설정의 '모델' 화면을 엽니다.")
-_CHANGE_MODEL = _settings("models", "모델 변경", "설정의 '모델' 화면을 엽니다.")
-_MESSENGER = _settings("messenger", "메신저 설정 열기", "설정의 '메신저' 화면을 엽니다.")
-_TOOLS = _settings("tools", "도구 설정 열기", "설정의 '도구' 화면을 엽니다.")
-_UPDATE = Action(
-    CLAUDE_UPDATE, "Claude Code 업데이트", "Claude Code를 업데이트한 뒤 작업을 다시 시도합니다.",
-    confirm="이 PC의 Claude Code를 최신 버전으로 업데이트합니다.\n업데이트가 끝나면 멈춘 작업을 다시 시도합니다.",
-    busy="업데이트하는 중")
-_ENABLE_INTENT = Action(
-    DISCORD_ENABLE_INTENT, "권한 켜기", "Message Content Intent를 켜고 런타임을 재시작합니다.",
-    confirm="Discord에 이 봇의 Message Content Intent를 켜도록 요청합니다.\n끝나면 런타임을 다시 시작합니다.",
-    busy="권한을 켜는 중")
-_FIRST_COMMIT = Action(
-    GIT_FIRST_COMMIT, "첫 커밋 만들기", "파일을 변경하지 않는 빈 커밋을 하나 만듭니다.",
-    confirm="이 저장소에 빈 커밋을 하나 만듭니다. 파일은 변경하지 않습니다.", busy="커밋을 만드는 중")
-_CLAUDE_INSTALL = Action(OPEN_CLAUDE_INSTALL, "설치 안내 열기", "Claude Code 설치 안내 페이지를 엽니다.")
-_DISCORD_PORTAL = Action(OPEN_DISCORD_PORTAL, "Discord 개발자 포털 열기", "Discord 개발자 포털을 엽니다.")
-_GIT_DOWNLOAD = Action(OPEN_GIT_DOWNLOAD, "Git 설치 페이지 열기", "Git 설치 페이지를 엽니다.")
+_SECRETS = _settings("secrets")
+_MODELS = _settings("models")
+_CHANGE_MODEL = _settings("models", "change_model")
+_MESSENGER = _settings("messenger")
+_TOOLS = _settings("tools")
+_UPDATE = Action(CLAUDE_UPDATE, asks=True)
+_ENABLE_INTENT = Action(DISCORD_ENABLE_INTENT, asks=True)
+_FIRST_COMMIT = Action(GIT_FIRST_COMMIT, asks=True)
+_CLAUDE_INSTALL = Action(OPEN_CLAUDE_INSTALL)
+_DISCORD_PORTAL = Action(OPEN_DISCORD_PORTAL)
+_GIT_DOWNLOAD = Action(OPEN_GIT_DOWNLOAD)
 
+_STATED = ("cause",)  # one sentence that needs no value
+_VALUED = ("cause", "cause_plain")  # a sentence with the values read from the failure, else one without
 _RULES: dict[str, _Rule] = {
-    CLAUDE_CODE_OUTDATED: _Rule(
-        "Claude Code 버전이 낮습니다",
-        ("이 PC에 설치된 Claude Code는 {installed}입니다. 이 모델을 사용하려면 {required} 이상이 필요합니다.",
-         "이 PC에 설치된 Claude Code가 이 모델을 지원하지 않습니다. 더 높은 버전이 필요합니다."),
-        (_UPDATE, _CHANGE_MODEL)),
-    CLAUDE_CODE_BELOW_POLICY: _Rule(
-        "Claude Code 버전이 조직의 최소 버전보다 낮습니다",
-        ("이 PC에 설치된 Claude Code는 {installed}입니다. 소속 조직의 정책은 {required} 이상을 요구합니다.",
-         "이 PC에 설치된 Claude Code가 소속 조직의 정책이 요구하는 최소 버전보다 낮습니다."),
-        (_UPDATE,)),
-    CLAUDE_CODE_MISSING: _Rule(
-        "Claude Code를 찾을 수 없습니다",
-        ("이 PC에서 claude 프로그램을 찾지 못했습니다. Claude Code를 설치하세요. 설치했는데도 찾지 못하면 설정의 모델 "
-         "화면에서 'CLI 경로'에 프로그램의 위치를 적으세요.",),
-        (_CLAUDE_INSTALL, _MODELS)),
-    CLAUDE_CODE_LOGIN: _Rule(
-        "Claude Code 로그인이 필요합니다",
-        ("Claude Code에 로그인되어 있지 않거나 로그인이 만료되어 에이전트가 모델을 호출하지 못합니다. 명령 프롬프트에서 "
-         "claude auth login을 실행해 로그인하세요.",)),
-    MODEL_UNAVAILABLE: _Rule(
-        "선택한 모델을 사용할 수 없습니다",
-        ("이 계정으로는 모델({model})을 사용할 수 없습니다. 모델 이름이 잘못되었거나 계정에 사용 권한이 없을 때 발생합니다.",
-         "이 계정으로는 선택한 모델을 사용할 수 없습니다. 모델 이름이 잘못되었거나 계정에 사용 권한이 없을 때 발생합니다."),
-        (_CHANGE_MODEL,)),
-    PROVIDER_REJECTED: _Rule(
-        "모델 서비스가 API 키나 계정을 거부했습니다",
-        ("모델 서비스({provider})가 요청을 거부했습니다. API 키가 잘못되었거나 만료되었을 때, 또는 계정의 크레딧이 "
-         "소진되었을 때 발생합니다.",
-         "모델 서비스가 요청을 거부했습니다. API 키가 잘못되었거나 만료되었을 때, 또는 계정의 크레딧이 소진되었을 때 "
-         "발생합니다."),
-        (_SECRETS,)),
-    PROVIDER_BUSY: _Rule(
-        "모델 서비스가 응답하지 않습니다",
-        ("서버 과부하나 네트워크 문제로 모델 호출이 여러 번 실패했습니다.",),
-        needs_operator=False),
-    DISCORD_TOKEN_MISSING: _Rule(
-        "Discord 봇 토큰이 없습니다",
-        ("Discord에 연결하려면 봇 토큰이 필요합니다. 설정의 'API 키·토큰'에서 봇 토큰을 저장하세요.",),
-        (_SECRETS,)),
-    DISCORD_TOKEN_REJECTED: _Rule(
-        "Discord가 봇 토큰을 거부했습니다",
-        ("저장된 봇 토큰이 잘못되었거나 다시 발급되어 사용할 수 없습니다. Discord 개발자 포털의 Bot 메뉴에서 토큰을 다시 "
-         "발급받아 설정의 'API 키·토큰'에 저장하세요.",),
-        (_SECRETS, _DISCORD_PORTAL)),
-    DISCORD_INTENT_DISABLED: _Rule(
-        "Discord 봇의 '메시지 내용 읽기' 권한이 꺼져 있습니다",
-        ("봇이 메시지를 읽으려면 Discord의 Message Content Intent 설정이 켜져 있어야 합니다.",),
-        (_ENABLE_INTENT, _DISCORD_PORTAL)),
-    DISCORD_GUILD_UNREACHABLE: _Rule("Discord 서버에 접근할 수 없습니다", actions=(_MESSENGER,)),
-    MANAGEMENT_MODEL_INVALID: _Rule("Management 모델 설정이 올바르지 않습니다", actions=(_MODELS,)),
-    CLAUDE_UNAVAILABLE: _Rule("Claude를 사용할 준비가 되지 않았습니다", actions=(_SECRETS, _MODELS)),
-    CLI_PATH_INVALID: _Rule("CLI 경로가 올바르지 않습니다", actions=(_MODELS,)),
-    DOCKER_MISSING: _Rule("Docker를 찾을 수 없습니다", actions=(_TOOLS,)),
-    GIT_MISSING: _Rule("git을 사용할 수 없습니다", actions=(_GIT_DOWNLOAD,)),
-    REPO_WITHOUT_COMMIT: _Rule(
-        "이 저장소에는 아직 커밋이 없습니다",
-        ("run은 기준 브랜치의 커밋에서 작업 브랜치를 만들기 때문에 커밋이 하나 이상 필요합니다.",),
-        (_FIRST_COMMIT,)),
+    CLAUDE_CODE_OUTDATED: _Rule(_VALUED, (_UPDATE, _CHANGE_MODEL)),
+    CLAUDE_CODE_BELOW_POLICY: _Rule(_VALUED, (_UPDATE,)),
+    CLAUDE_CODE_MISSING: _Rule(_STATED, (_CLAUDE_INSTALL, _MODELS)),
+    CLAUDE_CODE_LOGIN: _Rule(_STATED),
+    MODEL_UNAVAILABLE: _Rule(_VALUED, (_CHANGE_MODEL,)),
+    PROVIDER_REJECTED: _Rule(_VALUED, (_SECRETS,)),
+    PROVIDER_BUSY: _Rule(_STATED, needs_operator=False),
+    DISCORD_TOKEN_MISSING: _Rule(_STATED, (_SECRETS,)),
+    DISCORD_TOKEN_REJECTED: _Rule(_STATED, (_SECRETS, _DISCORD_PORTAL)),
+    DISCORD_INTENT_DISABLED: _Rule(_STATED, (_ENABLE_INTENT, _DISCORD_PORTAL)),
+    DISCORD_GUILD_UNREACHABLE: _Rule(actions=(_MESSENGER,)),
+    MANAGEMENT_MODEL_INVALID: _Rule(actions=(_MODELS,)),
+    CLAUDE_UNAVAILABLE: _Rule(actions=(_SECRETS, _MODELS)),
+    CLI_PATH_INVALID: _Rule(actions=(_MODELS,)),
+    DOCKER_MISSING: _Rule(actions=(_TOOLS,)),
+    GIT_MISSING: _Rule(actions=(_GIT_DOWNLOAD,)),
+    REPO_WITHOUT_COMMIT: _Rule(_STATED, (_FIRST_COMMIT,)),
 }
 
 # What Claude Code reports, in the wording of its error reference. The first match names the problem, so a rule

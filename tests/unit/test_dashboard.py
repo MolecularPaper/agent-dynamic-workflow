@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from types import SimpleNamespace
 
@@ -17,11 +16,11 @@ from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
-from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
 from tests.wording import tooltip_faults
 
@@ -145,7 +144,7 @@ async def test_overview_lists_runs_and_exposes_no_secret(repo, monkeypatch):
         assert body["totals"]["in_progress"] == 1
         assert "sk-must-not-appear" not in res.text
         page = await s.client.get("/")
-        assert page.status_code == 200 and "ADW 관리자 대시보드" in page.text
+        assert page.status_code == 200 and "<title>ADW</title>" in page.text
 
 
 async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(repo):
@@ -170,7 +169,7 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
             assert res.status_code == 400 and "추가 예산은 숫자로 입력하세요" in res.json()["error"]
         assert (await s.messenger.history(run))[-1].envelope.id == question.id
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
-        assert res.status_code == 200 and "answer recorded" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.answer_recorded", run=run)
         answer = (await s.messenger.history(run))[-1].envelope
         assert answer.type == MsgType.ANSWER and answer.reply_to == question.id
         assert answer.payload["approve_budget_usd"] == 5.0
@@ -283,7 +282,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
         assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
-        assert body["result"].startswith(f"added 2 models to {path}")
+        assert body["result"] == t("results.models_added", count=2, path=path)
         assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
         # the runtime keeps the catalog it started with: the new ids are listed after a restart
         assert "new-a" not in [m["id"] for m in (await s.client.get("/api/models")).json()["models"]]
@@ -291,7 +290,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         written = path.read_bytes()
         body = (await s.client.post("/api/models/sync", json={})).json()
         assert body["added"] == [] and body["restart_required"] is False and path.read_bytes() == written
-        assert body["result"] == f"added 0 models to {path}"
+        assert body["result"] == t("results.no_models_added", path=path)
 
         path.write_text("models: [unclosed\n", encoding="utf-8")
         res = await s.client.post("/api/models/sync", json={})
@@ -615,12 +614,6 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
         assert helps[path].endswith("'API 키·토큰'에 입력해주세요.")
 
 
-def test_the_page_words_no_sentence_in_the_plain_form():
-    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
-    the documents (-한다, -이다)."""
-    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
-
-
 def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
     fields = {f["path"]: f for section in form_sections(AdwConfig()) for f in section["fields"]}
     category = fields["messenger.discord.category"]
@@ -666,9 +659,9 @@ async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_m
 
         rt.handlers["director"] = Accepts()  # the cause is fixed: the next attempt goes through
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": "nope"}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.status_code == 200 and "is not an undeliverable message" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.not_undeliverable", message="nope", run="r1")
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": directive.id}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.json()["result"] == "redelivered 1 message(s) of run `r1`"
+        assert res.json()["result"] == t("commands.redelivered", count=1, run="r1")
         await rt.idle()
         # the message is processed now, and (with this stub) nothing followed: the run can never move again
         row = (await s.client.get("/api/overview")).json()["runs"][0]
@@ -691,7 +684,8 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         assert row["state"] == "paused_usage_limit" and row["paused_until"] == body["health"]["paused_until"]["r1"]
         assert (await s.client.get("/api/runs/r1")).json()["paused_until"] == row["paused_until"]
         page = (await s.client.get("/")).text
-        assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
+        assert 'tx("run.dead_letters")' in page and 'stalled: "abnormal"' in page and 'data-action="redeliver"' in page
+        assert t("run.dead_letters") == "배달 실패" and t("states.stalled.label") == "멈춤"
         s.rt._pauses["fake"].timer.cancel()
 
 
