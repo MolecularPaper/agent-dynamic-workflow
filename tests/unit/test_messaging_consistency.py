@@ -11,8 +11,13 @@ import pytest
 
 from src.config import DiscordConfig
 from src.domain.envelope import Envelope, MsgType
-from src.errors import SetupError
-from src.messaging.discord_transport import DiscordMessenger, resolve_destination, run_of_thread
+from src.errors import RunDeletionRefused, SetupError
+from src.messaging.discord_transport import (
+    DiscordMessenger,
+    resolve_destination,
+    run_of_thread,
+    undeletable_channels,
+)
 from src.messaging.envelope_codec import ATTACHMENT_NAME, display_name, encode, header
 from src.messaging.file_transport import FileMessenger
 from src.messaging.ratelimit import RateLimiter
@@ -92,6 +97,23 @@ class TextChannel(discord.TextChannel):
             yield thread
 
 
+class ForumChannel(discord.ForumChannel):
+    """The forum of the runs: a post of it is the thread that lists a run."""
+
+    def __init__(self, channel_id: int, name: str, category_id: int | None) -> None:
+        self.id, self.name, self.category_id = channel_id, name, category_id
+        self.listed: list = []
+        self.archived: list = []
+
+    @property
+    def threads(self) -> list:
+        return self.listed
+
+    async def archived_threads(self, limit=None):
+        for thread in self.archived:
+            yield thread
+
+
 class Uncached(discord.PartialMessageable):
     """The channel of a message when the gateway cache does not hold it: an id and nothing else."""
 
@@ -147,6 +169,21 @@ def thread_of(parent, thread_id: int, name: str = "", messages: list | None = No
             yield message
 
     return SimpleNamespace(id=thread_id, name=name, parent_id=parent.id, history=history)
+
+
+def deletable(thread: SimpleNamespace, deleted: list[str], *, allowed: bool = True,
+              error: Exception | None = None) -> SimpleNamespace:
+    """``thread`` as far as a deletion uses it: its parent channel, whether a member may delete threads there,
+    and ``delete``, which names the thread in ``deleted`` or raises ``error``."""
+
+    async def delete():
+        if error is not None:
+            raise error
+        deleted.append(thread.name)
+
+    thread.delete = delete
+    thread.permissions_for = lambda member: SimpleNamespace(manage_threads=allowed)
+    return thread
 
 
 def posted(e: Envelope, message_id: int, channel) -> SimpleNamespace:
@@ -401,6 +438,85 @@ async def test_a_run_is_reloaded_from_the_threads_of_the_category_of_the_project
     assert [s.envelope.summary for s in await m.history("r1")] == ["first", "second"]  # in the order of the ids
     assert await m.history("r2") == []
     assert own.scanned is True and other.scanned is False  # the channels of another project are not scanned
+
+
+def _run_on_discord(deleted: list[str], **dept_thread) -> tuple[DiscordMessenger, SimpleNamespace, SimpleNamespace]:
+    """A messenger that holds run ``r1`` as Discord does: a post in the forum of the runs (archived) and a
+    thread in a department channel, beside a thread of run ``r2``. Returns the messenger, the post and the
+    department thread of ``r1``."""
+    m = discord_messenger()
+    m._trusted_webhooks.add(1)
+    forum = ForumChannel(20, "adw-runs", CATEGORY_ID)
+    dept = TextChannel(10, "adw-dept-develop", CATEGORY_ID)
+    post = deletable(thread_of(forum, 200, "r1"), deleted)
+    post.parent = forum
+    forum.archived = [post]
+    posts: list = []
+    in_dept = thread_of(dept, 100, "r1 · W1/develop", posts)
+    posts.append(posted(env(summary="work"), 1, in_dept))
+    in_dept.parent = dept
+    other = deletable(thread_of(dept, 101, "r2 · W1/develop", [posted(env(run="r2"), 2, dept)]), deleted)
+    other.parent = dept
+    dept.listed = [deletable(in_dept, deleted, **dept_thread), other]
+    m._guild = Guild([Category(CATEGORY_ID, "demo"), forum, dept])
+    m._guild.me = SimpleNamespace(id=BOT_ID)
+    return m, post, in_dept
+
+
+async def test_the_threads_of_a_run_are_deleted_with_the_post_that_lists_the_run_last():
+    deleted: list[str] = []
+    m, post, in_dept = _run_on_discord(deleted)
+    for run in ("r1", "r2"):
+        await m.load_run(run)
+    m._threads[("r1", in_dept.name)] = in_dept
+    await m.check_deletable("r1")
+    assert deleted == []  # the check deletes nothing
+    await m.delete_run("r1")
+    assert deleted == ["r1 · W1/develop", "r1"]  # the forum post is what lists the run: it goes last
+    assert await m.history("r1") == [] and ("r1", in_dept.name) not in m._threads
+    assert len(await m.history("r2")) == 1  # the threads of another run are left alone
+
+
+async def test_a_run_is_not_deleted_where_the_bot_may_not_delete_threads():
+    deleted: list[str] = []
+    m, _, _ = _run_on_discord(deleted, allowed=False)
+    await m.load_run("r1")
+    for refused in (m.check_deletable, m.delete_run):
+        with pytest.raises(RunDeletionRefused) as error:
+            await refused("r1")
+        assert "삭제할 수 없는 채널이 있습니다(adw-dept-develop)." in str(error.value)
+        assert "스레드 관리(Manage Threads) 권한을 허용한 뒤" in str(error.value)
+    assert deleted == [] and len(await m.history("r1")) == 1  # nothing is deleted, the forum post included
+
+
+async def test_a_thread_discord_refuses_to_delete_leaves_the_run_listed():
+    deleted: list[str] = []
+    response = SimpleNamespace(status=403, reason="Forbidden")
+    m, _, _ = _run_on_discord(deleted, error=discord.Forbidden(response, "Missing Permissions"))
+    with pytest.raises(RunDeletionRefused, match="adw-dept-develop"):
+        await m.delete_run("r1")
+    assert deleted == []  # the post in the forum of the runs was not reached
+
+
+async def test_a_thread_that_is_already_gone_does_not_stop_the_deletion():
+    deleted: list[str] = []
+    response = SimpleNamespace(status=404, reason="Not Found")
+    m, _, _ = _run_on_discord(deleted, error=discord.NotFound(response, "Unknown Channel"))
+    await m.delete_run("r1")
+    assert deleted == ["r1"]
+
+
+def test_permissions_that_cannot_be_resolved_leave_the_answer_to_the_deletion():
+    forum = SimpleNamespace(id=20, name="adw-runs")
+
+    def uncached(member):
+        raise discord.ClientException("Parent channel not found")
+
+    known = SimpleNamespace(parent=forum, parent_id=20, permissions_for=lambda member: SimpleNamespace(manage_threads=False))
+    orphan = SimpleNamespace(parent=None, parent_id=30, permissions_for=uncached)
+    me = SimpleNamespace(id=BOT_ID)
+    assert undeletable_channels([known, known, orphan], me) == ["adw-runs"]  # a channel is named once
+    assert undeletable_channels([known], None) == []  # the bot's own member is not cached
 
 
 # ---------------------------------------------------------------------- discord: limits
