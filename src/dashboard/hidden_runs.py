@@ -9,9 +9,11 @@ its next poll.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 
 from src.dashboard.context import DashboardContext
@@ -20,7 +22,7 @@ from src.paths import adw_home
 log = logging.getLogger(__name__)
 _DIRECTORY = "hidden-runs"  # directory of the ADW directory that holds one file per project
 _SUFFIX = ".json"
-_TEMPORARY_SUFFIX = ".tmp"  # the new content is written beside the file and moved over it
+_TEMPORARY_SUFFIX = ".tmp"  # the new content is written to a file of its own beside the list and moved over it
 _ENCODING = "utf-8"
 
 
@@ -68,6 +70,14 @@ class HiddenRuns:
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + _TEMPORARY_SUFFIX)
-        temporary.write_text(json.dumps(sorted(runs), indent=1), encoding=_ENCODING)
-        os.replace(temporary, path)  # a reader never sees a half-written list
+        # A temporary file per write: a second dashboard of the project may save the list at the same moment, and
+        # a name the two shared would let one move the other's half-written file into place.
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=_TEMPORARY_SUFFIX)
+        try:
+            with os.fdopen(descriptor, "w", encoding=_ENCODING) as file:  # closes the descriptor, also on failure
+                file.write(json.dumps(sorted(runs), indent=1))
+            os.replace(temporary, path)  # a reader never sees a half-written list
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
