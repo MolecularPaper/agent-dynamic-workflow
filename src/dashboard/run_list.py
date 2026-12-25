@@ -30,10 +30,11 @@ class RunList:
         self._runs_at: float | None = None  # time.monotonic() of the last scan
         self._runs_lock = asyncio.Lock()
         self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
+        self._deleted_here: set[str] = set()  # runs this dashboard deleted: unlisted even while a scan names them
 
     def reset(self) -> None:
         """Forget the list of the previous runtime (another project or messenger)."""
-        self._runs, self._runs_at, self._started_here = [], None, set()
+        self._runs, self._runs_at, self._started_here, self._deleted_here = [], None, set(), set()
 
     def age(self) -> float:
         """Seconds since the messenger was last scanned; 0.0 before the first scan."""
@@ -48,7 +49,8 @@ class RunList:
                 return self._runs
             scanned = set(await self._context.rt.messenger.list_runs())
             self._started_here -= scanned  # a run the messenger lists no longer needs the local memory
-            self._runs = sorted(scanned | self._started_here)
+            self._deleted_here &= scanned  # nor does a deleted run the messenger has stopped listing
+            self._runs = sorted((scanned | self._started_here) - self._deleted_here)
             self._runs_at = time.monotonic()
             return self._runs
 
@@ -58,6 +60,14 @@ class RunList:
         self._started_here.add(run)
         if run not in self._runs:
             self._runs = sorted([*self._runs, run])
+
+    def forget_run(self, run: str) -> None:
+        """``run`` was deleted. A scan that was already in flight read the messenger while the run existed
+        (and Discord's thread list names a deleted post until its gateway event arrives): keeping the id aside
+        keeps the run out of the list whichever finishes first."""
+        self._started_here.discard(run)
+        self._deleted_here.add(run)
+        self._runs = [listed for listed in self._runs if listed != run]
 
     async def _known_run(self, run: str) -> bool:
         """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
