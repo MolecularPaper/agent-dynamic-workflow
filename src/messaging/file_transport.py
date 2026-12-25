@@ -11,7 +11,8 @@ Records, one JSON object per line (UTF-8)::
 
 A file is never rewritten: an ack is a record of its own. ``message_id`` is the ordinal of the ``msg`` record in
 the file, stable across restarts. A truncated last line (a crash in the middle of a write) is dropped and the
-file cut back to its last complete record; a corrupt line elsewhere is skipped with a warning.
+file cut back to its last complete record; a corrupt line elsewhere is skipped with a warning. The one file
+operation that is not an append is ``delete_run``, which removes a run's file when the operator deletes the run.
 
 One serving process per ledger: ``start`` takes ``<ledger_dir>/.lock`` (an exclusive advisory lock, where the
 platform has ``fcntl``). Unlike Discord, a second process's posts would never reach the serving runtime (there
@@ -32,7 +33,8 @@ from typing import Any, NamedTuple
 
 from src.clock import utc_now
 from src.domain.envelope import SAFE_RUN_ID, Envelope, StoredMessage
-from src.errors import SetupError
+from src.errors import RunDeletionRefused, SetupError
+from src.explain import explain_read_failure
 from src.i18n import t
 from src.messaging.base import MessageHandler
 from src.messaging.memory_transport import InMemoryMessenger
@@ -298,3 +300,26 @@ class FileMessenger(InMemoryMessenger):
         if self.ledger_dir.is_dir():
             names |= {p.stem for p in self.ledger_dir.glob(f"*{LEDGER_SUFFIX}") if SAFE_RUN_ID.fullmatch(p.stem)}
         return sorted(names)  # run ids sort chronologically (rYYYYMMDD-HHMMSS-xxxx)
+
+    def _refuse_beside_server(self) -> None:
+        """A run is not deleted beside a serving process: its memory would keep the run, and its next post
+        would write the file again."""
+        if not self.serving and _locked_elsewhere(self.ledger_dir):
+            raise RunDeletionRefused(t("errors.messenger.ledger_in_use_here"))
+
+    async def check_deletable(self, run: str) -> None:
+        self._refuse_beside_server()
+
+    async def delete_run(self, run: str) -> None:
+        """Remove the run's file and what memory holds of the run."""
+        path = self._path(run)
+        async with self._io:
+            self._refuse_beside_server()
+            try:
+                await asyncio.to_thread(path.unlink, missing_ok=True)
+            except OSError as exc:  # e.g. Windows: another program holds the file open
+                raise RunDeletionRefused(t("errors.messenger.file_not_deleted", path=path, reason=explain_read_failure(exc))) from exc
+            await super().delete_run(run)
+            self._loaded.discard(run)
+            self._seq.pop(run, None)
+            self._sizes.pop(run, None)

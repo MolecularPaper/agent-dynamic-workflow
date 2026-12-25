@@ -115,7 +115,8 @@
     "messenger": {
       "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
       "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
-      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen."
+      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen.",
+      "file_not_deleted": "The message history file could not be deleted ({{path}}). {{reason}} Close the program that is using the file, then delete the run again."
     },
     "run": {
       "no_commits": "The repository has no commits, so a run cannot start. Make the first commit in the project folder, then start again (git add -A, then git commit -m \"first commit\").",
