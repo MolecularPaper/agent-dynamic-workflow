@@ -124,6 +124,8 @@
       "budget_positive": "The extra budget must be an amount greater than 0.",
       "unknown_base": "The base branch cannot be found ({{base}}). The repository has no branch with this name. Give a branch that exists in the repository as the base branch.",
       "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch.",
+      "not_over": "A run in progress cannot be deleted. Cancel it with 'Cancel run' on the run screen, then delete it again.",
+      "busy": "The program is processing a message of this run. Delete it again in a moment.",
       "branches_left": "Branches of the run could not be deleted ({{branches}}). Close the program that is using these branches or their worktree folders, then delete the run again.",
       "trace_left": "The trace folder could not be deleted ({{path}}). {{reason}} Close the program that is using the folder, then delete the run again."
     },

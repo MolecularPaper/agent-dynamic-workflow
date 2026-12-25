@@ -17,6 +17,7 @@ names its callers use:
 - ``orgops.OrgOperations``: the context and the organization of a run.
 - ``delivery.Delivery``: the final checks, push and PR, worktree cleanup.
 - ``commands.UserCommands``: the operator's commands.
+- ``removal.RunRemoval``: what is deleted with a run the operator deletes.
 """
 
 from __future__ import annotations
@@ -51,8 +52,10 @@ from src.domain.address import (
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import AgentSpec, OrgRegistry, Role
 from src.domain.work import BUDGET_QUESTION, REDELIVER_STATUS, RunView
+from src.errors import RunDeletionRefused
 from src.gitops.pr import PullRequestCreator
 from src.gitops.service import GitService
+from src.i18n import t
 from src.llm.router import ModelRouter
 from src.messaging.base import Messenger
 from src.orchestration.commands import UserCommands
@@ -66,6 +69,7 @@ from src.orchestration.hr import HRAgent
 from src.orchestration.mirror import LedgerMirror
 from src.orchestration.orgops import OrgOperations
 from src.orchestration.pauses import ProviderPause, ProviderPauses
+from src.orchestration.removal import RunRemoval
 from src.orchestration.team import LeaderAgent, WorkerAgent
 from src.tools.base import ToolAudit, ToolBox
 from src.tools.permissions import toolbox_for
@@ -121,6 +125,7 @@ class Runtime:
         self._retry_timers: set[asyncio.TimerHandle] = set()  # failed messages waiting for their next attempt
         self._budget_locks: dict[str, asyncio.Lock] = {}  # run -> one budget QUESTION at a time
         self._finished: dict[str, asyncio.Event] = {}
+        self._deleted: set[str] = set()  # runs being deleted or deleted here: their messages are dropped
         self._stopped = False
         self.errors: list[str] = []
         if mirror is not None:
@@ -130,6 +135,7 @@ class Runtime:
         self._orgs = OrgOperations(config=config, git=git, router=router)
         self.delivery = Delivery(config=config, git=git, pr_creator=pr_creator)
         self._commands = UserCommands(self)
+        self._removal = RunRemoval(messenger=messenger, delivery=self.delivery, executor=executor, mirror=mirror)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -208,6 +214,8 @@ class Runtime:
     # ------------------------------------------------------------------ routing
     async def on_message(self, stored: StoredMessage) -> None:
         env = stored.envelope
+        if env.run in self._deleted:
+            return
         # Only a FINAL_REPORT completes a run for wait_finished: an ERROR leaves it resumable (/adw resume
         # re-dispatches the failed message), so a caller that waits must not return on it.
         if env.type == MsgType.FINAL_REPORT and env.to == USER:
@@ -220,6 +228,8 @@ class Runtime:
 
     def _enqueue(self, stored: StoredMessage) -> None:
         env = stored.envelope
+        if env.run in self._deleted:
+            return  # e.g. a retry timer that fires after the run was deleted: its handler would start a turn
         if env.id in self._queued or env.id in self._inflight:
             return  # already waiting or running: the start-up resume, a pause reset and /adw resume may overlap
         self._queued[env.id] = env.run
@@ -635,6 +645,37 @@ class Runtime:
 
     async def status(self, run: str | None) -> str:
         return await self._commands.status(run)
+
+    # ------------------------------------------------------------------ deleting a run
+    async def delete_run(self, run: str) -> None:
+        """Delete a run that is over, for good: its worktrees and local branches, its trace files and its message
+        history (the run list's delete button). A run that was never started (no DIRECTIVE) counts as over.
+        Raises ``RunDeletionRefused`` when the run cannot be deleted as things stand; it is then still listed,
+        with whatever was not deleted by then."""
+        view = await self.loaded_view(run)
+        if view.directive is not None and not (view.finished or view.cancelled):
+            raise RunDeletionRefused(t("errors.run.not_over"))
+        if run in self._queued.values() or run in self._inflight.values():
+            raise RunDeletionRefused(t("errors.run.busy"))
+        self._deleted.add(run)  # from here on a message of the run is dropped instead of queued
+        try:
+            sweep = self._tasks.pop(f"{_SWEEP_TASK}{run}", None)
+            if sweep is not None:  # it removes worktrees of the branches that are about to be deleted
+                sweep.cancel()
+                await asyncio.gather(sweep, return_exceptions=True)
+            await self._removal.delete(run)
+        except BaseException:
+            self._deleted.discard(run)
+            raise
+        self._forget_run(run)
+
+    def _forget_run(self, run: str) -> None:
+        """Drop what this process holds of a deleted run."""
+        for held in (self._contexts, self._rules_cache, self._context_locks, self._load_locks, self._budget_locks,
+                     self._finished):
+            held.pop(run, None)
+        self._loaded.discard(run)
+        self.provider_pauses.forget_run(run)
 
     async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
         return await self._commands.resume_command(run, lift_limit=lift_limit)
