@@ -35,6 +35,7 @@ from src.dashboard.routes_pages import PageRoutes
 from src.dashboard.routes_settings import SettingsRoutes
 from src.dashboard.run_list import RunList
 from src.errors import SetupError
+from src.i18n import t
 from src.secrets import SecretStore
 
 # Path prefixes of the routes that call the runtime: the guard answers them 409 while none is attached.
@@ -87,6 +88,7 @@ class DashboardServer:
         self.app = web.Application(middlewares=[guard.middleware, errors_as_json])
         self.app.add_routes([
             web.get("/", self._pages.index),
+            web.get("/locales/{language}.json", self._pages.texts),
             web.get("/api/overview", self._pages.overview),
             web.get("/api/runs/{run}", self._pages.run),
             web.get("/api/new-run", self._pages.new_run),
@@ -111,6 +113,7 @@ class DashboardServer:
             web.post("/api/app/runtime/stop", panel.app_stop),
             web.post("/api/app/runtime/restart", panel.app_restart),
             web.post("/api/app/fix", panel.app_fix),
+            web.post("/api/app/language", panel.app_language),
             web.get("/api/app/browse", panel.app_browse),
             web.post("/api/app/pick-folder", panel.app_pick_folder),
         ])
@@ -137,9 +140,7 @@ class DashboardServer:
         except OSError as exc:  # e.g. the port of another adw process: one line, like every other startup failure
             await self._runner.cleanup()
             self._runner = None
-            raise SetupError(f"대시보드를 {DASHBOARD_HOST}:{self.port}에서 열 수 없습니다({exc}). 다른 adw-desktop "
-                             "프로그램이 이 포트를 사용 중일 수 있습니다. 그 프로그램을 종료하거나 --port 옵션으로 다른 "
-                             "포트를 지정하세요.") from exc
+            raise SetupError(t("errors.setup.port_in_use", host=DASHBOARD_HOST, port=self.port, reason=exc)) from exc
         self.port = self._runner.addresses[0][1]  # the port the system chose when 0 was asked for
         self.url = f"http://{DASHBOARD_HOST}:{self.port}/"
         return self.url

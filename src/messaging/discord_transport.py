@@ -37,6 +37,7 @@ from src.domain.address import DIRECTOR, HR
 from src.domain.envelope import Envelope, StoredMessage, is_run_id
 from src.domain.work import child_item, department_of, is_root_item, root_item
 from src.errors import SetupError
+from src.i18n import t
 from src.messaging.base import CommandSink, MessageHandler, Messenger
 from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
 from src.messaging.ratelimit import RateLimiter
@@ -105,21 +106,17 @@ def _is_own_webhook(hook: Any, bot_user: Any) -> bool:
             and hook.user.id == bot_user.id)
 
 
-# Why the client could not log in or prepare the guild: the exception, the problem it is, and what the
-# operator does about it.
+# Why the client could not log in or prepare the guild: the exception, the problem it is, and the key of what
+# the operator does about it.
 _STARTUP_FAILURES: tuple[tuple[type[BaseException], str, str], ...] = (
     (discord.LoginFailure, DISCORD_TOKEN_REJECTED,
-     "Discord가 봇 토큰을 거부했습니다. Discord 개발자 포털의 Bot 메뉴에서 토큰을 다시 발급받아 설정의 'API 키·토큰'에 "
-     "저장하세요."),
+     "errors.discord.token_rejected"),
     (discord.PrivilegedIntentsRequired, DISCORD_INTENT_DISABLED,
-     "봇이 메시지 내용을 읽도록 허용되어 있지 않습니다. Discord 개발자 포털의 Bot 메뉴에서 Message Content Intent를 "
-     "켜세요."),
+     "errors.discord.intent_disabled"),
     (discord.NotFound, DISCORD_GUILD_UNREACHABLE,
-     "설정한 Discord 서버를 찾을 수 없습니다. 설정의 '서버(길드) id'가 맞는지 확인하세요."),
+     "errors.discord.guild_not_found"),
     (discord.Forbidden, DISCORD_GUILD_UNREACHABLE,
-     "Discord가 봇의 요청을 거부했습니다. 봇을 '서버(길드) id'의 서버에 초대했는지와, 초대할 때 bot과 "
-     "applications.commands 범위, 채널 관리(Manage Channels)와 웹후크 관리(Manage Webhooks) 권한을 선택했는지 "
-     "확인하세요."),
+     "errors.discord.forbidden"),
 )
 
 
@@ -127,14 +124,14 @@ def _startup_error(exc: BaseException | None) -> SetupError:
     """The error ``start`` raises when the client could not log in or prepare the guild."""
     for kind, problem, text in _STARTUP_FAILURES:
         if isinstance(exc, kind):
-            return SetupError(text, problem=problem)
-    return SetupError(f"Discord 연결을 준비하지 못했습니다({exc!r}).")
+            return SetupError(t(text), problem=problem)
+    return SetupError(t("errors.discord.not_ready", detail=repr(exc)))
 
 
 def require_guild(cfg: DiscordConfig) -> int:
     """The id of the configured guild; refused when the settings name none."""
     if cfg.guild_id is None:
-        raise SetupError("Discord 서버 id가 없습니다. 설정의 메신저 메뉴에서 '서버(길드) id'를 입력하세요.",
+        raise SetupError(t("errors.discord.guild_missing"),
                          problem=DISCORD_GUILD_UNREACHABLE)
     return cfg.guild_id
 
@@ -144,7 +141,7 @@ def require_token(cfg: DiscordConfig) -> str:
     token = cfg.token()
     if not token:
         # without the variable name: a hand-edited file may hold the token itself there
-        raise SetupError("Discord 봇 토큰이 없습니다. 설정의 'API 키·토큰'에서 봇 토큰을 저장하세요.",
+        raise SetupError(t("errors.discord.token_missing"),
                          problem=DISCORD_TOKEN_MISSING)
     return token
 
@@ -183,7 +180,7 @@ class DiscordMessenger(Messenger):
         to this gateway session are ignored here and answered by the serving process alone."""
         require_guild(cfg)
         if not category:
-            raise SetupError("Discord 카테고리 이름이 없습니다. 설정의 메신저 메뉴에서 '카테고리'를 입력하세요.")
+            raise SetupError(t("errors.discord.category_missing"))
         self.cfg = cfg
         self.commands = commands
         self.category = category
@@ -227,8 +224,7 @@ class DiscordMessenger(Messenger):
             if self._client_task.done():  # login failed or the gateway closed before on_ready
                 exc = None if self._client_task.cancelled() else self._client_task.exception()
                 raise _startup_error(exc) from exc
-            raise SetupError(f"Discord가 {_READY_TIMEOUT:g}초 안에 연결되지 않았습니다. 네트워크 연결을 확인한 뒤 다시 "
-                             "시작하세요.")
+            raise SetupError(t("errors.discord.timeout", seconds=format(_READY_TIMEOUT, "g")))
         if self._startup_error is not None:
             raise _startup_error(self._startup_error) from self._startup_error
 
@@ -262,29 +258,29 @@ class DiscordMessenger(Messenger):
     def _register_commands(self) -> None:
         group = app_commands.Group(name="adw", description="Agent Dynamic Workflow")
 
-        @group.command(name="run", description="Start a workflow run")
+        @group.command(name="run", description=t("discord.commands.run"))
         async def run_cmd(interaction: discord.Interaction, base: str, instruction: str) -> None:
             await interaction.response.defer(thinking=True)
             run_id = await self._require_commands().start_run(base, instruction, str(interaction.user))
-            await interaction.followup.send(f"run `{run_id}` started on base `{base}`")
+            await interaction.followup.send(t("commands.started", run=run_id, base=base))
 
-        @group.command(name="answer", description="Answer the pending question of a run")
+        @group.command(name="answer", description=t("discord.commands.answer"))
         async def answer_cmd(interaction: discord.Interaction, text: str, run: str | None = None,
                              budget_usd: float | None = None) -> None:
             await interaction.response.defer(thinking=True)
             await interaction.followup.send(await self._require_commands().answer(run, text, budget_usd))
 
-        @group.command(name="cancel", description="Cancel a run")
+        @group.command(name="cancel", description=t("discord.commands.cancel"))
         async def cancel_cmd(interaction: discord.Interaction, run: str) -> None:
             await interaction.response.defer(thinking=True)
             await interaction.followup.send(await self._require_commands().cancel(run))
 
-        @group.command(name="resume", description="Re-dispatch the unprocessed messages of a run")
+        @group.command(name="resume", description=t("discord.commands.resume"))
         async def resume_cmd(interaction: discord.Interaction, run: str) -> None:
             await interaction.response.defer(thinking=True)
             await interaction.followup.send(await self._require_commands().resume_command(run))
 
-        @group.command(name="status", description="Show run status")
+        @group.command(name="status", description=t("discord.commands.status"))
         async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:
             await interaction.response.defer(thinking=True)
             text = await self._require_commands().status(run)
@@ -395,9 +391,9 @@ class DiscordMessenger(Messenger):
     async def list_runs(self) -> list[str]:
         await self._ready.wait()
         forum = await self._channel(self.cfg.runs_forum, forum=True)
-        names = [t.name for t in forum.threads]  # type: ignore[union-attr]
-        async for t in forum.archived_threads(limit=None):  # type: ignore[union-attr]
-            names.append(t.name)
+        names = [thread.name for thread in forum.threads]  # type: ignore[union-attr]
+        async for thread in forum.archived_threads(limit=None):  # type: ignore[union-attr]
+            names.append(thread.name)
         # The forum is an ordinary channel: a post a person created there is not a run (and must not become the
         # "newest run" of a run-less /adw answer or /adw status).
         return sorted({run for run in (run_of_thread(n) for n in names) if is_run_id(run)})
@@ -413,9 +409,9 @@ class DiscordMessenger(Messenger):
             if not isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
                 continue
             candidates = list(channel.threads)
-            async for t in channel.archived_threads(limit=None):
-                candidates.append(t)
-            threads.extend(t for t in candidates if run_of_thread(t.name) == run)
+            async for thread in channel.archived_threads(limit=None):
+                candidates.append(thread)
+            threads.extend(thread for thread in candidates if run_of_thread(thread.name) == run)
         messages: list[discord.Message] = []
         for thread in threads:
             async for m in thread.history(limit=None, oldest_first=True):
@@ -501,7 +497,7 @@ async def report_command_error(interaction: Any, error: Exception) -> None:
     follow-up the failure would leave that indicator hanging with no explanation."""
     cause = getattr(error, "original", error)  # CommandInvokeError wraps the handler's exception
     log.error("slash command failed: %r", cause, exc_info=cause)
-    text = f"error: {cause}"[:_REPLY_LIMIT]
+    text = t("discord.error", cause=cause)[:_REPLY_LIMIT]
     if interaction.response.is_done():
         await interaction.followup.send(text)
     else:
@@ -517,8 +513,8 @@ class ArchiveSnapshot:
 
 
 async def _snapshot(channel: Any) -> ArchiveSnapshot:
-    return ArchiveSnapshot({t.name: t async for t in channel.archived_threads(limit=None)},
-                           {t.name for t in getattr(channel, "threads", [])})
+    return ArchiveSnapshot({thread.name: thread async for thread in channel.archived_threads(limit=None)},
+                           {thread.name for thread in getattr(channel, "threads", [])})
 
 
 async def find_thread(channel: Any, name: str, archived: dict[int, ArchiveSnapshot]) -> Any:
@@ -530,9 +526,9 @@ async def find_thread(channel: Any, name: str, archived: dict[int, ArchiveSnapsh
     down (the caller holds the messenger-wide thread lock). It is rescanned only when the missing
     thread was active at the last scan, i.e. Discord archived it since (a run resumed after days).
     """
-    for t in getattr(channel, "threads", []):
-        if t.name == name:
-            return t
+    for thread in getattr(channel, "threads", []):
+        if thread.name == name:
+            return thread
     snapshot = archived.get(channel.id)
     if snapshot is None or (name not in snapshot.threads and name in snapshot.active):
         snapshot = archived[channel.id] = await _snapshot(channel)
