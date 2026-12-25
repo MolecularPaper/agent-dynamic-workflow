@@ -36,7 +36,7 @@ from src.config import DiscordConfig
 from src.domain.address import DIRECTOR, HR
 from src.domain.envelope import Envelope, StoredMessage, is_run_id
 from src.domain.work import child_item, department_of, is_root_item, root_item
-from src.errors import SetupError
+from src.errors import RunDeletionRefused, SetupError
 from src.i18n import t
 from src.messaging.base import CommandSink, MessageHandler, Messenger
 from src.messaging.envelope_codec import ATTACHMENT_NAME, decode, display_name, encode
@@ -148,6 +148,28 @@ def require_token(cfg: DiscordConfig) -> str:
 
 def run_of_thread(thread_name: str) -> str:
     return thread_name.split(_THREAD_SEPARATOR, 1)[0].strip()
+
+
+def _parent_name(thread: Any) -> str:
+    """The name of the channel that holds ``thread``; its id when the channel is not in the gateway cache."""
+    return thread.parent.name if thread.parent is not None else str(thread.parent_id)
+
+
+def undeletable_channels(threads: list[Any], member: Any) -> list[str]:
+    """Names of the channels in which ``member`` may not delete threads (the Manage Threads permission), among
+    those that hold ``threads``. A thread whose permissions cannot be resolved here (``member`` or the parent
+    channel is not in the gateway cache) is not counted: its deletion answers for it."""
+    if member is None:
+        return []
+    denied: set[str] = set()
+    for thread in threads:
+        try:
+            allowed = thread.permissions_for(member).manage_threads
+        except discord.ClientException:
+            continue
+        if not allowed:
+            denied.add(_parent_name(thread))
+    return sorted(denied)
 
 
 def _name_key(name: str) -> str:
@@ -398,9 +420,8 @@ class DiscordMessenger(Messenger):
         # "newest run" of a run-less /adw answer or /adw status).
         return sorted({run for run in (run_of_thread(n) for n in names) if is_run_id(run)})
 
-    async def load_run(self, run: str) -> None:
-        """Rebuild the run cache from every thread of this project's category that belongs to the run (resume)."""
-        await self._ready.wait()
+    async def _run_threads(self, run: str) -> list[discord.Thread]:
+        """Every thread of this project's category that belongs to ``run``, active or archived."""
         assert self._guild is not None and self._category_channel is not None
         threads: list[discord.Thread] = []
         for channel in await self._guild.fetch_channels():
@@ -412,6 +433,12 @@ class DiscordMessenger(Messenger):
             async for thread in channel.archived_threads(limit=None):
                 candidates.append(thread)
             threads.extend(thread for thread in candidates if run_of_thread(thread.name) == run)
+        return threads
+
+    async def load_run(self, run: str) -> None:
+        """Rebuild the run cache from every thread of this project's category that belongs to the run (resume)."""
+        await self._ready.wait()
+        threads = await self._run_threads(run)
         messages: list[discord.Message] = []
         for thread in threads:
             async for m in thread.history(limit=None, oldest_first=True):
@@ -422,6 +449,47 @@ class DiscordMessenger(Messenger):
         self._cache[run] = []
         for m in messages:
             await self._ingest(m, deliver=False)
+
+    async def _deletable_threads(self, run: str) -> list[discord.Thread]:
+        """The run's threads, unless the bot's permissions say that it may not delete one of them."""
+        await self._ready.wait()
+        assert self._guild is not None
+        threads = await self._run_threads(run)
+        denied = undeletable_channels(threads, self._guild.me)
+        if denied:
+            raise RunDeletionRefused(t("errors.discord.threads_not_deletable", channels=", ".join(denied)))
+        return threads
+
+    async def check_deletable(self, run: str) -> None:
+        await self._deletable_threads(run)
+
+    async def delete_run(self, run: str) -> None:
+        """Delete every thread of the run, which Discord cannot undo. The post in the runs forum goes last: it
+        is what lists the run, so a deletion that stopped part-way leaves a run that can be deleted again."""
+        threads = await self._deletable_threads(run)
+        forum = await self._channel(self.cfg.runs_forum, forum=True)
+        for thread in sorted(threads, key=lambda item: item.parent_id == forum.id):
+            await self._limiter.global_bucket.acquire()
+            try:
+                await thread.delete()
+            except discord.NotFound:
+                continue  # deleted on Discord in the meantime
+            except discord.Forbidden as exc:
+                raise RunDeletionRefused(t("errors.discord.threads_not_deletable", channels=_parent_name(thread))) from exc
+        self._forget_run(run, threads)
+
+    def _forget_run(self, run: str, threads: list[discord.Thread]) -> None:
+        """Drop what this process holds of a deleted run: its messages and the threads they were posted in."""
+        for stored in self._cache.pop(run, []):
+            self._seen.discard(stored.envelope.id)
+            self._channel_of.pop(stored.envelope.id, None)
+        for key in [key for key in self._threads if key[0] == run]:
+            del self._threads[key]
+        for thread in threads:
+            snapshot = self._archived.get(thread.parent_id)
+            if snapshot is not None:
+                snapshot.threads.pop(thread.name, None)
+                snapshot.active.discard(thread.name)
 
     # ------------------------------------------------------------------ helpers
     async def _named_categories(self) -> list[discord.CategoryChannel]:

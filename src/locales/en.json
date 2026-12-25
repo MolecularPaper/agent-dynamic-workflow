@@ -110,7 +110,8 @@
       "guild_missing": "There is no Discord server id. Enter 'Server (guild) id' in the Messenger menu of the settings.",
       "token_missing": "There is no Discord bot token. Save the bot token in 'API keys & tokens' of the settings.",
       "category_missing": "There is no Discord category name. Enter 'Category' in the Messenger menu of the settings.",
-      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again."
+      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again.",
+      "threads_not_deletable": "The Discord bot cannot delete threads in some channels ({{channels}}). Allow the Manage Threads permission for the bot's role in the Discord server settings, then delete the run again."
     },
     "messenger": {
       "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
