@@ -13,7 +13,7 @@ What is never written: environment variables, provider objects or headers, whole
 prompt (only its hash and length: it is the same text for every turn of a role). Tool results arrive already
 capped (``tools/base.py``) and command output already env-scrubbed; the writer's ``redact`` callback replaces
 the values of secret-named variables in every line as a second line of defence. A write failure is logged
-once per file and never reaches the agent.
+once per file and never reaches the agent. ``delete_run`` removes the directory of a run the operator deletes.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -73,10 +74,24 @@ class TraceWriter:
         """Record a call of a write-capable tool: which tool, and the path or command it was given."""
         self.write(run, agent, {_KIND: _AUDIT, "tool": tool, "target": target})
 
-    def write(self, run: str, agent: str, record: dict[str, Any]) -> None:
-        if not SAFE_RUN_ID.fullmatch(run):
+    def run_dir(self, run: str) -> Path | None:
+        """The directory that holds the trace files of ``run``; None for an id that is not a safe file name,
+        which is never traced."""
+        return self.root / run if SAFE_RUN_ID.fullmatch(run) else None
+
+    def delete_run(self, run: str) -> None:
+        """Remove the trace files of ``run``. Raises ``OSError`` when a file cannot be removed."""
+        directory = self.run_dir(run)
+        if directory is None or not directory.exists():
             return
-        path = self.root / run / (_UNSAFE.sub("_", agent) + _SUFFIX)
+        shutil.rmtree(directory)
+        self._warned = {path for path in self._warned if path.parent != directory}
+
+    def write(self, run: str, agent: str, record: dict[str, Any]) -> None:
+        directory = self.run_dir(run)
+        if directory is None:
+            return
+        path = directory / (_UNSAFE.sub("_", agent) + _SUFFIX)
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
             line = json.dumps({"ts": utc_now(), "run": run, "agent": agent, **record}, ensure_ascii=False, default=str)
