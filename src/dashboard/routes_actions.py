@@ -1,25 +1,35 @@
-"""Actions on runs: start, answer, cancel, resume and redeliver, and the rescan of the run list.
+"""Actions on runs: start, answer, cancel, resume and redeliver, the rescan of the run list, and the
+management of the list (hide, unhide, delete).
 
-They call the same ``Runtime`` methods as the slash commands, so each one is a messenger post like everything
-else. ``resume`` and ``redeliver`` need the process that runs the agents and answer 409 on a dashboard that
-only observes.
+The first group calls the same ``Runtime`` methods as the slash commands, so each one is a messenger post like
+everything else. ``resume``, ``redeliver`` and ``delete`` need the process that runs the agents and answer 409 on
+a dashboard that only observes. ``hide`` and ``unhide`` change the list of this machine only (``HiddenRuns``)
+and work in both modes.
 """
 
 from __future__ import annotations
+
+import logging
 
 from aiohttp import web
 
 from src.dashboard import data
 from src.dashboard.context import DashboardContext
+from src.dashboard.hidden_runs import HiddenRuns
 from src.dashboard.jsonapi import json_object
 from src.dashboard.run_list import RunList
+from src.errors import RunDeletionRefused
+from src.explain import explain_read_failure
 from src.i18n import t
+
+log = logging.getLogger(__name__)
 
 
 class ActionRoutes:
-    def __init__(self, context: DashboardContext, run_list: RunList):
+    def __init__(self, context: DashboardContext, run_list: RunList, hidden: HiddenRuns):
         self._context = context
         self._run_list = run_list
+        self._hidden = hidden
 
     async def refresh_runs(self, request: web.Request) -> web.Response:
         """Rescan the messenger for runs now (an action, so a foreign page cannot trigger it with a GET)."""
@@ -79,3 +89,40 @@ class ActionRoutes:
         body = await json_object(request) if request.can_read_body else {}
         message_id = str(body.get("message_id") or "").strip() or None
         return web.json_response({"result": await self._context.rt.redeliver_command(await self._run_list.existing(request), message_id)})
+
+    async def hide(self, request: web.Request) -> web.Response:
+        """Move the run to the hidden part of this machine's run list. The run itself is not changed."""
+        return await self._set_hidden(request, hidden=True)
+
+    async def unhide(self, request: web.Request) -> web.Response:
+        return await self._set_hidden(request, hidden=False)
+
+    async def _set_hidden(self, request: web.Request, *, hidden: bool) -> web.Response:
+        run = await self._run_list.existing(request)
+        try:
+            if hidden:
+                self._hidden.hide(run)
+            else:
+                self._hidden.unhide(run)
+        except OSError as exc:
+            log.warning("hidden runs: the list could not be saved: %s", exc)
+            return web.json_response({"error": t("errors.api.hidden_not_saved", path=self._hidden.path(),
+                                                 reason=explain_read_failure(exc))}, status=500)
+        return web.json_response({"run": run, "hidden": hidden})
+
+    async def delete(self, request: web.Request) -> web.Response:
+        """Delete a run that is over, with its local branches, worktrees, trace files and message history. A run
+        that cannot be deleted as things stand is answered 409 with the reason and stays in the list."""
+        if not self._context.live:
+            return web.json_response({"error": t("errors.api.delete_needs_serve")}, status=409)
+        run = await self._run_list.existing(request)
+        try:
+            await self._context.rt.delete_run(run)
+        except RunDeletionRefused as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        self._run_list.forget_run(run)
+        try:
+            self._hidden.unhide(run)
+        except OSError as exc:  # the run is gone; an id left in the file hides nothing
+            log.warning("hidden runs: the id of the deleted run %s stays in the list: %s", run, exc)
+        return web.json_response({"run": run, "deleted": True})

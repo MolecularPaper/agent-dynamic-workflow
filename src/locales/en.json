@@ -43,6 +43,8 @@
       "question_changed": "This question was already answered and another question is open now (run {{run}}). Check the question shown on the screen, then answer again.",
       "resume_needs_serve": "Only the program that runs the agents can redeliver. Use the screen of the program whose run mode is 'Run agents', or enter /adw resume in Discord.",
       "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
+      "delete_needs_serve": "Only the program that runs the agents can delete a run. Use the screen of the program whose run mode is 'Run agents'.",
+      "hidden_not_saved": "The list of hidden runs could not be saved ({{path}}). {{reason}}",
       "no_controller": "This screen cannot change the project or the runtime. Change them on the screen of the desktop program adw-desktop.",
       "bad_fix_request": "The action request is not in the right form. Open the screen again, then choose again.",
       "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
