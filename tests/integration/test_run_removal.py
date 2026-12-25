@@ -11,7 +11,7 @@ from src.errors import RunDeletionRefused
 from src.gitops.service import GitService
 from src.messaging.file_transport import LEDGER_SUFFIX, FileMessenger
 from src.orchestration.mirror import LedgerMirror
-from tests.conftest import build_runtime, sh
+from tests.conftest import RUN_TIMEOUT, build_runtime, sh
 from tests.integration.scenario import Scenario
 from tests.integration.test_e2e_run import run_to_completion
 
@@ -40,8 +40,11 @@ async def test_deleting_a_finished_run_removes_its_branches_trace_and_history(re
     messenger = FileMessenger(ledger)
     rt, _, _, _ = build_runtime(repo, Scenario(), messenger=messenger, trace_dir=traces)
     run = await run_to_completion(rt, messenger)
-    other = await rt.start_run("main", "Another run")  # waits for the Director: the deletion must not touch it
-    await rt.git.create_branch(f"adw/{other}/_base", "main")
+    other = await rt.start_run("main", "Another run")  # the runtime is running, so this run is worked on as well
+    await rt.wait_finished(other, timeout=RUN_TIMEOUT)
+    await rt.idle()
+    kept = _branches(repo, other)  # the other run is at rest: the deletion must leave all of it
+    assert kept and (traces / other).is_dir()
     assert _branches(repo, run) and (traces / run).is_dir() and (ledger / f"{run}{LEDGER_SUFFIX}").is_file()
 
     await rt.delete_run(run)
@@ -50,7 +53,8 @@ async def test_deleting_a_finished_run_removes_its_branches_trace_and_history(re
     assert not (traces / run).exists() and not (ledger / f"{run}{LEDGER_SUFFIX}").exists()
     assert await messenger.list_runs() == [other] and await messenger.history(run) == []
     assert run not in rt.health()["loaded_runs"] and rt.org_of(run) is None
-    assert _branches(repo, other) == [f"adw/{other}/_base"] and (ledger / f"{other}{LEDGER_SUFFIX}").is_file()
+    assert _branches(repo, other) == kept and (traces / other).is_dir()
+    assert (ledger / f"{other}{LEDGER_SUFFIX}").is_file()
     assert sh("git", "status", "--porcelain", cwd=repo) == ""  # the project's own work tree is untouched
     await rt.stop()
 
