@@ -81,7 +81,7 @@ uv run --frozen ruff check src tests
 uv run --frozen pytest -q --ignore=tests/browser
 ```
 
-대시보드 페이지(`src/resources/dashboard.html`)를 수정했다면 브라우저 테스트도 실행한다.
+대시보드 페이지(`src/resources/dashboard.html`)나 문구 파일(`src/locales/*.json`)을 수정했다면 브라우저 테스트도 실행한다.
 
 ```bash
 uv sync --frozen --extra dev --extra browser
@@ -196,7 +196,19 @@ git switch -c feat/prompt-form origin/dev
   `GitService`의 `can_merge`와 `merge`가 `_merge_tree` 하나를 함께 사용하는 것이 그 예다.
 - 주석과 docstring은 기능만 간략하고 명확하게 영어로 작성한다.
 - 기능을 추가하거나 변경하면 필요한 테스트를 `tests/`에 함께 추가한다.
-- 대시보드 화면(`src/resources/dashboard.html`과 `src/dashboard/settings.py`의 `_LABELS`)의 본문에 설명문을 두지 않는다.
+- 화면 문구는 Python 코드와 대시보드 페이지(`src/resources/dashboard.html`)에 직접 적지 않고 문구 파일 `src/locales/ko.json`(한국어)과 `src/locales/en.json`(영어)에 같은 키로 둔다(사용자 결정, 2026-12-24).
+  키는 영역별로 중첩하고 이름은 snake_case(예: `settings.language.label`)로 적는다.
+  문구에 들어가는 값은 `{{name}}`으로 적는다.
+  Python 코드는 `src/i18n.py`의 `t`로, 대시보드 페이지는 `tr`과 `tx`로 키를 참조하여 문구를 조회한다.
+  문구를 추가하거나 변경하면 두 문구 파일을 함께 수정한다.
+  한국어 문구는 'Antigravity 작성 요청' 절에 따라 Antigravity에 작성을 요청한다.
+  영어 문구는 직접 작성한다.
+  툴팁의 영어 문구는 한국어 문구와 같은 줄 수로 작성한다.
+  에이전트가 읽는 글(프롬프트, 상태 문서, 조직 요약, 메시지 요약), 로그, 콘솔 출력은 화면 문구에 해당하지 않는다.
+  문구 파일에 두지 않고 영어로 작성한다.
+  `tests/unit/test_i18n.py`와 `tests/integration/test_locale_regressions.py`는 두 문구 파일의 키와 `{{name}}` 변수의 일치, 코드가 참조하는 키의 존재, 문구 파일의 미사용 키 유무, `src/`의 Python 파일과 대시보드 페이지의 한글 문자열 유무를 검사한다.
+  분리한 문구의 범위와 화면 언어의 선택 방식은 `docs/design/09-operations.md` 7절에 있다.
+- 대시보드 화면(`src/resources/dashboard.html`과 문구 파일 `src/locales/*.json`)의 본문에 설명문을 두지 않는다.
   조작에 필요한 설명만 툴팁(`data-tip` 속성)으로 제공한다(사용자 결정, 2026-12-10).
 - 툴팁은 ADW와 관련 기술을 모르는 운영자가 읽는다는 기준으로 짧게 작성하고, 전문 용어는 쉬운 단어로 풀어서 적는다(사용자 결정, 2026-12-21).
   툴팁은 존댓말로 작성하고, 한 줄에 한 문장만 적는다(사용자 결정, 2026-12-23).
@@ -210,7 +222,8 @@ git switch -c feat/prompt-form origin/dev
   예시는 `예: 4g`처럼 이름을 붙인 줄로 적는다.
   "자동으로는 30초에 한 번 읽는 작업 목록을 지금 다시 읽으며, 마지막으로 읽은 것은 3초 전입니다."로 적지 않고 "작업 목록을 새로고침 합니다."와 "3초 전에 새로고침되었습니다."를 두 줄로 적는다.
   설정 화면의 모든 섹션과 설정 항목에 툴팁을 둔다.
-- 화면에 표시하는 오류 문구는 원인과 운영자가 할 조치를 적은 한국어 문장으로 작성한다(사용자 결정, 2026-12-21).
+- 화면에 표시하는 오류 문구는 원인과 운영자가 할 조치를 적은 문장으로 작성한다(사용자 결정, 2026-12-21).
+  오류 문구도 한국어와 영어로 작성하여 문구 파일에 둔다(사용자 결정, 2026-12-24).
   예외의 영어 원문을 그대로 표시하지 않는다.
   설정 값의 검증 오류와 비밀값 변수 이름의 오류에는 운영자가 입력한 값을, 파일을 읽지 못한 오류에는 파일의 내용을 표시하지 않는다.
   런타임 시작을 막는 `SetupError`의 문구에도 적용하며, pydantic 검증 오류와 파일 읽기 실패는 `src/explain.py`로 변환한다.
@@ -283,6 +296,8 @@ git switch -c feat/prompt-form origin/dev
 
 - 저장소의 파일에 들어가는 한국어 문장은 직접 작성하지 않고 Antigravity에 작성을 요청한다(사용자 결정, 2026-12-23).
   적용 대상은 문서(README, `docs/` 아래의 문서, 이 문서), 한국어 주석, 화면에 표시하는 한국어 문자열(툴팁, 오류 문구)이다.
+  화면에 표시하는 한국어 문자열은 모두 `src/locales/ko.json`의 값이다.
+  `src/locales/en.json`의 영어 문구는 대상이 아니며 직접 작성한다.
   커밋 메시지, PR 본문과 이슈 본문, 사용자에게 보내는 응답과 보고는 대상이 아니며 직접 작성한다.
 - Antigravity에 전달하는 것은 '내용의 맥락'과 '내용의 배치 위치' 두 가지다.
   '내용의 맥락'에는 적을 사실, 읽는 사람, 배치 위치에 적용되는 이 문서의 규칙(문체, 분량, 용어)을 적는다.
@@ -509,17 +524,19 @@ def write_with_cli(prompt: str, model: str) -> str:
 
 문서와 한국어 문자열을 수정한 뒤 아래 두 명령을 실행한다.
 첫째 명령은 금지 단어(어휘 표의 단어, 용어 절의 '원장', 외래어 표기 위반, 편집 동사의 활용형)를, 둘째 명령은 조사 앞의 띄어쓰기를 검사한다.
+두 명령은 마크다운, Python, HTML 파일과 함께 JSON 파일도 검사한다.
+화면에 표시하는 한국어 문자열이 `src/locales/ko.json`에 있기 때문이다.
 
 ```bash
 grep -rnE "시험|추리|추림|추린|추려|추릴|추립|추렸|되풀이|까닭|낱말|몫|훑|걷어|덜어|얹|빠뜨|갈라지|갈라졌|갈려|갈린|갈릴|견주|견줘|견줬|견준|견줄|견줌|견줍|가려내|가려낸|가려낼|가려냄|가려냅|가려냈|걸러내|걸러낸|걸러낼|걸러냄|걸러냅|걸러냈|걸러짐|걸러진|생김새|붙잡|죽으면|죽는|죽었|디렉토리|제너릭|스케쥴러|어플리케이션|원장|넣|보태|보탰|보탠|보탤|보탬|빼|고치|고쳐|고쳤|고칠|고침|고친|고칩" \
-  --include='*.md' --include='*.py' --include='*.html' \
+  --include='*.md' --include='*.py' --include='*.html' --include='*.json' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```
 
 ```bash
 grep -rnoE '(`[^`]+`|[A-Za-z0-9][A-Za-z0-9_.)]*) (은|는|이|가|을|를|의|에|와|과|로|으로|도|만|보다|부터|까지|마다|처럼|만큼|밖에|뿐|조차|에서|에는|에도|에만|에게|로는|로도|로만|로서|로써|와의|과의|이면|이므로|이다|이고|이나|이며)([^가-힣]|$)' \
-  --include='*.md' --include='*.py' --include='*.html' \
+  --include='*.md' --include='*.py' --include='*.html' --include='*.json' \
   --exclude-dir=.venv --exclude-dir=dist --exclude-dir=build \
   --exclude=CLAUDE.md .
 ```

@@ -23,6 +23,7 @@ from src.domain.work import (
     depth,
 )
 from src.gitops import naming
+from src.i18n import t
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter, NoEligibleModel
 from src.markdown import render_html, title_of
@@ -293,14 +294,12 @@ def model_check(router: ModelRouter, org: OrgRegistry) -> dict[str, Any]:
     problems: list[str] = []
     error = None
     if not available:
-        error = ("사용할 수 있는 프로바이더가 없습니다. 설정의 'API 키·토큰'에서 프로바이더의 API 키를 저장하세요. 관리 역할 "
-                 "에이전트(Director, Division, HR)에는 Claude를 제공하는 프로바이더가 필요합니다.")
+        error = t("errors.models.no_providers")
     else:
         try:
             changes = router.assign(org)
         except NoEligibleModel as exc:
-            error = (f"사용할 수 있는 프로바이더({', '.join(available)})의 모델로는 조직의 에이전트를 모두 배정할 수 "
-                     f"없습니다. 조건에 맞는 모델이 없습니다({exc}).")
+            error = t("errors.models.cannot_staff", providers=", ".join(available), reason=exc)
         else:
             problems = router.validate_hierarchy(org)
     return {"available": available, "changes": changes, "problems": problems, "error": error,

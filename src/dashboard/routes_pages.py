@@ -1,5 +1,6 @@
-"""Read side of the dashboard's API: the page itself and the JSON its screens are drawn from (the overview of
-all runs, one run, the dialog of a new run, the organization, the preview of a Markdown text).
+"""Read side of the dashboard's API: the page itself, the texts it shows, and the JSON its screens are drawn
+from (the overview of all runs, one run, the dialog of a new run, the organization, the preview of a Markdown
+text).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
@@ -22,6 +23,7 @@ from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
 from src.domain.work import USAGE_LIMIT_PAUSE
 from src.gitops import naming
+from src.i18n import catalog_text, t
 from src.markdown import render_html
 from src.resources import DASHBOARD_PAGE, packaged_text
 
@@ -49,12 +51,22 @@ class PageRoutes:
                             headers={"Content-Security-Policy": "frame-ancestors 'none'",
                                      "X-Frame-Options": "DENY"})
 
+    async def texts(self, request: web.Request) -> web.Response:
+        """The texts of one language as the page reads them: the catalog file itself. Never taken from a cache,
+        so that the page of a newer program does not show the texts of the one it replaced."""
+        try:
+            text = catalog_text(request.match_info["language"])
+        except KeyError:
+            raise web.HTTPNotFound from None
+        return web.Response(text=text, content_type="application/json", charset="utf-8",
+                            headers={"Cache-Control": "no-cache"})
+
     async def markdown(self, request: web.Request) -> web.Response:
         """The HTML of a Markdown text the operator is writing: the preview tab of an input box. A POST only
         because the text is too long for a query string; nothing is stored."""
         text = (await json_object(request)).get("text", "")
         if not isinstance(text, str):
-            return web.json_response({"error": "미리보기할 내용(text)은 문자열이어야 합니다."}, status=400)
+            return web.json_response({"error": t("errors.api.preview_text")}, status=400)
         return web.json_response({"html": render_html(text)})
 
     def _health(self) -> dict[str, Any]:
@@ -140,8 +152,7 @@ class PageRoutes:
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")
         if not _GIT_REF.fullmatch(ref):
-            return web.json_response({"error": "git 참조의 형식이 올바르지 않습니다. 브랜치 이름, 태그 이름 또는 커밋 "
-                                               "해시를 입력하세요."}, status=400)
+            return web.json_response({"error": t("errors.api.bad_git_ref")}, status=400)
         text = await self._context.rt.git.read_file(ref, REGISTRY_PATH)
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         return web.json_response({"ref": ref, "from_registry": text is not None,

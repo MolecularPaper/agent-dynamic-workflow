@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ from src.dashboard.server import DashboardServer
 from src.dashboard.settings import form_sections, json_safe
 from src.desktop.controller import AppController
 from src.diagnosis import RECHECK, RESTART, RETRY
+from src.i18n import LANGUAGES, catalog_text, language, set_language, t
 from src.llm.fake_provider import FakeProvider
 from src.messaging.memory_transport import InMemoryMessenger
 from src.problems import (
@@ -443,6 +445,93 @@ def test_controller_state_survives_a_restart_and_ignores_a_vanished_project(tmp_
     AppController(state_path=tmp_path / "desktop.json").load_state()  # no exception
 
 
+def _controller(tmp_path: Path) -> AppController:
+    return AppController(state_path=tmp_path / "desktop.json", secrets=SecretStore(tmp_path / "s.yaml"))
+
+
+def test_the_first_launch_speaks_the_language_of_the_computer(tmp_path, monkeypatch):
+    """Until the operator has chosen a language the program takes the one of the computer's locale, and English
+    when ADW has no texts for it or the computer names none."""
+    for locales, expected in ((["ko-KR"], "ko"), (["en_US.UTF-8"], "en"), (["ja_JP.UTF-8"], "en"), ([], "en"),
+                              (["fr_FR", "ko_KR"], "ko")):
+        monkeypatch.setattr("src.desktop.controller.system_locales", lambda found=locales: found)
+        ctl = _controller(tmp_path)
+        ctl.load_state()
+        assert language() == expected and ctl.status()["language"] == expected, locales
+    ctl.save_state()  # what the program saves when it ends: no language, so the next launch reads the locale again
+    assert json.loads((tmp_path / "desktop.json").read_text(encoding="utf-8"))["language"] is None
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: ["en-US"])
+    _controller(tmp_path).load_state()
+    assert language() == "en"
+    assert ctl.status()["languages"] == [{"code": "ko", "name": "한국어"}, {"code": "en", "name": "English"}]
+
+
+async def test_a_chosen_language_is_kept_whatever_the_language_of_the_computer(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: ["ko_KR.UTF-8"])
+    ctl = _controller(tmp_path)
+    ctl.load_state()
+    assert language() == "ko"
+    status = await ctl.change_language("en")
+    assert status["language"] == "en" and language() == "en"
+    assert json.loads((tmp_path / "desktop.json").read_text(encoding="utf-8"))["language"] == "en"
+    set_language("ko")  # another launch, on a Korean computer
+    again = _controller(tmp_path)
+    again.load_state()
+    assert language() == "en"
+    for unknown in ("fr", "", None, ["en"], 5):
+        with pytest.raises(ValueError, match="This language is not supported"):
+            await again.change_language(unknown)
+    assert language() == "en"
+    # a state file written by hand with a language ADW has no texts for: the computer's language again
+    (tmp_path / "desktop.json").write_text(json.dumps({"language": "fr"}), encoding="utf-8")
+    _controller(tmp_path).load_state()
+    assert language() == "ko"
+
+
+async def test_changing_the_language_renames_the_window(tmp_path):
+    titles: list[str] = []
+    ctl = _controller(tmp_path)
+    ctl.window = SimpleNamespace(set_title=titles.append)
+    await ctl.change_language("en")
+    await ctl.change_language("ko")
+    assert titles == ["ADW Admin Dashboard", "ADW 관리자 대시보드"]
+
+
+async def test_the_language_route_changes_the_texts_of_every_answer(tmp_path, monkeypatch, repo):
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        status = (await d.client.get("/api/app/status")).json()
+        assert status["language"] == "ko" and [item["code"] for item in status["languages"]] == ["ko", "en"]
+        assert (await d.client.post("/api/app/project", json={"path": str(repo)})).status_code == 200
+        labels = [section["label"] for section in (await d.client.get("/api/settings")).json()["form"]]
+        assert "일반" in labels
+
+        res = await d.client.post("/api/app/language", json={"language": "en"})
+        assert res.status_code == 200 and res.json()["language"] == "en" and res.json()["result"] == "changed to English"
+        assert (await d.client.get("/api/app/status")).json()["language"] == "en"
+        labels = [section["label"] for section in (await d.client.get("/api/settings")).json()["form"]]
+        assert "General" in labels and "일반" not in labels
+        res = await d.client.post("/api/app/project", json={"path": str(tmp_path)})
+        assert res.status_code == 400 and "is not a git repository" in res.json()["error"]
+
+        for unknown in ("fr", None, 3):
+            res = await d.client.post("/api/app/language", json={"language": unknown})
+            assert res.status_code == 400 and res.json()["error"].startswith("This language is not supported.")
+        res = await d.client.post("/api/app/language", json={"language": "ko"})
+        assert res.json()["result"] == "화면 언어가 한국어로 변경되었습니다."
+
+
+async def test_the_page_reads_its_texts_from_the_catalog_files(tmp_path, monkeypatch):
+    async with _Desktop(tmp_path, monkeypatch) as d:
+        for code in LANGUAGES:
+            res = await d.client.get(f"/locales/{code}.json")
+            assert res.status_code == 200 and res.headers["Content-Type"].startswith("application/json")
+            assert res.headers["Cache-Control"] == "no-cache" and res.text == catalog_text(code)
+        assert res.json()["language"]["name"] == "English"
+        for missing in ("fr", "ko.json", "KO"):
+            assert (await d.client.get(f"/locales/{missing}.json")).status_code == 404
+        assert (await d.client.get("/locales/")).status_code == 404
+
+
 async def test_a_remembered_project_opens_settings_before_any_runtime(tmp_path, repo, monkeypatch):
     """After quitting with the runtime stopped (auto_start false) or a failed auto-start, the settings and
     secrets pages are how the operator fixes things: they must not need the project to be re-opened."""
@@ -498,7 +587,7 @@ async def test_an_unreadable_secrets_file_is_reported_in_the_panel(tmp_path, rep
             res = await client.get("/api/secrets")
             assert res.json()["error"] is None and res.json()["secrets"]
             res = await client.post("/api/secrets", json={"reset": True})
-            assert "nothing was moved" in res.json()["result"]
+            assert res.json()["result"] == t("results.secrets_file_readable")
             # repaired outside the app: the panel message goes on the next status poll
             ctl.secrets_error = "stale"
             assert (await client.get("/api/app/status")).json()["secrets_error"] is None

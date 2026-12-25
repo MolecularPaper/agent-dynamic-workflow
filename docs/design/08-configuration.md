@@ -10,7 +10,7 @@
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙이다. 모든 에이전트 프롬프트에 주입한다(`rules.paths`). |
 | `.adw/worktree/`(`git.worktree_root`로 변경 가능) | 대상 프로젝트(커밋하지 않음) | Worker worktree다. 런타임이 이 디렉터리에 `.gitignore`를 생성하여 git 추적에서 제외한다(05 문서 2절). |
 | `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값이다. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`). |
-| `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 프로그램이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부다. |
+| `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 프로그램이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부, 운영자가 선택한 화면 언어다. |
 | `$ADW_HOME/codex/` | 사용자 홈(소유자 전용 권한 0700) | `codex` 프로바이더가 `codex app-server`를 시작하는 실행 디렉터리다. ADW는 이 디렉터리에 파일을 저장하지 않는다. 이유는 04 문서 2절의 'Codex thread의 격리' 항목에 있다. |
 | `$ADW_HOME/antigravity/` | 사용자 홈(소유자 전용 권한 0700) | `antigravity` 프로바이더가 세션마다 세션 디렉터리를 생성하고 세션이 끝나면 삭제하는 디렉터리다. 세션 디렉터리에는 에이전트 정의, MCP 서버 설정, 설정 파일이 있다. 이유는 04 문서 2절의 'Antigravity 세션의 격리' 항목에 있다. |
 

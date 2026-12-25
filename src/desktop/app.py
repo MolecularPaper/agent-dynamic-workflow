@@ -19,12 +19,12 @@ from pathlib import Path
 
 from src.config import DASHBOARD_PORT
 from src.desktop.console import hide_child_consoles
-from src.desktop.controller import AppController
+from src.desktop.controller import WINDOW_TITLE, AppController
 from src.errors import SetupError
+from src.i18n import t
 from src.logging_setup import configure_stderr
 from src.project import init_project, is_git_root
 
-_TITLE = "ADW 관리자 대시보드"
 _WINDOW_SIZE = (1360, 900)  # width and height of the window when it opens, in pixels
 _WINDOW_MIN_SIZE = (900, 600)
 _START_TIMEOUT = 60  # seconds the server and the controller may take to start
@@ -111,7 +111,7 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
         print(f"error: {exc}", file=sys.stderr)
         loop.call_soon_threadsafe(loop.stop)
         return 1
-    window = webview.create_window(_TITLE, url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
+    window = webview.create_window(t(WINDOW_TITLE), url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
     controller.window = window
     webview.start()  # blocks until the window is closed
     controller.window = None

@@ -53,6 +53,7 @@ from http import HTTPStatus
 from typing import Any
 
 from src.errors import SetupError
+from src.i18n import t
 from src.llm.base import (
     MAX_NUDGES,
     REJECTED_CREDENTIAL_STATUSES,
@@ -105,7 +106,7 @@ def foreign_tools(message: Any) -> list[str]:
     data = _init_data(message)
     if data is None:
         return []
-    return sorted(str(t) for t in data.get("tools") or [] if not str(t).startswith(_TOOL_PREFIX))
+    return sorted(str(tool) for tool in data.get("tools") or [] if not str(tool).startswith(_TOOL_PREFIX))
 
 
 def api_key_source(message: Any) -> str | None:
@@ -122,8 +123,7 @@ class ClaudeCodeProvider(AgentLoopProvider):
             try:
                 import claude_agent_sdk as sdk
             except ImportError as exc:  # pragma: no cover - depends on optional extra
-                raise SetupError("프로바이더 종류 claude_code에는 claude-agent-sdk가 필요합니다. 'claude-code' 추가 구성 "
-                                 "요소를 설치하세요(pip install 'agent-dynamic-workflow[claude-code]').") from exc
+                raise SetupError(t("errors.setup.claude_agent_sdk_missing")) from exc
         self.name = "claude_code"
         self.sdk = sdk
         self.cli_path = cli_path

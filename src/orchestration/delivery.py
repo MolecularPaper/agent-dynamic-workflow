@@ -21,6 +21,7 @@ from src.domain.work import RunView
 from src.gitops import naming
 from src.gitops.pr import PullRequestCreator
 from src.gitops.service import GitError, GitService
+from src.i18n import t
 from src.orchestration.context import RunContext
 from src.tools.shell import allowed_argv, command_runner
 
@@ -85,8 +86,7 @@ class Delivery:
         if branch is not None:
             return branch
         if self.cfg.git.push and self.cfg.git.create_pr:
-            raise GitError(f"기준 브랜치로 지정한 값({base})이 브랜치가 아닙니다. PR의 대상은 브랜치여야 합니다. 브랜치를 "
-                           "지정하거나, 커밋이나 태그를 기준으로 실행하려면 설정의 '완료 시 PR/MR 생성'을 끄세요.")
+            raise GitError(t("errors.delivery.base_not_branch", base=base))
         return base
 
     async def deliver(self, ctx: RunContext, title: str, body: str) -> str | None:

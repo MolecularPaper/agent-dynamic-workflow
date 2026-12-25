@@ -15,6 +15,7 @@ from src.dashboard.context import DashboardContext
 from src.dashboard.jsonapi import error_text, json_object
 from src.dashboard.settings import config_json, form_sections, save_config, unvalidated_config
 from src.errors import SetupError
+from src.i18n import t
 from src.secrets import secret_names
 
 
@@ -24,7 +25,7 @@ class SettingsRoutes:
 
     def _root(self) -> Path:
         if self._context.project_root is None:
-            raise web.HTTPConflict(text=error_text("열려 있는 프로젝트가 없습니다. 프로젝트 폴더를 먼저 여세요."),
+            raise web.HTTPConflict(text=error_text(t("errors.api.no_project")),
                                    content_type="application/json")
         return self._context.project_root
 
@@ -52,7 +53,7 @@ class SettingsRoutes:
             error, data = None, config_json(cfg)
             raw = yaml.safe_load((root / CONFIG_PATH).read_text(encoding="utf-8")) if (root / CONFIG_PATH).exists() else {}
             if isinstance(raw, dict):  # a typo in the file is not an error, but saving the form would drop it
-                warnings = [f"알 수 없는 항목 {k}: 파일에서 무시되며 저장하면 사라집니다" for k in unknown_keys(AdwConfig, raw)]
+                warnings = [t("settings.warnings.unknown_key", name=k) for k in unknown_keys(AdwConfig, raw)]
         except SetupError as exc:
             # The form carries the file's own values (over defaults) plus the error, so one bad item is
             # repaired in place; saving then needs the explicit overwrite below.
@@ -73,10 +74,10 @@ class SettingsRoutes:
             except SetupError as exc:
                 # The form was drawn from defaults, not from this file: writing it back would silently replace
                 # every setting the operator had. Only an explicit overwrite (after the page asked) does that.
-                return web.json_response({"error": f"현재 설정 파일을 읽을 수 없습니다. {exc}", "needs_overwrite": True},
+                return web.json_response({"error": t("errors.api.config_unreadable", reason=exc), "needs_overwrite": True},
                                          status=409)
         cfg = save_config(root, body.get("config"))  # anything but a mapping is refused there
-        return web.json_response({"result": f"{CONFIG_PATH} saved", "config": config_json(cfg),
+        return web.json_response({"result": t("results.config_saved", path=CONFIG_PATH), "config": config_json(cfg),
                                  "form": form_sections(cfg), "restart_required": self._restart_required()})
 
     async def secrets_status(self, request: web.Request) -> web.Response:
@@ -96,23 +97,22 @@ class SettingsRoutes:
             aside = self._context.secrets.discard_broken()
             if self._context.controller is not None:
                 self._context.controller.export_secrets()
-            return web.json_response({"result": f"moved the unreadable file to {aside}" if aside else
-                                      "the file is readable; nothing was moved",
+            result = t("results.secrets_file_moved", path=aside) if aside else t("results.secrets_file_readable")
+            return web.json_response({"result": result,
                                       "secrets": self._context.secrets.status(self._config_or_defaults()),
                                       "restart_required": self._restart_required()})
         name = str(body.get("name", ""))
         allowed = secret_names(self._config_or_defaults())
         if name not in allowed:
             # without the name: it is whatever the request carried, possibly a key sent as the name
-            return web.json_response({"error": "설정에서 사용하지 않는 변수 이름이어서 저장할 수 없습니다. 저장할 수 있는 "
-                                               f"이름: {', '.join(sorted(allowed))}."}, status=400)
+            error = t("errors.api.secret_name_unused", names=", ".join(sorted(allowed)))
+            return web.json_response({"error": error}, status=400)
         if body.get("delete"):
             if not self._context.secrets.delete(name):
-                return web.json_response({"error": f"이 프로그램에 저장된 {name} 값이 없습니다. 운영체제의 환경 변수로 "
-                                                   "설정한 값은 이 화면에서 삭제할 수 없습니다."}, status=409)
-            result = f"{name} removed"
+                return web.json_response({"error": t("errors.api.secret_not_stored", name=name)}, status=409)
+            result = t("results.secret_removed", name=name)
         else:
             self._context.secrets.set(name, str(body.get("value", "")))
-            result = f"{name} saved"
+            result = t("results.secret_saved", name=name)
         return web.json_response({"result": result, "secrets": self._context.secrets.status(self._config_or_defaults()),
                                  "restart_required": self._restart_required()})

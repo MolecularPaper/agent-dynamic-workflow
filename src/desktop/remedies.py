@@ -34,6 +34,7 @@ from src.diagnosis import (
     RETRY,
 )
 from src.gitops.service import GitError
+from src.i18n import t
 from src.llm.base import KIND_CLAUDE_CODE
 from src.paths import bundled_claude_cli, claude_cli
 from src.problems import CLAUDE_CODE_BELOW_POLICY, CLAUDE_CODE_OUTDATED
@@ -118,9 +119,9 @@ class Remedies:
         return the sentence the page shows."""
         remedy = self._table.get(action)
         if remedy is None:
-            raise RemedyFailed("알 수 없는 조치입니다. 화면을 새로 연 뒤 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.unknown"))
         if self._busy.locked():
-            raise RemedyFailed("다른 조치를 실행하는 중입니다. 끝난 뒤 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.busy"))
         async with self._busy:
             return await remedy(run, code)
 
@@ -128,22 +129,21 @@ class Remedies:
     def _runtime(self, *, serving: bool = True) -> Any:
         """The running runtime; with ``serving``, only one whose agents run in this application."""
         if self._app.runtime is None:
-            raise RemedyFailed("런타임이 실행 중일 때만 할 수 있는 조치입니다. 런타임을 시작한 뒤 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.needs_runtime"))
         if serving and not self._app.serving():
-            raise RemedyFailed("런타임이 에이전트 실행 방식으로 실행 중일 때만 할 수 있는 조치입니다. 실행 방식을 "
-                               "'에이전트 실행'으로 선택해 런타임을 시작한 뒤 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.needs_serve"))
         return self._app.runtime
 
     async def _stopped(self, run: str | None, codes: Iterable[str | None]) -> list[tuple[str, dict[str, Any]]]:
         """``(message id, diagnosis record)`` of the dead letters of ``run`` that were stopped for one of
         ``codes``."""
         if not run:
-            raise RemedyFailed("어느 run의 작업인지 알 수 없습니다. run 화면에서 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.no_run"))
         wanted = set(codes)
         try:
             view = await self._runtime().loaded_view(run)
         except KeyError as exc:
-            raise RemedyFailed(f"run을 찾을 수 없습니다({run}).") from exc
+            raise RemedyFailed(t("remedies.run_not_found", run=run)) from exc
         failures = view.failures()
         found = []
         for stored in view.dead_letters():
@@ -159,29 +159,28 @@ class Remedies:
     async def _retry(self, run: str | None, code: str | None) -> str:
         stopped = await self._stopped(run, [code])
         if not stopped or run is None:
-            raise RemedyFailed("다시 시도할 작업이 없습니다. 화면을 새로 열어 상태를 확인하세요.")
-        return f"멈춘 작업 {await self._redeliver(run, stopped)}건을 다시 시도합니다."
+            raise RemedyFailed(t("remedies.nothing_to_retry"))
+        return t("remedies.retrying", count=await self._redeliver(run, stopped))
 
     # ------------------------------------------------------------------ Claude Code
     def _claude(self) -> str:
         """The ``claude`` program the provider runs, when ``claude update`` is what updates it."""
         providers = [p for p in self._runtime().cfg.models.providers.values() if p.enabled and p.kind == KIND_CLAUDE_CODE]
         if not providers:
-            raise RemedyFailed("Claude Code를 사용하는 프로바이더가 설정에 없습니다. 설정의 모델 화면을 확인하세요.")
+            raise RemedyFailed(t("remedies.claude.no_provider"))
         configured = providers[0].cli_path
         if configured is None and bundled_claude_cli() is not None:
-            raise RemedyFailed("ADW가 claude-agent-sdk 패키지에 포함된 Claude Code를 사용하고 있어 claude update로 "
-                               "업데이트할 수 없습니다. claude-agent-sdk 패키지를 업데이트한 뒤 프로그램을 다시 시작하세요.")
+            raise RemedyFailed(t("remedies.claude.bundled"))
         cli = claude_cli(configured)
         if cli is None:
-            raise RemedyFailed("이 PC에서 claude 프로그램을 찾을 수 없습니다. Claude Code를 설치한 뒤 다시 선택하세요.")
+            raise RemedyFailed(t("remedies.claude.not_found"))
         return cli
 
     async def _run(self, argv: list[str], timeout: int) -> tuple[int, str]:
         try:
             return await self._programs(argv, timeout)
         except OSError as exc:
-            raise RemedyFailed(f"프로그램을 실행하지 못했습니다({argv[0]}). 프로그램의 위치와 실행 권한을 확인하세요.") from exc
+            raise RemedyFailed(t("remedies.program_failed", program=argv[0])) from exc
 
     async def _claude_version(self, cli: str) -> str | None:
         code, output = await self._run([cli, *_VERSION_ARGS], _VERSION_TIMEOUT)
@@ -194,67 +193,65 @@ class Remedies:
         before = await self._claude_version(cli)
         exit_code, output = await self._run([cli, *_UPDATE_ARGS], _UPDATE_TIMEOUT)
         if exit_code == TIMEOUT_EXIT_CODE:
-            raise RemedyFailed(f"Claude Code 업데이트가 {_UPDATE_TIMEOUT // 60}분 안에 끝나지 않아 중단했습니다. 네트워크 "
-                               "연결을 확인한 뒤 다시 선택하거나, 명령 프롬프트에서 claude update를 직접 실행하세요.")
+            raise RemedyFailed(t("remedies.claude.update_timeout", minutes=_UPDATE_TIMEOUT // 60))
         if exit_code != 0:
-            raise RemedyFailed(f"Claude Code 업데이트에 실패했습니다(종료 코드 {exit_code}). 명령 프롬프트에서 claude "
-                               f"update를 직접 실행해 확인하세요. 명령의 출력: {output.strip()[-_OUTPUT_CHARS:] or '없음'}")
+            said = output.strip()[-_OUTPUT_CHARS:] or t("remedies.no_output")
+            raise RemedyFailed(t("remedies.claude.update_failed", code=exit_code, output=said))
         after = await self._claude_version(cli)
         required = max((_numbers(str(record.get("values", {}).get(REQUIRED, ""))) for _, record in stopped), default=())
         if after is not None and required and _numbers(after) < required:
             raise RemedyFailed(
-                f"Claude Code를 업데이트했지만 버전({after})이 필요한 버전({'.'.join(map(str, required))})보다 낮습니다. "
-                "릴리스 채널이 stable이면 최신 버전을 받지 못합니다. Claude Code 설정의 autoUpdatesChannel을 latest로 "
-                "변경한 뒤 다시 선택하세요.")
-        done = (f"Claude Code가 이미 최신 버전({after})입니다." if before and before == after
-                else f"Claude Code를 업데이트했습니다({before} → {after})." if before and after
-                else "Claude Code를 업데이트했습니다.")
+                t("remedies.claude.still_old", version=after, required=".".join(map(str, required))))
+        done = (t("remedies.claude.already_latest", version=after) if before and before == after
+                else t("remedies.claude.updated_from", before=before, after=after) if before and after
+                else t("remedies.claude.updated"))
         if stopped and run is not None:
             await self._redeliver(run, stopped)
-            return f"{done} 멈춘 작업을 다시 시도합니다."
+            return t("remedies.then_retry", done=done)
         return done
 
     # ------------------------------------------------------------------ Discord
     async def _enable_intent(self, run: str | None, code: str | None) -> str:
         token = self._app.discord_token()
         if not token:
-            raise RemedyFailed("Discord 봇 토큰이 없습니다. 설정의 'API 키·토큰'에서 봇 토큰을 저장하세요.")
+            raise RemedyFailed(t("errors.discord.token_missing"))
         try:
             status, application = await self._discord("GET", token, None)
             if status == HTTPStatus.OK and isinstance(application, dict):
                 flags = int(application.get("flags") or 0) | _MESSAGE_CONTENT_LIMITED
                 status, application = await self._discord("PATCH", token, {"flags": flags})
         except httpx.HTTPError as exc:
-            raise RemedyFailed("Discord에 연결하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 선택하세요.") from exc
+            raise RemedyFailed(t("remedies.discord.unreachable")) from exc
         if status != HTTPStatus.OK:
             said = application.get("message") if isinstance(application, dict) else None
-            reason = f" Discord의 응답: {str(said)[:_DISCORD_REASON_CHARS]}" if said else ""
-            raise RemedyFailed(f"Discord가 요청을 거부했습니다(HTTP {status}).{reason} 'Discord 개발자 포털 열기'를 선택해 "
-                               "Bot 메뉴의 Message Content Intent를 직접 켜세요.")
+            if said:
+                raise RemedyFailed(t("remedies.discord.refused_reason", status=status,
+                                     reason=str(said)[:_DISCORD_REASON_CHARS]))
+            raise RemedyFailed(t("remedies.discord.refused", status=status))
         await self._app.restart_runtime()
-        return "Discord 봇의 Message Content Intent를 켰습니다. 런타임을 다시 시작합니다."
+        return t("remedies.discord.intent_enabled")
 
     # ------------------------------------------------------------------ the repository, the runtime, pages
     async def _first_commit(self, run: str | None, code: str | None) -> str:
         try:
             await self._runtime(serving=False).git.create_first_commit()  # a run can be started while observing
         except GitError as exc:
-            raise RemedyFailed(f"첫 커밋을 만들지 못했습니다. git의 응답: {exc.said[:_OUTPUT_CHARS]}") from exc
-        return "빈 커밋을 만들었습니다. 이제 run을 시작할 수 있습니다."
+            raise RemedyFailed(t("remedies.git.first_commit_failed", output=exc.said[:_OUTPUT_CHARS])) from exc
+        return t("remedies.git.first_commit_made")
 
     async def _restart(self, run: str | None, code: str | None) -> str:
         await self._app.restart_runtime()
-        return "런타임을 다시 시작합니다."
+        return t("remedies.restarting")
 
     async def _recheck(self, run: str | None, code: str | None) -> str:
         status = await self._app.check_runtime()
-        return "문제가 아직 남아 있습니다." if status["runtime"]["problems"] else "문제가 해결되었습니다."
+        return t("remedies.still_there") if status["runtime"]["problems"] else t("remedies.resolved")
 
     def _page(self, url: str) -> Callable[[str | None, str | None], Awaitable[str]]:
         async def open_page(run: str | None, code: str | None) -> str:
             if not self._open_page(url):
-                raise RemedyFailed(f"브라우저를 열지 못했습니다. 브라우저에서 이 주소를 직접 여세요: {url}")
-            return "기본 브라우저에서 페이지를 열었습니다."
+                raise RemedyFailed(t("remedies.browser_failed", url=url))
+            return t("remedies.page_opened")
 
         return open_page
 
