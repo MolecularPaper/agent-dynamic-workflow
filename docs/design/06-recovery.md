@@ -89,6 +89,9 @@
 - 한계: 마지막 동기화 이후 `interval_seconds` 이내의 게시는 잃을 수 있다(그 메시지의 핸들러가 재실행된다, 4절).
   Worker worktree는 미러하지 않으므로 커밋되지 않은 작업은 사라지고, 해당 `TASK`가 마지막 커밋 상태에서 다시 실행된다.
   이력 파일은 압축·정리하지 않는다(run당 파일 하나, 메시지 수에 비례).
+- run 삭제: 대시보드에서 삭제한 run(09 문서 7절)의 이력 파일은 다음 동기화의 커밋부터 미러 브랜치에 포함되지 않으며, 이전 커밋에는 남는다.
+  삭제한 브랜치의 push 기록은 `LedgerMirror.forget_branches`가 삭제한다.
+  원격 저장소의 run 브랜치는 삭제하지 않으므로, 새 기기에서 복원하면 삭제한 run의 브랜치는 다시 받아 오지만 이력 파일이 없어 run 목록에는 나타나지 않는다.
 - 검증: `tests/unit/test_ledger_mirror.py`, `tests/integration/test_unattended.py::test_the_mirror_restores_a_run_on_a_fresh_clone`.
 
 ## 6. 핸들러 실패 처리와 진단(`src/orchestration/failures.py`, `src/diagnosis.py`)
