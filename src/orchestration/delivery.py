@@ -2,7 +2,7 @@
 
 ``Delivery`` runs the check commands of a run on a revision, resolves the branch a run's pull request
 targets, pushes the run branch and opens the pull request, and removes the worktrees (and the merged
-intermediate branches) a run no longer needs.
+intermediate branches) a run no longer needs, or every branch of a run the operator deletes.
 """
 
 from __future__ import annotations
@@ -140,10 +140,30 @@ class Delivery:
         """Remove the run's worker worktrees; unless ``git.keep_branches`` is set, also delete its
         intermediate branches that are already merged into the run branch. Unmerged branches (e.g. of
         a cancelled run) and the run branch itself are always kept."""
-        branches = await self.git.list_branches(naming.run_prefix(ctx.run))
-        await self.git.remove_worktrees(branches)
-        await self.git.worktree_run("prune", check=False)
+        branches = await self._release_run_worktrees(ctx.run)
         if not self.cfg.git.keep_branches:
             for branch in branches:
                 if branch != ctx.work_branch and await self.git.is_ancestor(branch, ctx.work_branch):
                     await self.git.delete_branch(branch)
+
+    async def delete_branches(self, run: str) -> list[str]:
+        """Remove the run's worktrees and delete every local branch of the run, merged or not: the operator
+        deleted the run. Returns the branches that are still there, which git refused to delete."""
+        for branch in await self._release_run_worktrees(run):
+            await self.git.delete_branch(branch)
+        return await self.run_branches(run)
+
+    async def run_branches(self, run: str) -> list[str]:
+        """The local branches of ``run``. A run whose id cannot be part of a branch name has none."""
+        try:
+            prefix = naming.run_prefix(run)
+        except ValueError:
+            return []
+        return await self.git.list_branches(prefix)
+
+    async def _release_run_worktrees(self, run: str) -> list[str]:
+        """Remove the worktrees of the run's branches. Returns the branches."""
+        branches = await self.run_branches(run)
+        await self.git.remove_worktrees(branches)
+        await self.git.worktree_run("prune", check=False)
+        return branches
