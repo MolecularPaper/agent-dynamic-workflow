@@ -772,6 +772,42 @@
     "refresh_tip": "Refreshes the run list.\nIt was refreshed {{seconds}} seconds ago.",
     "refresh": "Refresh",
     "summary_tip": "In progress {{in_progress}} · waiting or stopped {{waiting}} · finished {{finished}}",
+    "pick": {
+      "start": "Select",
+      "hide_tip": "Selects runs to hide.",
+      "hide_or_delete_tip": "Selects runs to hide or delete.",
+      "unhide_tip": "Selects runs to show in the list again.",
+      "unhide_or_delete_tip": "Selects runs to show in the list again or delete.",
+      "count": "{{count}} selected",
+      "all": "Select all",
+      "none": "Clear selection"
+    },
+    "tabs": {
+      "shown": "List",
+      "hidden": "Hidden"
+    },
+    "hidden_tip": "This run is hidden from the list.",
+    "hide": {
+      "label": "Hide",
+      "busy": "Hiding",
+      "tip": "Hides the selected runs from the list.",
+      "done": "{{count}} run(s) hidden.",
+      "failed": "{{count}} run(s) could not be hidden."
+    },
+    "unhide": {
+      "label": "Unhide",
+      "busy": "Unhiding",
+      "tip": "Shows the selected runs in the list again.",
+      "done": "{{count}} run(s) shown in the list again.",
+      "failed": "{{count}} run(s) could not be shown in the list again."
+    },
+    "delete": {
+      "busy": "Deleting",
+      "tip": "Deletes the selected runs.\nA deleted run cannot be recovered.",
+      "confirm": "Delete {{count}} run(s)?\nThe message history, branches, worktrees and traces are deleted and cannot be recovered.\nA run in progress is not deleted.",
+      "done": "{{count}} run(s) deleted.",
+      "failed": "{{count}} run(s) could not be deleted."
+    },
     "new_tip": "Management model {{model}} · strategy {{strategy}}\nBudget {{budget}}\nProviders {{providers}}",
     "base_tip": "The branch the run starts from.",
     "base": "Base branch",

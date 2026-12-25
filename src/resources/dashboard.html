@@ -129,6 +129,13 @@
   .item .sub { display: flex; gap: 6px; align-items: center; margin-top: 2px; font-size: 12px; color: var(--muted); }
   .t-mandatory { border-left-color: var(--blue); } .t-normal { border-left-color: var(--green); } .t-abnormal { border-left-color: var(--yellow); }
   .t-neutral { border-left-color: var(--neutral); } .t-off { border-left-color: var(--line); } .t-fault { border-left-color: var(--red); }
+  /* run list management: the selection mode shows a checkbox on every item, and hidden runs have a tab of their own */
+  .side .tabs button { padding: 4px 12px; }
+  .side .sum { align-self: center; }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  .item.pick { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; cursor: pointer; }
+  .item.pick input { grid-row: span 2; }
+  .item.pick.on { background: var(--select); }
   .pane { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
   .panel { border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; }
   .panel > h2 { margin-bottom: 10px; }
@@ -298,6 +305,9 @@
               // model screen: the last answer of each button, kept until the screen is left, and a request in flight
               modelCheck: null, modelSync: null, modelBusy: false,
               refresh: false,  // the next load() forces a messenger rescan of the run list first
+              // run list: the tab on display ("shown" or "hidden"), the selection mode and the runs picked in it,
+              // and the action running on them ({ kind, done, total })
+              listTab: "shown", picking: false, picked: {}, bulk: null,
               afterStart: false,  // a start requested on this page: the run screen opens once it is running
               auto: true,  // reload every 5 seconds
               fix: null,  // the remedy being carried out ({id, code, run}): its button shows the progress, the others wait
@@ -578,17 +588,50 @@
   }
   function runItem(r) {
     const problems = (r.dead_letters || 0) + (r.errors || 0) + (r.checks_passed === false ? 1 : 0);
-    return `<a class="item t-${mark(shownState(r))}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
-      <span class="ttl">${esc(r.title || r.run)}</span>
-      <span class="sub">${chip(shownState(r), r.paused_provider)}<span>${short(r.started_at)}</span>${problems && !r.action_needed ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
+    const body = `<span class="ttl">${esc(r.title || r.run)}</span>
+      <span class="sub">${chip(shownState(r), r.paused_provider)}<span>${short(r.started_at)}</span>${problems && !r.action_needed ? `<span class="chip fault">${problems}</span>` : ""}</span>`;
+    // In the selection mode an item is a checkbox: a click picks the run instead of opening it.
+    if (S.picking) return `<label class="item pick t-${mark(shownState(r))}${S.picked[r.run] ? " on" : ""}"${tip(itemTip(r))}>
+      <input type="checkbox" id="pick-${esc(r.run)}" data-pick="${esc(r.run)}"${S.picked[r.run] ? " checked" : ""}${S.bulk ? " disabled" : ""}>${body}</label>`;
+    return `<a class="item t-${mark(shownState(r))}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>${body}</a>`;
+  }
+  // The runs of the tab on display. The tab of the hidden runs exists only while there is one.
+  function listed() {
+    const runs = S.overview ? S.overview.runs : [], hidden = runs.filter((r) => r.hidden);
+    const tab = S.listTab === "hidden" && hidden.length ? "hidden" : "shown";
+    return { tab, hidden, rows: tab === "hidden" ? hidden : runs.filter((r) => !r.hidden) };
+  }
+  const pickedRuns = () => listed().rows.map((r) => r.run).filter((run) => S.picked[run]);
+  // What is done with the picked runs, as keys of texts: the button's label, its label while the action runs, its
+  // tooltip, and the messages that report how many runs were handled and how many were not.
+  const BULK = {
+    hide: { label: "runs.hide.label", busy: "runs.hide.busy", tip: "runs.hide.tip", done: "runs.hide.done", failed: "runs.hide.failed" },
+    unhide: { label: "runs.unhide.label", busy: "runs.unhide.busy", tip: "runs.unhide.tip", done: "runs.unhide.done", failed: "runs.unhide.failed" },
+    delete: { label: "common.delete", busy: "runs.delete.busy", tip: "runs.delete.tip", done: "runs.delete.done", failed: "runs.delete.failed" },
+  };
+  // The tooltip of the button that starts the selection, by the tab on display: [a dashboard that only observes,
+  // the program that runs the agents]. Only the second one can delete.
+  const PICK_TIP = { shown: ["runs.pick.hide_tip", "runs.pick.hide_or_delete_tip"], hidden: ["runs.pick.unhide_tip", "runs.pick.unhide_or_delete_tip"] };
+  function bulkButton(kind, n, cls = "") {
+    const keys = BULK[kind], busy = S.bulk && S.bulk.kind === kind;
+    return `<button data-bulk="${kind}" class="${[cls, busy ? "busy" : ""].filter(Boolean).join(" ")}"${!n || S.bulk ? " disabled" : ""}${tip(tr(keys.tip))}>${busy ? `${tx(keys.busy)} ${S.bulk.done}/${S.bulk.total}` : tx(keys.label)}</button>`;
   }
   function renderRuns() {
     const o = S.overview; if (!o) return "";
-    const t = o.totals;
-    const side = `<aside class="side"><div class="row"><button id="runs-new" class="primary grow">${tx("runs.new")}</button>
+    const { tab, hidden, rows } = listed(), n = pickedRuns().length;
+    const t = tab === "hidden" ? o.hidden_totals : o.totals;
+    // A run is deleted by the program that runs the agents: a dashboard that only observes offers no deletion.
+    const live = !!(o.health && o.health.live);
+    const head = S.picking
+      ? `<div class="row">${bulkButton(tab === "hidden" ? "unhide" : "hide", n)}${live ? bulkButton("delete", n, "danger") : ""}<span class="grow"></span><button id="runs-pick-end"${S.bulk ? " disabled" : ""}>${tx("common.done")}</button></div>
+        <div class="row"><span class="sum grow">${tx("runs.pick.count", { count: n })}</span><button id="runs-pick-all" class="small"${S.bulk || !rows.length ? " disabled" : ""}>${tx(n === rows.length && n ? "runs.pick.none" : "runs.pick.all")}</button></div>`
+      : `<div class="row"><button id="runs-new" class="primary grow">${tx("runs.new")}</button>
         <button data-refresh${tip(tr("runs.refresh_tip", { seconds: Math.round(o.runs_age_seconds) }))}>${tx("runs.refresh")}</button></div>
-      <span class="sum tip"${tip(tr("runs.summary_tip", { in_progress: t.in_progress, waiting: t.waiting, finished: t.finished }))}>${tx("runs.total", { count: t.runs, cost: usd(t.cost_usd) })}</span>
-      <div class="list" data-keep-scroll="runs">${o.runs.map(runItem).join("")}</div></aside>`;
+        <div class="row"><span class="sum tip grow"${tip(tr("runs.summary_tip", { in_progress: t.in_progress, waiting: t.waiting, finished: t.finished }))}>${tx("runs.total", { count: t.runs, cost: usd(t.cost_usd) })}</span>
+          <button id="runs-pick" class="small"${o.runs.length ? "" : " disabled"}${tip(tr(PICK_TIP[tab][+live]))}>${tx("runs.pick.start")}</button></div>`;
+    const tabs = hidden.length ? `<div class="tabs"><button data-list="shown" class="${tab === "shown" ? "active" : ""}">${tx("runs.tabs.shown")}<span class="n">${o.runs.length - hidden.length}</span></button>
+        <button data-list="hidden" class="${tab === "hidden" ? "active" : ""}">${tx("runs.tabs.hidden")}<span class="n">${hidden.length}</span></button></div>` : "";
+    const side = `<aside class="side">${head}${tabs}<div class="list" data-keep-scroll="runs">${rows.map(runItem).join("")}</div></aside>`;
     return `<div class="split">${side}<div class="pane">${renderDetail()}</div></div>`;
   }
 
@@ -600,7 +643,7 @@
                   tr("run.meta.tokens", { input: num(d.input_tokens), output: num(d.output_tokens) }), d.budget_increase_usd ? tr("run.meta.extra_budget", { amount: usd(d.budget_increase_usd) }) : "",
                   d.subscription_usd ? tr("run.meta.subscription", { amount: usd(d.subscription_usd) }) : ""].filter(Boolean).join("\n");
     const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
-        <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">${tr("runs.resumes", { time: when(d.paused_until) })}</span>` : ""}
+        <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">${tr("runs.resumes", { time: when(d.paused_until) })}</span>` : ""}${d.hidden ? `<span class="chip off tip"${tip(tr("runs.hidden_tip"))}>${tx("runs.tabs.hidden")}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
       <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
         <button data-action="resume" data-run="${esc(d.run)}"${tip(tr("run.resume_tip"))}>${tx("run.redeliver")}</button>
@@ -1048,6 +1091,28 @@
     await load();
   }
 
+  // Hide, show again or delete the picked runs, one request for each run. A run that could not be handled does
+  // not stop the others: how many were left and why is reported once all were tried.
+  async function bulk(kind) {
+    const runs = pickedRuns(), keys = BULK[kind];
+    if (!runs.length || S.bulk) return;
+    if (kind === "delete" && !(await ask(tr("runs.delete.confirm", { count: runs.length }), tr(keys.label), true))) return;
+    const reasons = [];
+    let failed = 0;
+    S.bulk = { kind, done: 0, total: runs.length }; S.error = null; S.notice = null; render();
+    for (const run of runs) {
+      try {
+        await api("/api/runs/" + encodeURIComponent(run) + "/" + kind, {});
+        if (kind === "delete" && S.run === run) { S.detail = null; location.hash = "#/runs"; }  // the run on display is gone
+      } catch (e) { failed += 1; if (!reasons.includes(e.message)) reasons.push(e.message); }
+      S.bulk.done += 1; render();
+    }
+    S.bulk = null; S.picking = false; S.picked = {};
+    if (runs.length > failed) notify(tr(keys.done, { count: runs.length - failed }));
+    await load();
+    if (failed) { S.error = `${tr(keys.failed, { count: failed })} ${reasons.join(" ")}`; render(); }  // after load(), which clears the error
+  }
+
   function openProject(path) {
     act(tr("project.open_title"), async () => {
       const r = await api("/api/app/project", { path });
@@ -1125,6 +1190,9 @@
     "browse-choose": () => openProject(S.browse.path),
     // opens on the write tab, with the branches the repository has now
     "runs-new": () => { delete S.md["start-instruction"]; S.newRun = null; S.base = null; openLayer({ kind: "start" }); loadNewRun(); },
+    "runs-pick": () => { S.picking = true; S.picked = {}; render(); },
+    "runs-pick-end": () => { S.picking = false; S.picked = {}; render(); },
+    "runs-pick-all": () => { const rows = listed().rows, all = pickedRuns().length === rows.length; S.picked = {}; if (!all) rows.forEach((r) => { S.picked[r.run] = true; }); render(); },
     "org-history": () => openLayer({ kind: "history" }),
     "models-check": () => modelAction("modelCheck", tr("models.check.title"), () => api("/api/models/check")),
     "models-sync": async () => {
@@ -1145,6 +1213,8 @@
     ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); }],
     ["[data-md-tab]", (el) => mdTab(el.closest(".md"), el.dataset.mdTab)],
     ["[data-refresh]", () => { S.refresh = true; load(); }],
+    ["[data-list]", (el) => { S.listTab = el.dataset.list; S.picked = {}; render(); }],
+    ["[data-bulk]", (el) => bulk(el.dataset.bulk)],
     // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
     ["[data-action]", async (el) => {
       const a = el.dataset.action, run = el.dataset.run;
@@ -1177,6 +1247,7 @@
     else if (el.id === "auto") S.auto = el.checked;
     else if (el.id === "type-filter") { S.typeFilter = el.value; render(); }
     else if (el.id === "start-base") S.base = el.value;
+    else if (el.matches("[data-pick]")) { S.picked[el.dataset.pick] = el.checked; render(); }
     else if (el.id === "app-language") changeLanguage(el.value);
     else if (el.matches("[data-path]") && choice(el)) onField(el);
     else if (el.matches("select[data-prov]")) onProvider(el);

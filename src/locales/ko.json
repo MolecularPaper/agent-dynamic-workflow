@@ -772,6 +772,42 @@
     "refresh_tip": "작업 목록을 새로고침 합니다.\n{{seconds}}초 전에 새로고침되었습니다.",
     "refresh": "새로고침",
     "summary_tip": "진행 중 {{in_progress}} · 대기·정지 {{waiting}} · 완료 {{finished}}",
+    "pick": {
+      "start": "선택",
+      "hide_tip": "숨길 run을 선택합니다.",
+      "hide_or_delete_tip": "숨기거나 삭제할 run을 선택합니다.",
+      "unhide_tip": "목록에 다시 표시할 run을 선택합니다.",
+      "unhide_or_delete_tip": "목록에 다시 표시하거나 삭제할 run을 선택합니다.",
+      "count": "{{count}}개 선택",
+      "all": "전체 선택",
+      "none": "선택 해제"
+    },
+    "tabs": {
+      "shown": "목록",
+      "hidden": "숨김"
+    },
+    "hidden_tip": "목록에서 숨긴 run입니다.",
+    "hide": {
+      "label": "숨기기",
+      "busy": "숨기는 중",
+      "tip": "선택한 run을 목록에서 숨깁니다.",
+      "done": "run {{count}}개를 숨겼습니다.",
+      "failed": "run {{count}}개를 숨기지 못했습니다."
+    },
+    "unhide": {
+      "label": "숨기기 해제",
+      "busy": "해제 중",
+      "tip": "선택한 run을 목록에 다시 표시합니다.",
+      "done": "run {{count}}개를 목록에 다시 표시했습니다.",
+      "failed": "run {{count}}개를 목록에 다시 표시하지 못했습니다."
+    },
+    "delete": {
+      "busy": "삭제하는 중",
+      "tip": "선택한 run을 삭제합니다.\n삭제한 run은 복구할 수 없습니다.",
+      "confirm": "run {{count}}개를 삭제합니까?\n메시지 이력, 브랜치, worktree, 트레이스가 삭제되고 복구할 수 없습니다.\n진행 중인 run은 삭제되지 않습니다.",
+      "done": "run {{count}}개를 삭제했습니다.",
+      "failed": "run {{count}}개를 삭제하지 못했습니다."
+    },
     "new_tip": "Management 모델 {{model}} · 전략 {{strategy}}\n예산 {{budget}}\n프로바이더 {{providers}}",
     "base_tip": "작업의 출발점이 되는 브랜치입니다.",
     "base": "기준 브랜치",
