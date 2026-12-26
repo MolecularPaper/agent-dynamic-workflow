@@ -10,15 +10,24 @@
 # to one newer release together.
 # The claude-code extra is installed so the executable supports models.providers.<name>.kind: claude_code; the
 # build fails (--require) instead of producing a file that refuses that provider at runtime start.
+# Two build types (src/desktop/build.py): Release, the optimized file for users, and Debug, the file a debugger can
+# attach to. A manual run chooses one; a version tag builds Release.
 # Runs on demand and for version tags; the files are workflow artifacts (no code signing, see 09-operations §8).
 name: Desktop build
-# The run title shows the version being built. run-name is evaluated before any job starts and reads only the
-# github, inputs and vars contexts, so it cannot read pyproject.toml: the version is written here and
-# tests/unit/test_desktop_build.py fails when it differs from [project].version.
-run-name: Desktop build v0.6.0
+# The run title is build-<branch or tag>-<build type>-<version>-<run number>. run-name is evaluated before any job
+# starts and reads only the github, inputs and vars contexts, so it cannot read pyproject.toml: the version is
+# written here and tests/unit/test_desktop_build.py fails when it differs from [project].version.
+run-name: build-${{ github.ref_name }}-${{ inputs.build_type || 'Release' }}-0.6.0-${{ github.run_number }}
 
 on:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: Build type
+        type: choice
+        options: [Release, Debug]
+        default: Release
+        required: true
   push:
     tags: ["v*"]
 
@@ -26,7 +35,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
+  # a Release and a Debug run of the same branch do not cancel each other
+  group: desktop-build-${{ github.ref }}-${{ inputs.build_type || 'Release' }}
   cancel-in-progress: true
 
 jobs:
@@ -40,6 +50,7 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-22.04, ubuntu-22.04-arm]
     env:
       UV_PYTHON: "3.12"
+      BUILD_TYPE: ${{ inputs.build_type || 'Release' }}  # a tag push has no inputs
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,19 +63,23 @@ jobs:
       - name: Install uv
         run: python -m pip install "uv==0.8.17"
 
-      - name: Install dependencies (locked, with the desktop, build and claude-code extras)
-        run: uv sync --frozen --extra desktop --extra build --extra claude-code
+      - name: Install dependencies (locked, with the desktop, build and claude-code extras; Debug adds the debugger)
+        run: uv sync --frozen --extra desktop --extra build --extra claude-code ${{ env.BUILD_TYPE == 'Debug' && '--extra debug' || '' }}
 
       - name: Build the executable
-        run: uv run --frozen python -m src.desktop.build --require claude_agent_sdk
+        run: uv run --frozen python -m src.desktop.build --build-type ${{ env.BUILD_TYPE }} --require claude_agent_sdk
 
       - name: Smoke test (browser mode, no window)
         shell: bash
         run: |
           set -euo pipefail
           exe=dist/adw-desktop; [ "$RUNNER_OS" = "Windows" ] && exe=dist/adw-desktop.exe
-          # stderr goes to a file: the Windows/macOS builds are --windowed and have no console of their own
-          "$exe" --browser --no-open --port 8799 --verbose >app.log 2>&1 & pid=$!
+          # A Debug file is started with its debugger: it serves the status only after the debugger listens. A
+          # Release file does not know the option.
+          debug=false; debug_option=""
+          if [ "$BUILD_TYPE" = "Debug" ]; then debug=true; debug_option="--debug-port 5678"; fi
+          # stderr goes to a file: the Windows/macOS Release builds are --windowed and have no console of their own
+          "$exe" --browser --no-open --port 8799 --verbose $debug_option >app.log 2>&1 & pid=$!
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8799/api/app/status >status.json 2>/dev/null; then break; fi
             if ! kill -0 "$pid" 2>/dev/null; then  # died before serving: report its exit code and output
@@ -75,6 +90,7 @@ jobs:
           done
           if [ ! -s status.json ]; then echo "no answer from /api/app/status within 30s" >&2; cat app.log >&2; exit 1; fi
           cat status.json; grep -q '"frozen": *true' status.json
+          grep -q "\"debug\": *$debug" status.json || { echo "the executable is not a $BUILD_TYPE build" >&2; exit 1; }
           # the executable itself must import the SDK the claude_code provider needs (not only the build machine);
           # on failure app.log holds the import error (the only clue to what the bundle dropped)
           grep -q '"claude_agent_sdk": *true' status.json || { echo "the executable cannot import claude_agent_sdk" >&2; cat app.log >&2; exit 1; }
@@ -85,8 +101,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
+          # the Release files keep the names the earlier builds used
+          suffix=""
+          if [ "$BUILD_TYPE" = "Debug" ]; then suffix="-debug"; fi
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp dist/adw-desktop.exe out/
+            cp dist/adw-desktop.exe "out/adw-desktop$suffix.exe"
           else
             name="adw-desktop-$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
             # RUNNER_ARCH is X64 or ARM64. The Linux arm64 file is named after its architecture; the Linux x64
@@ -94,13 +113,13 @@ jobs:
             if [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ARCH" != "X64" ]; then
               name="$name-$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
             fi
-            tar -czf "out/$name.tar.gz" -C dist adw-desktop
+            tar -czf "out/$name$suffix.tar.gz" -C dist adw-desktop
           fi
           ls -la out
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: adw-desktop-${{ matrix.os }}
+          name: adw-desktop-${{ matrix.os }}${{ env.BUILD_TYPE == 'Debug' && '-debug' || '' }}
           path: out/*
           if-no-files-found: error
