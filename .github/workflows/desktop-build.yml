@@ -17,7 +17,7 @@ name: Desktop build
 # The run title is build-<branch or tag>-<build type>-<version>-<run number>. run-name is evaluated before any job
 # starts and reads only the github, inputs and vars contexts, so it cannot read pyproject.toml: the version is
 # written here and tests/unit/test_desktop_build.py fails when it differs from [project].version.
-run-name: build-${{ github.ref_name }}-${{ inputs.build_type || 'Release' }}-0.6.0-${{ github.run_number }}
+run-name: build-${{ github.ref_name }}-${{ inputs.build_type || 'Release' }}-0.7.0-${{ github.run_number }}
 
 on:
   workflow_dispatch:
