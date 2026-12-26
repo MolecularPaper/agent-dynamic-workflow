@@ -154,4 +154,7 @@ calc.py 구현
   락은 메모리를 신뢰할 수 있는 경계다: 서빙 프로세스가 락을 놓았다가(데스크톱의 정지) 다시 쥐면(시작) run 캐시를 모두 버리고 파일을 다시 읽으므로, 그 사이 다른 프로세스가 추가한 레코드나 미러에서 복원된 파일이 반영된다.
   `fcntl`이 없는 Windows에서는 락이 없다.
 - 디스크가 사라질 수 있는 기기에서는 `messenger.file.mirror`로 이력 디렉터리와 `adw/*` 브랜치를 원격 저장소에 미러링한다(06 문서 5절).
+- run 삭제: 운영자가 대시보드에서 run을 삭제하면 `FileMessenger.delete_run`이 그 run의 이력 파일을 삭제한다(09 문서 7절).
+  파일의 레코드를 수정하거나 일부만 삭제하는 동작은 없다.
+  다른 프로세스가 이력 디렉터리를 서비스 중이면 삭제를 거부한다.
 - 검증: `tests/unit/test_file_messenger.py`, `tests/integration/test_unattended.py`.

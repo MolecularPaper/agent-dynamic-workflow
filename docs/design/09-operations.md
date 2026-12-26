@@ -35,7 +35,9 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 3. 봇을 서버에 초대한다.
    필요한 scope와 권한은 다음과 같다.
    - scope: `bot`, `applications.commands`
-   - 권한: Manage Channels, Manage Webhooks, Create Public Threads, Send Messages in Threads, Read Message History, Add Reactions, Attach Files
+   - 권한: Manage Channels, Manage Webhooks, Manage Threads, Create Public Threads, Send Messages in Threads, Read Message History, Add Reactions, Attach Files
+     `Manage Threads` 권한은 대시보드에서 run을 삭제할 때 run의 스레드를 삭제하는 데 사용한다(출처: [Discord Channel Resource](https://docs.discord.com/developers/resources/channel), 2026-12-24 확인).
+     이 권한이 없는 봇에서는 run 삭제만 거부되고 다른 기능은 그대로 동작한다.
 4. `DISCORD_BOT_TOKEN`을 설정하고(환경 변수 또는 대시보드의 'API 키·토큰'), 서버 ID를 `.adw/config.yaml`의 `messenger.discord.guild_id`에 기록한다.
    서버 ID는 Discord 클라이언트의 '개발자 모드'를 켠 뒤 서버 이름을 우클릭 → 'ID 복사'로 얻는다(출처: [Discord 지원 문서](https://support.discord.com/hc/en-us/articles/206346498)).
 5. 데스크톱 프로그램에서 '에이전트 실행' 방식으로 런타임을 시작한다(4절).
@@ -98,6 +100,7 @@ ADW는 데스크톱 프로그램으로만 실행한다.
 | 예산 도달 | Director가 `QUESTION(kind=budget)`을 게시하고 run이 멈춘다. `/adw answer text:<답변> budget_usd:<추가액>` 또는 답변 폼의 '추가 예산'으로 예산을 늘리면 이어진다(07 문서 2절). |
 | 현황 | `/adw status` 또는 실행 화면에서 확인한다. 상태 문서는 실행 화면의 '문서' 탭과 `GET /api/runs/{run}`의 `status_markdown`에 있다. |
 | 취소 | `/adw cancel run:<run>` 또는 실행 화면의 'run 취소'로 취소한다. |
+| run 숨기기와 삭제 | 실행 화면의 run 목록에서 '선택'을 누르고 run을 선택한 뒤 '숨기기' 또는 '삭제'를 누른다(7절의 'run 목록 관리'). 숨긴 run은 '숨김' 탭에서 '숨기기 해제'로 다시 표시한다. 삭제는 에이전트 실행 방식의 프로그램에서만 실행할 수 있다. 진행 중인 run은 삭제할 수 없으므로 먼저 취소한 뒤에 삭제한다. 삭제한 run은 복구할 수 없다. Discord의 `/adw` 명령에는 이 기능이 없다. |
 | 재개 | 재시작 후에는 자동이다(`workflow.auto_resume`, 06 문서 3절). 수동 재개는 에이전트 실행 방식의 런타임이 실행 중일 때 Discord `/adw resume run:<run id>` 또는 실행 화면의 '재전달'로 한다. 두 프로세스가 같은 run을 동시에 처리하면 메시지가 중복 처리된다(메시지 이력 파일은 락으로 두 번째 서빙 프로세스를 거부한다). |
 | 문제 조치 | 런타임이 시작하지 못하거나 run이 '조치 필요'로 표시되면 화면에 표시된 원인을 확인하고 조치 버튼을 선택한다(7절의 '문제 진단과 조치'). Discord에서는 `ERROR` 메시지의 요약으로 원인을 확인하고, 원인을 해결한 뒤 `/adw resume run:<run id>`로 멈춘 메시지를 다시 시도한다. |
 | 프로바이더 정지 | 플랜 사용량 한도와 일시 오류 쿨다운은 프로바이더별로 걸리고 저절로 풀린다(`STATUS(kind=usage_limit\|retry)`로 이력에 기록). 대시보드 상단 막대의 런타임 상태를 눌러 여는 패널의 '프로바이더 정지' 행과 run 목록의 상태 칩(`사용량 한도 정지 (anthropic)`, `프로바이더 재시도 대기 (openai)`)으로 본다. `/adw resume`은 쿨다운만 즉시 해제한다. |
@@ -286,7 +289,7 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
 
   런타임이 시작하거나 중지하는 동안에는 상태 표시를 흰색으로 0.5 Hz, 점등과 소등 1:1로 점멸한다.
   이 값은 규격의 점멸 주파수 f1 범위인 0.4~0.8 Hz(4.2.3)에 있다.
-  위험 동작 버튼(run 취소, 런타임 중지, 값 삭제)은 빨간 글자와 테두리로 표시한다.
+  위험 동작 버튼(run 취소, run 삭제, 런타임 중지, 값 삭제)은 빨간 글자와 테두리로 표시한다.
   규격은 정지 조작기에 검정을 우선하되 빨강도 허용한다(5.2.1.2).
 - 설정 화면의 메뉴: 왼쪽 메뉴는 설정 파일의 최상위 섹션마다 한 항목(일반, 메신저, 모델, 워크플로우, Git, 도구, 규칙, 로깅)과 'API 키·토큰', '언어'로 구성된다.
   '언어'는 설정 파일의 항목이 아니라 프로그램의 설정이다.
@@ -313,7 +316,7 @@ run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답�
   모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API, Codex 프로바이더의 `codex app-server`(`model/list`), Antigravity 프로바이더의 `agy models` 명령으로 조회하며 LLM 추론은 호출하지 않는다.
   Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고 Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
 
-동작 원리: 대시보드는 run 목록의 짧은 캐시와 개요 행 캐시(메시지 수·마지막 메시지 ID가 같으면 재계산하지 않음) 외에 자체 상태가 없다.
+동작 원리: 대시보드는 run 목록의 짧은 캐시, 개요 행 캐시(메시지 수·마지막 메시지 ID가 같으면 재계산하지 않음), 숨긴 run의 목록 파일(`$ADW_HOME/hidden-runs/`) 외에 자체 상태를 두지 않는다.
 작업 항목 상태는 이력을 한 번 순회하여 계산하므로(`RunView.latest_states`) 5,000개 메시지의 run 5개에서 개요 응답이 약 1.8초에서 0.16초로 줄었다(성능 감사 2026-09-30).
 run 목록(`list_runs`, Discord에서는 runs 포럼의 아카이브 스레드까지 읽는 REST 호출)은 30초 동안 캐시하고 '새로고침' 버튼(`POST /api/runs/refresh`, JSON 본문 필요)으로 강제 갱신하되 5초에 한 번을 넘지 않는다.
 run 목록은 GET 요청으로 강제 갱신할 수 없고, 존재하지 않는 run ID는 길드 전체 스캔(`load_run`) 전에 404로 거부한다.
@@ -393,6 +396,51 @@ Markdown 입력: '새 run'의 지시사항과 답변 폼의 답변은 Markdown�
   조치는 프로그램 실행, 브라우저 열기, Discord 요청을 모의 객체로 대체하여 테스트했다.
   실제 환경에서 확인하지 않은 항목은 Windows에서의 `claude update` 실행 결과, API 키 인증을 사용하는 PC에서의 `claude auth status` 종료 코드, 실제 봇의 `PATCH /applications/@me` 응답이다.
 
+run 목록 관리: run 목록에서 run을 숨기고, 숨긴 run을 다시 표시하고, run을 삭제한다(사용자 결정, 2026-12-25).
+- 선택 방식: 목록 위의 '선택' 버튼을 누르면 run마다 체크박스를 표시한다.
+  목록 위에는 '숨기기' 버튼('숨김' 탭에서는 '숨기기 해제' 버튼), '삭제' 버튼, '완료' 버튼, 선택한 개수, '전체 선택' 버튼을 표시한다.
+  선택 방식에서는 run을 눌러도 run 상세를 열지 않고 그 run을 선택한다.
+  작업을 실행하거나 '완료'를 누르면 선택 방식을 종료한다.
+- 탭: 숨긴 run이 하나 이상 있을 때만 목록 위에 '목록' 탭과 '숨김' 탭을 표시한다.
+  탭마다 run 개수를 표시한다.
+  목록 위의 run 개수와 비용은 표시 중인 탭의 run으로 집계한다.
+- 숨기기: 숨김 상태는 run의 메시지 이력이 아니라 이 PC의 파일 `$ADW_HOME/hidden-runs/<프로젝트 폴더 이름>.json`에 run ID의 JSON 배열로 저장한다(`src/dashboard/hidden_runs.py`의 `HiddenRuns`).
+  숨겨도 run의 메시지, 브랜치, 에이전트의 진행은 변경되지 않는다.
+  숨김 상태는 다른 PC의 대시보드와 Discord에는 반영되지 않는다.
+  메시지 이력에 저장하지 않는 이유는 Discord에서 이 프로세스가 열지 않은 run의 이력을 읽지 않으므로, 이력에 저장하면 목록을 표시할 때마다 모든 run의 이력을 내려받아야 하기 때문이다.
+  숨기기와 숨기기 해제는 에이전트 실행 방식과 관찰 전용 방식 모두에서 실행할 수 있고, 되돌릴 수 있으므로 확인 팝업 없이 실행한다.
+  숨긴 run의 상세에는 '숨김' 표시가 나타난다.
+- 삭제 조건: 삭제는 에이전트 실행 방식의 프로그램에서만 실행하며, 관찰 전용 방식의 페이지는 '삭제' 버튼을 표시하지 않는다.
+  삭제할 수 있는 run은 완료된 run(`FINAL_REPORT`가 있음), 취소된 run(`CANCEL`이 있음), `DIRECTIVE`가 없는 run이다.
+  진행 중인 run은 먼저 취소해야 삭제할 수 있다.
+  run의 메시지가 메일박스에서 대기 중이거나 처리 중이면 삭제를 거부한다.
+  거부할 때는 409와 함께 원인과 운영자가 할 조치를 적은 문장으로 응답한다(`src/errors.py`의 `RunDeletionRefused`).
+- 삭제 대상: 삭제하는 것은 run의 메시지 이력, 로컬 브랜치 `adw/<run>/...` 전부(병합되지 않은 브랜치 포함), worktree, 트레이스 디렉터리 `<trace_dir>/<run>/`이다.
+  원격 저장소의 브랜치와 PR은 삭제하지 않는다.
+  삭제한 run은 복구할 수 없으므로 페이지가 확인 팝업에서 운영자의 확인을 받은 뒤에 요청한다.
+- 삭제 순서: 구현 위치는 `Runtime.delete_run`과 `src/orchestration/removal.py`의 `RunRemoval`이다.
+  순서는 조건 검사, 메신저의 사전 검사(`Messenger.check_deletable`), worktree 제거와 브랜치 삭제(`Delivery.delete_branches`), 트레이스 디렉터리 삭제(`TraceWriter.delete_run`), 메시지 이력 삭제(`Messenger.delete_run`), 프로세스의 메모리와 run 목록과 숨김 목록에서 run 제거의 여섯 단계다.
+  조건 검사를 통과한 뒤부터는 그 run의 메시지를 메일박스에 추가하지 않고 폐기한다.
+  그 이유는 삭제한 뒤에 실행되는 재시도 타이머가 삭제된 run의 핸들러를 실행하여 모델을 호출하는 것을 막기 위해서다.
+  메시지 이력을 마지막에 삭제하는 이유는 run 목록을 메시지 이력에서 읽으므로, 삭제가 도중에 실패해도 run이 목록에 남아 다시 삭제할 수 있기 때문이다.
+  `git branch -D`와 worktree 제거는 실패를 호출자에게 전달하지 않으므로, 삭제한 뒤 남은 브랜치를 조회하여 남은 브랜치가 있으면 삭제를 중단하고 브랜치 이름을 오류 문구에 표시한다.
+- 전송 계층: `file` 전송은 이력 파일 `<ledger_dir>/<run>.jsonl`을 삭제하며, 다른 프로세스가 이력 디렉터리를 서비스 중이면 삭제를 거부한다.
+  Discord 전송은 run의 스레드를 모두 삭제하며, 삭제한 스레드는 Discord에서 복구할 수 없다.
+  스레드 삭제에는 `Manage Threads` 권한이 필요하다(출처: [Discord Channel Resource](https://docs.discord.com/developers/resources/channel), 2026-12-24 확인).
+  사전 검사에서 봇의 권한을 확인하고(`undeletable_channels`), 권한이 없는 채널이 있으면 아무것도 삭제하지 않고 그 채널의 이름을 오류 문구에 표시한다.
+  부서 채널과 조직 채널의 스레드를 먼저 삭제하고, run을 목록에 나타내는 `adw-runs` 포럼의 게시글을 마지막에 삭제한다.
+- 이력 미러: 삭제한 run의 이력 파일은 다음 동기화에서 미러 브랜치의 최신 커밋에서 제거되고, 이전 커밋에는 남는다.
+  삭제한 브랜치의 push 기록(`refs/adw-mirror/<remote>/...`)은 삭제한다(`LedgerMirror.forget_branches`).
+  원격 저장소의 run 브랜치는 삭제하지 않는다.
+- API와 페이지: 경로는 `POST /api/runs/{run}/hide`, `unhide`, `delete`다.
+  페이지는 선택한 run마다 요청을 하나씩 순서대로 보내고, 실행 중인 버튼에 진행 개수('삭제하는 중 1/3')를 표시한다.
+  일부 run의 요청이 실패해도 나머지 run을 계속 처리하고, 모두 끝나면 처리한 개수, 처리하지 못한 개수, 실패한 이유를 알림으로 표시한다.
+  `GET /api/overview`는 run마다 `hidden`을 내려 주며, `totals`는 숨기지 않은 run을, `hidden_totals`는 숨긴 run을 집계한다.
+  `GET /api/runs/{run}`의 응답에도 `hidden`이 있다.
+- 검증: 테스트 파일은 `tests/unit/test_hidden_runs.py`, `tests/unit/test_dashboard.py`, `tests/unit/test_file_messenger.py`, `tests/unit/test_messaging_consistency.py`, `tests/unit/test_trace.py`, `tests/integration/test_run_removal.py`, `tests/browser/test_run_list_page.py`다.
+  Discord의 스레드 삭제는 모의 객체로 대체하여 테스트했다.
+  실제 환경에서 확인하지 않은 항목은 실제 Discord 서버에서의 스레드 삭제와, Windows에서 worktree 디렉터리나 이력 파일을 다른 프로그램이 사용 중일 때의 삭제다.
+
 보안: 인증이 없으므로 루프백 주소 `127.0.0.1`에서만 제공하며, 바인드 주소를 바꾸는 설정과 옵션은 없다(`src/config.py`의 `DASHBOARD_HOST`).
 `Host` 헤더가 루프백 이름(`localhost`, `127.0.0.1`, `::1`)이 아닌 요청(DNS rebinding)은 421로 거부하고, 조치 요청은 JSON 본문을 요구해 다른 사이트의 폼 전송(CSRF)을 막는다(`src/dashboard/guard.py`).
 응답에는 API 키·토큰이 포함되지 않는다(환경 변수 이름과 유무만 표시).
@@ -413,6 +461,8 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `/api/markdown` | POST | 요청 본문의 `text`(Markdown). 응답은 `html`이며 저장하는 것은 없다 | 동작 |
 | `/api/runs`(시작), `/api/runs/{run}/answer`·`cancel`, `/api/runs/refresh` | POST | 메신저에 게시 | 409 |
 | `/api/runs/{run}/resume`·`redeliver` | POST | 이 프로세스의 런타임. 관찰 전용 방식에서는 409 | 409 |
+| `/api/runs/{run}/hide`·`unhide` | POST | 이 PC의 숨김 목록 파일(`$ADW_HOME/hidden-runs/`)에 기록하며, 메신저에는 게시하지 않는다. | 409 |
+| `/api/runs/{run}/delete` | POST | 이 프로세스의 런타임이 run의 메시지 이력, 로컬 브랜치, worktree, 트레이스를 삭제한다. 관찰 전용 방식과 삭제할 수 없는 run에는 409로 응답한다. | 409 |
 | `/api/settings`, `/api/secrets` | GET | `.adw/config.yaml`, `$ADW_HOME/secrets.yaml`(값은 힌트만) | 동작 |
 | `/api/settings`, `/api/secrets` | POST | 위 파일에 기록 | 동작 |
 | `/api/app/status`, `/api/app/browse` | GET | 데스크톱 컨트롤러 | 동작 |

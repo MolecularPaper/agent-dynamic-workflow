@@ -56,6 +56,9 @@
   `git.keep_branches: false`이면 작업용 브랜치에 이미 병합된 중간 브랜치(Department·Team·Worker)만 삭제한다(`merge-base --is-ancestor`로 확인).
   취소된 run처럼 병합되지 않은 브랜치는 커밋 유실을 막기 위해 남긴다.
   작업용 브랜치(`adw/<run>/_base`)는 PR의 head이므로 항상 남긴다.
+- 운영자가 대시보드에서 run을 삭제하면 `Delivery.delete_branches`가 그 run의 worktree를 제거하고, 병합 여부와 관계없이 그 run의 로컬 브랜치를 모두 삭제한다(09 문서 7절).
+  작업용 브랜치(`adw/<run>/_base`)도 삭제한다.
+  원격 저장소에 push된 브랜치는 삭제하지 않는다.
 
 ## 3. 충돌 해결(자식 브랜치 쪽에서 해결)
 

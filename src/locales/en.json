@@ -43,6 +43,8 @@
       "question_changed": "This question was already answered and another question is open now (run {{run}}). Check the question shown on the screen, then answer again.",
       "resume_needs_serve": "Only the program that runs the agents can redeliver. Use the screen of the program whose run mode is 'Run agents', or enter /adw resume in Discord.",
       "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
+      "delete_needs_serve": "Only the program that runs the agents can delete a run. Use the screen of the program whose run mode is 'Run agents'.",
+      "hidden_not_saved": "The list of hidden runs could not be saved ({{path}}). {{reason}}",
       "no_controller": "This screen cannot change the project or the runtime. Change them on the screen of the desktop program adw-desktop.",
       "bad_fix_request": "The action request is not in the right form. Open the screen again, then choose again.",
       "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
@@ -110,18 +112,24 @@
       "guild_missing": "There is no Discord server id. Enter 'Server (guild) id' in the Messenger menu of the settings.",
       "token_missing": "There is no Discord bot token. Save the bot token in 'API keys & tokens' of the settings.",
       "category_missing": "There is no Discord category name. Enter 'Category' in the Messenger menu of the settings.",
-      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again."
+      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again.",
+      "threads_not_deletable": "The Discord bot cannot delete threads in some channels ({{channels}}). Allow the Manage Threads permission for the bot's role in the Discord server settings, then delete the run again."
     },
     "messenger": {
       "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
       "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
-      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen."
+      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen.",
+      "file_not_deleted": "The message history file could not be deleted ({{path}}). {{reason}} Close the program that is using the file, then delete the run again."
     },
     "run": {
       "no_commits": "The repository has no commits, so a run cannot start. Make the first commit in the project folder, then start again (git add -A, then git commit -m \"first commit\").",
       "budget_positive": "The extra budget must be an amount greater than 0.",
       "unknown_base": "The base branch cannot be found ({{base}}). The repository has no branch with this name. Give a branch that exists in the repository as the base branch.",
-      "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch."
+      "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch.",
+      "not_over": "A run in progress cannot be deleted. Cancel it with 'Cancel run' on the run screen, then delete it again.",
+      "busy": "The program is processing a message of this run. Delete it again in a moment.",
+      "branches_left": "Branches of the run could not be deleted ({{branches}}). Close the program that is using these branches or their worktree folders, then delete the run again.",
+      "trace_left": "The trace folder could not be deleted ({{path}}). {{reason}} Close the program that is using the folder, then delete the run again."
     },
     "delivery": {
       "base_not_branch": "The value given as the base branch ({{base}}) is not a branch. A PR must target a branch. Give a branch, or turn off 'Create PR/MR on completion' in the settings to run from a commit or tag."
@@ -764,6 +772,42 @@
     "refresh_tip": "Refreshes the run list.\nIt was refreshed {{seconds}} seconds ago.",
     "refresh": "Refresh",
     "summary_tip": "In progress {{in_progress}} · waiting or stopped {{waiting}} · finished {{finished}}",
+    "pick": {
+      "start": "Select",
+      "hide_tip": "Selects runs to hide.",
+      "hide_or_delete_tip": "Selects runs to hide or delete.",
+      "unhide_tip": "Selects runs to show in the list again.",
+      "unhide_or_delete_tip": "Selects runs to show in the list again or delete.",
+      "count": "{{count}} selected",
+      "all": "Select all",
+      "none": "Clear selection"
+    },
+    "tabs": {
+      "shown": "List",
+      "hidden": "Hidden"
+    },
+    "hidden_tip": "This run is hidden from the list.",
+    "hide": {
+      "label": "Hide",
+      "busy": "Hiding",
+      "tip": "Hides the selected runs from the list.",
+      "done": "{{count}} run(s) hidden.",
+      "failed": "{{count}} run(s) could not be hidden."
+    },
+    "unhide": {
+      "label": "Unhide",
+      "busy": "Unhiding",
+      "tip": "Shows the selected runs in the list again.",
+      "done": "{{count}} run(s) shown in the list again.",
+      "failed": "{{count}} run(s) could not be shown in the list again."
+    },
+    "delete": {
+      "busy": "Deleting",
+      "tip": "Deletes the selected runs.\nA deleted run cannot be recovered.",
+      "confirm": "Delete {{count}} run(s)?\nThe message history, branches, worktrees and traces are deleted and cannot be recovered.\nA run in progress is not deleted.",
+      "done": "{{count}} run(s) deleted.",
+      "failed": "{{count}} run(s) could not be deleted."
+    },
     "new_tip": "Management model {{model}} · strategy {{strategy}}\nBudget {{budget}}\nProviders {{providers}}",
     "base_tip": "The branch the run starts from.",
     "base": "Base branch",

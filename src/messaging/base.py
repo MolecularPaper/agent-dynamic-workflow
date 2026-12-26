@@ -67,6 +67,16 @@ class Messenger(ABC):
     async def list_runs(self) -> list[str]:
         return []
 
+    async def check_deletable(self, run: str) -> None:
+        """Raise ``RunDeletionRefused`` when the transport can tell beforehand that ``delete_run`` would fail.
+        Asked before anything of the run is deleted."""
+        return None
+
+    @abstractmethod
+    async def delete_run(self, run: str) -> None:
+        """Delete the run's history for good: the operator deleted the run. Raises ``RunDeletionRefused`` when
+        the history cannot be deleted; the run is then still listed, so the deletion can be asked for again."""
+
     async def close(self) -> None:
         """Release transport resources."""
         return None

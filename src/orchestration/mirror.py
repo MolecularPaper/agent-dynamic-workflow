@@ -252,6 +252,13 @@ class LedgerMirror:
     async def _record(self, branch: str, sha: str) -> None:
         await self.git.run("update-ref", self._pushed_ref(branch), sha)
 
+    async def forget_branches(self, branches: list[str]) -> None:
+        """Drop what the mirror remembers of ``branches``, which were deleted here with their run. Their copies on
+        the remote stay: the mirror pushes the branches that exist and never deletes one on the remote."""
+        for branch in branches:
+            await self.git.run("update-ref", "-d", self._pushed_ref(branch), check=False)
+            self.held.pop(branch, None)
+
     def _fail(self, message: str) -> None:
         log.warning("ledger mirror: %s", message)
         if message != self.last_error:

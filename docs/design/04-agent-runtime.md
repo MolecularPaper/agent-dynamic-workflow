@@ -22,6 +22,7 @@
   프로바이더별 세마포어로 동시 호출 수를 제한한다.
 - 트레이스: `logging.trace_dir`이 설정되면 `TraceWriter`(`agents/trace.py`)가 턴마다 `<trace_dir>/<run>/<주소>.jsonl`에 `turn_start`(모델·프로바이더·effort·`system` 프롬프트의 해시와 길이·프롬프트·도구 목록), `completion`(텍스트·도구 호출·사용량·지연), `tool_result`(인자·결과·오류 여부), `retry`, `turn_end`(결과·비용)와 쓰기 도구 호출의 `audit` 레코드를 남긴다.
   환경 변수·요청 객체·`system` 프롬프트 원문은 쓰지 않고 비밀값은 치환한다(07 문서 1절).
+  운영자가 대시보드에서 run을 삭제하면 그 run의 트레이스 디렉터리(`<trace_dir>/<run>/`)를 삭제한다(09 문서 7절).
 - 대화 맥락: 매 턴 메신저 이력에서 해당 work item의 관련 메시지를 모아 새 대화를 구성한다(`history_of`).
   대화를 별도로 저장하지 않는다(사용자 결정).
 

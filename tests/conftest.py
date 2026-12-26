@@ -14,6 +14,7 @@ from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.fake_provider import FakeProvider
 from src.llm.router import ModelRouter
 from src.messaging.memory_transport import InMemoryMessenger
+from src.orchestration.mirror import LedgerMirror
 from src.orchestration.runtime import Runtime
 
 # How long an integration test waits for a whole scripted run. A bound, not an expectation: such a run takes a
@@ -120,7 +121,7 @@ class PRMock:
 def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = None, budget: float = 1000.0,
                   git: GitService | None = None, *, retry_backoff: list[float] | None = None,
                   extra_providers: dict[str, FakeProvider] | None = None, catalog: ModelCatalog | None = None,
-                  trace_dir: Path | None = None, ownership: str = "off"
+                  trace_dir: Path | None = None, ownership: str = "off", mirror: LedgerMirror | None = None
                   ) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
     """A runtime over FakeProvider(s). ``retry_backoff`` defaults to ``[]`` (a provider that keeps failing leaves
     its message pending until ``resume``, as the older tests expect); ``extra_providers`` adds named fake
@@ -147,5 +148,6 @@ def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = N
     messenger = messenger or InMemoryMessenger()
     git = git or GitService(repo, repo.parent / "worktrees")
     pr = PRMock()
-    rt = Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router, pr_creator=pr)
+    rt = Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router, pr_creator=pr,
+                 mirror=mirror)
     return rt, messenger, provider, pr
