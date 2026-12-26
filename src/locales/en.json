@@ -864,11 +864,15 @@
     },
     "messages": {
       "all_types": "All types",
-      "recent_tip": "Only the latest {{count}} messages are shown.",
       "route": "From → To",
       "summary": "Summary",
       "item_tip": "Work item {{item}}",
-      "cost_tip": "Cost {{cost}}"
+      "cost_tip": "Cost {{cost}}",
+      "page_size": "{{count}} per page",
+      "total": "{{count}} total",
+      "matched_tip": "{{count}} messages match.",
+      "previous": "Previous",
+      "next": "Next"
     },
     "usage": {
       "agent": "Agent",

@@ -864,11 +864,15 @@
     },
     "messages": {
       "all_types": "모든 유형",
-      "recent_tip": "최근 메시지 {{count}}건만 표시합니다.",
       "route": "발신 → 수신",
       "summary": "요약",
       "item_tip": "작업 항목 {{item}}",
-      "cost_tip": "비용 {{cost}}"
+      "cost_tip": "비용 {{cost}}",
+      "page_size": "{{count}}개씩",
+      "total": "총 {{count}}건",
+      "matched_tip": "조건에 맞는 메시지는 {{count}}건입니다.",
+      "previous": "이전",
+      "next": "다음"
     },
     "usage": {
       "agent": "에이전트",

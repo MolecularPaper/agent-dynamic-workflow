@@ -78,7 +78,7 @@ async def test_a_late_detail_response_does_not_overwrite_the_current_run(page, l
         await asyncio.sleep(3)
         await route.continue_()
 
-    await page.route(f"**/api/runs/{A}", delay)
+    await page.route(f"**/api/runs/{A}?message_limit=0", delay)
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_timeout(300)
     await page.evaluate("(h) => { location.hash = h; }", f"#/runs/{B}")
@@ -99,7 +99,7 @@ async def test_no_answer_form_is_shown_while_the_next_run_is_still_loading(page,
         posts.append(request.url)
         await route.continue_()
 
-    await page.route(f"**/api/runs/{B}", delay)
+    await page.route(f"**/api/runs/{B}?message_limit=0", delay)
     await page.route("**/api/runs/*/answer", record)
     await page.goto(f"{live.url}#/runs/{A}")
     await page.wait_for_selector("#answer-budget")
@@ -160,7 +160,10 @@ async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, l
         await page.wait_for_selector(f".tabs [data-tab='{tab}'].active")
         assert await tooltip_faults_on(page) == {}
     await page.click(".tabs [data-tab='messages']")
-    assert await page.get_attribute(".tip:has-text('2/2')", "data-tip") == "최근 메시지 2건만 표시합니다."
+    await page.select_option("#type-filter", "QUESTION")
+    await page.wait_for_selector("#message-total.tip")
+    assert await page.get_attribute("#message-total", "data-tip") == "조건에 맞는 메시지는 1건입니다."
+    assert await tooltip_faults_on(page) == {}
 
 
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
