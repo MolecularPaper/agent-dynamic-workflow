@@ -25,6 +25,7 @@ DISCORD_INTENT_DISABLED: Final = "discord_intent_disabled"  # the Message Conten
 DISCORD_GUILD_UNREACHABLE: Final = "discord_guild_unreachable"  # no id, an unknown id, or the bot is not a member
 MANAGEMENT_MODEL_INVALID: Final = "management_model_invalid"
 CLAUDE_UNAVAILABLE: Final = "claude_unavailable"  # no usable provider for the Management agents
+CLI_PATH_INVALID: Final = "cli_path_invalid"  # the `cli_path` of a provider names no program that can be started
 DOCKER_MISSING: Final = "docker_missing"
 GIT_MISSING: Final = "git_missing"  # not installed, or older than ADW needs
 

@@ -36,7 +36,7 @@ from src.diagnosis import (
 from src.gitops.service import GitError
 from src.i18n import t
 from src.llm.base import KIND_CLAUDE_CODE
-from src.paths import bundled_claude_cli, claude_cli
+from src.paths import bundled_claude_cli, claude_cli, configured_cli
 from src.problems import CLAUDE_CODE_BELOW_POLICY, CLAUDE_CODE_OUTDATED
 from src.tools.shell import TIMEOUT_EXIT_CODE, ProgramRunner, run_program
 
@@ -168,7 +168,7 @@ class Remedies:
         providers = [p for p in self._runtime().cfg.models.providers.values() if p.enabled and p.kind == KIND_CLAUDE_CODE]
         if not providers:
             raise RemedyFailed(t("remedies.claude.no_provider"))
-        configured = providers[0].cli_path
+        configured = configured_cli(providers[0].cli_path)
         if configured is None and bundled_claude_cli() is not None:
             raise RemedyFailed(t("remedies.claude.bundled"))
         cli = claude_cli(configured)
