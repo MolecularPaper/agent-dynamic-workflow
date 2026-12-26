@@ -7,6 +7,7 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -232,8 +233,11 @@ async def test_a_type_and_a_search_find_messages_on_every_page(page, live):
     assert await page.locator(".pager").count() == 0  # one page: nothing to turn
     assert await page.inner_text("#message-total") == "총 62건"  # what is filtered out still counts
     await page.select_option("#type-filter", "")
+    searched = set()
+    page.on("request", lambda request: searched.update(parse_qs(urlsplit(request.url).query).get("search", [])))
     await page.type("#search", "NOTE 5")  # 5 and 50 to 59
     await page.wait_for_selector("#message-total[data-tip*='11건']")
+    assert searched == {"NOTE 5"}  # one request for the text, not one per character
     assert await _shown(page) == (11, "note 59", "note 5")
     assert await page.input_value("#search") == "NOTE 5"
     assert await page.evaluate("document.activeElement.id") == "search"
