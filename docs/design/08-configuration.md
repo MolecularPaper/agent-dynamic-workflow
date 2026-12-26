@@ -111,6 +111,17 @@ models:
       # cli_path: /usr/local/bin/claude   # PATH에 없을 때만
 ```
 - 설치: `uv sync --extra claude-code`(또는 `pip install -e .[claude-code]`), 그리고 `claude` CLI 로그인. extras 표는 09 문서 1절에 있다.
+- 프로그램 탐색: 시작 전 점검, 로그인 점검, 조치는 `claude` 프로그램을 다음 순서로 찾는다: 설정의 `cli_path`, `claude-agent-sdk`에 포함된 사본, PATH, Claude Code 설치 프로그램이 실행 파일을 두는 위치.
+  Claude Code 설치 프로그램이 실행 파일을 두는 위치는 macOS와 Linux에서 `~/.local/bin/claude`, Windows에서 `%USERPROFILE%\.local\bin\claude.exe`다.
+  Claude Code 설치 프로그램은 PATH를 변경하지 않으므로 ADW를 실행한 환경의 PATH에 `~/.local/bin`이 없을 수 있다(출처: [Claude Code 설치 문제 해결 문서](https://code.claude.com/docs/en/troubleshoot-install), 2026-12-24 확인).
+  단일 실행 파일에는 `claude-agent-sdk`에 포함된 사본이 없다.
+- `cli_path`: `cli_path`에 적은 경로는 앞뒤 공백을 제거하고 첫머리의 `~`를 홈 디렉터리로 바꾸어 읽는다.
+  `codex`와 `antigravity` 프로바이더의 `cli_path`도 같은 방식으로 읽는다.
+  모델을 호출할 때 `claude_code` 프로바이더는 `cli_path`에 적은 경로를 같은 방식으로 읽어 `claude-agent-sdk`에 전달한다.
+  `cli_path`를 적지 않으면 `claude-agent-sdk`가 프로그램을 찾는다.
+- 시작 검사: 에이전트 실행 방식으로 런타임을 시작할 때, 사용하는 프로바이더(`enabled`가 true인 프로바이더)의 `cli_path`에서 실행할 수 있는 프로그램을 찾지 못하면 런타임을 시작하지 않는다(검사 함수는 `src/agents/factory.py`의 `require_cli_paths`, 문제 코드는 `cli_path_invalid`).
+  이에 해당하는 경우는 세 가지다: 그 경로에 파일이 없다, 그 경로가 폴더다, 파일에 실행 권한이 없다.
+  문제 코드의 표는 06 문서 6절에 있다.
 - 사용량은 Claude·Claude Code 전체 사용과 한도를 공유한다. 한도에 도달하면 run은 실패하지 않고 재설정 시각까지 멈춘 뒤 자동으로 이어진다.
 - run의 비용에는 Claude Code가 보고하는 정가 추정 비용을 기록한다(구독에서는 실제 청구액이 아니다).
   이 금액은 `workflow.budget_usd`에 집계하지 않으므로, 구독 로그인만 사용하는 run은 예산으로 멈추지 않는다(사용자 결정, 2026-12-23).

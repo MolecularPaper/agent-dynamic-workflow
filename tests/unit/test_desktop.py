@@ -30,7 +30,7 @@ from src.problems import (
     DISCORD_TOKEN_MISSING,
 )
 from src.secrets import SecretStore
-from tests.conftest import fake_catalog, sh
+from tests.conftest import fake_catalog, sh, stand_in_program
 
 
 def _fake_project(repo: Path, monkeypatch) -> None:
@@ -353,9 +353,10 @@ async def test_a_claude_code_without_a_login_is_a_warning_of_the_running_runtime
         return answers[-1]
 
     _fake_project(repo, monkeypatch)
+    cli = stand_in_program(tmp_path / "tools", "claude")  # the start checks refuse a path that starts no program
     (repo / CONFIG_PATH).write_text(yaml.safe_dump({
         "project": "demo", "messenger": {"type": "memory"},
-        "models": {"providers": {"anthropic": {"kind": "claude_code", "cli_path": "/opt/claude"}}}}))
+        "models": {"providers": {"anthropic": {"kind": "claude_code", "cli_path": cli}}}}))
     async with _Desktop(tmp_path, monkeypatch, programs=claude) as d:
         await d.client.post("/api/app/project", json={"path": str(repo)})
         await d.client.post("/api/app/runtime/start", json={"mode": "serve"})
@@ -368,7 +369,7 @@ async def test_a_claude_code_without_a_login_is_a_warning_of_the_running_runtime
         assert runtime["state"] == "running" and runtime["error"] is None
         assert [(p["code"], p["blocking"]) for p in runtime["problems"]] == [(CLAUDE_CODE_LOGIN, False)]
         assert [a["id"] for a in runtime["problems"][0]["actions"]] == [RECHECK]
-        assert calls == [["/opt/claude", "auth", "status"]]
+        assert calls == [[cli, "auth", "status"]]
         res = await d.client.post("/api/app/fix", json={"id": RECHECK})
         assert res.json()["result"] == "문제가 아직 남아 있습니다." and len(res.json()["runtime"]["problems"]) == 1
         answers.append((0, '{"loggedIn": true, "authMethod": "claude.ai"}'))

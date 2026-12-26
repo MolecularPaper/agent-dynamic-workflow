@@ -17,7 +17,7 @@ from src.dashboard.server import DashboardServer
 from src.domain.envelope import Envelope, MsgType
 from src.llm.fake_provider import FakeProvider
 from tests.browser.conftest import DesktopApp, open_project
-from tests.conftest import build_runtime, fake_catalog, sh
+from tests.conftest import build_runtime, fake_catalog, sh, stand_in_program
 
 RUN, OTHER = "r20261222-000001", "r20261222-000002"
 RAW = ("director failed: claude code success: API Error: 400 Claude Code 2.1.251 does not support this model; "
@@ -174,8 +174,9 @@ async def test_start_problems_are_listed_with_their_remedies_and_a_warning_clear
         await page.wait_for_function("location.hash === '#/settings/secrets'")
 
         # the problems are resolved in the file; "restart" on the bar starts the runtime again
+        cli = stand_in_program(tmp_path / "tools", "claude")  # the start checks refuse a path that starts no program
         _project(desktop.bravo, {"messenger": {"type": "memory"},
-                                 "models": {"providers": {"anthropic": {"kind": "claude_code", "cli_path": "/opt/claude"}}}})
+                                 "models": {"providers": {"anthropic": {"kind": "claude_code", "cli_path": cli}}}})
         await bars.first.locator("[data-fix='restart']").click()
         await page.wait_for_selector("#rt-state:has-text('에이전트 실행')", timeout=15000)
         warning = page.locator("#bar .msg.warn.need")

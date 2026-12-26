@@ -107,6 +107,7 @@
 | `discord_guild_unreachable` | 서버 id가 없다, `discord.NotFound`, `discord.Forbidden` | 런타임 시작 | 메신저 설정 열기 |
 | `management_model_invalid` | Management 모델이 카탈로그에 없거나, Claude 모델이 아니거나, 성능 점수가 없다 | 런타임 시작 | 모델 설정 열기 |
 | `claude_unavailable` | Management 에이전트가 사용할 Claude 프로바이더가 없다(API 키가 없고 Claude Code 로그인 방식도 아니다) | 런타임 시작 | API 키·토큰 설정 열기, 모델 설정 열기 |
+| `cli_path_invalid` | 사용하는 프로바이더의 `cli_path`에서 실행할 수 있는 프로그램을 찾지 못했다(그 경로에 파일이 없다, 그 경로가 폴더다, 파일에 실행 권한이 없다) | 런타임 시작 | 모델 설정 열기 |
 | `docker_missing` | `tools.sandbox.kind: docker`인데 `docker` 프로그램이 없다 | 런타임 시작 | 도구 설정 열기 |
 | `git_missing` | `git`이 없거나 필요한 버전보다 낮다 | 런타임 시작 | Git 설치 페이지 열기 |
 | `repo_without_commit` | 저장소에 커밋이 없다 | run 시작 | 첫 커밋 만들기 |

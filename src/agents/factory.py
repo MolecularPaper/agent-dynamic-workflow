@@ -15,6 +15,7 @@ from src.gitops.service import GitService, require_git
 from src.i18n import t
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
+    CLI_LOGIN_KINDS,
     KIND_ANTHROPIC,
     KIND_ANTIGRAVITY,
     KIND_CLAUDE_CODE,
@@ -27,7 +28,8 @@ from src.llm.base import (
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter
 from src.messaging.base import Messenger
-from src.problems import CLAUDE_CODE_MISSING, CLAUDE_UNAVAILABLE, DOCKER_MISSING
+from src.paths import configured_cli, program_at
+from src.problems import CLAUDE_CODE_MISSING, CLAUDE_UNAVAILABLE, CLI_PATH_INVALID, DOCKER_MISSING
 from src.secrets import redact
 from src.tools.base import ToolAudit
 
@@ -87,6 +89,15 @@ def build_providers(cfg: AdwConfig, catalog: ModelCatalog) -> dict[str, LLMProvi
     return providers
 
 
+def require_cli_paths(cfg: AdwConfig) -> None:
+    """Refuse to start when an enabled provider names its CLI (``cli_path``) and no program can be started from
+    that path: every model call of the provider would fail the way it fails on a machine without the CLI."""
+    for name, provider in cfg.models.providers.items():
+        cli = configured_cli(provider.cli_path) if provider.enabled and provider.kind in CLI_LOGIN_KINDS else None
+        if cli is not None and program_at(cli) is None:
+            raise SetupError(t("errors.setup.cli_path_invalid", name=name), problem=CLI_PATH_INVALID)
+
+
 def require_management_provider(cfg: AdwConfig, providers: Collection[str]) -> None:
     """Refuse to start without the provider the Management agents run on (``providers``: the usable ones)."""
     if ANTHROPIC_PROVIDER in providers:
@@ -115,6 +126,7 @@ def build_runtime(project_root: Path, messenger: Messenger, cfg: AdwConfig | Non
     providers = build_providers(cfg, catalog)
     if require_providers:
         require_git()  # before the first run, not at the first merge an hour into it
+        require_cli_paths(cfg)
         require_management_provider(cfg, providers)
     if cfg.tools.sandbox.kind == SANDBOX_NONE:
         log.warning("tools.sandbox.kind is none: Worker commands and the final checks run on this host as this user, "

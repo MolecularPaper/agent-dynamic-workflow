@@ -318,7 +318,7 @@ Markdown 입력: '새 run'의 지시사항과 답변 폼의 답변은 Markdown�
 - 표시 위치: 런타임 시작을 막는 문제와 시작한 뒤의 경고는 모든 화면 위의 문제 줄에, run의 배달 실패는 run 상세 맨 위의 '조치 필요'에, run을 시작할 수 없는 문제는 '새 run' 팝업에 표시한다.
   항목마다 문제의 제목, 원인 문장, 조치 버튼을 표시하고, 오류 원문은 '오류 원문' 툴팁으로 제공한다(600자까지).
   조치 버튼의 툴팁에는 그 조치가 실행하는 일을 적는다.
-- 시작 전 점검(`src/preflight.py`의 `start_errors`): 에이전트 실행 방식으로 시작할 때 시작 경로의 검사 함수(`require_git`, `require_management_provider`, `build_router`, `require_sandbox`, `require_guild`, `require_token`)를 모두 호출하여 문제를 한 번에 수집한다.
+- 시작 전 점검(`src/preflight.py`의 `start_errors`): 에이전트 실행 방식으로 시작할 때 시작 경로의 검사 함수(`require_git`, `require_cli_paths`, `require_management_provider`, `build_router`, `require_sandbox`, `require_guild`, `require_token`)를 모두 호출하여 문제를 한 번에 수집한다.
   시작 경로는 첫 문제에서 중단하므로, 수집하지 않으면 운영자는 문제 하나를 해결하고 다시 시작할 때마다 다음 문제를 만난다.
   점검과 시작이 같은 함수를 호출하므로 점검 결과와 시작이 거부하는 조건은 서로 다르지 않다.
   문제가 있으면 런타임을 시작하지 않고 문제마다 빨강 줄 하나를 표시하며, 줄의 마지막 버튼은 '다시 시작'이다.
