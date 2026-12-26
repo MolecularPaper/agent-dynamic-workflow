@@ -205,7 +205,9 @@ git switch -c feat/prompt-form origin/dev
 - 새로 추가하는 키와 필드에는 기본값을 지정한다.
   그 키가 없는 이전 버전의 파일을 읽었을 때 이전 버전과 같은 결과가 나오도록 기본값을 정한다.
 - 위 표의 대상을 변경하면 이전 버전의 파일이나 데이터로 동작을 확인하는 테스트를 함께 추가한다.
-  `tests/unit/test_config_edge_cases.py`의 `test_a_configuration_file_with_the_removed_checks_section_still_loads`가 그 예다.
+  그 테스트는 파일이 오류 없이 읽히는지만 확인하지 않고, 이전 버전과 같은 결과가 나오는지 확인한다.
+  예는 `tests/unit/test_messaging.py`의 `test_a_record_written_before_the_subscription_part_is_billed_in_full`이다.
+  이 테스트는 `subscription_usd` 필드가 없는 이전 버전의 메시지 이력을 읽었을 때 비용이 이전 버전과 같게 계산되는지 확인한다.
 - 호환성이 깨지는 변경은 사용자의 승인을 받은 뒤에만 작업하며, 아래 순서를 따른다(사용자 결정, 2026-12-26).
   1. 변경이 필요한 이유와 호환성을 유지하면서 같은 목적을 이루는 방법이 있는지 검토한다.
   2. 영향을 판단한다.
