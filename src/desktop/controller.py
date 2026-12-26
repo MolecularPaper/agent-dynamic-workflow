@@ -162,6 +162,7 @@ class AppController:
             "state_path": str(self.state_path),
             "home": str(Path.home()),
             "frozen": bool(getattr(sys, "frozen", False)),
+            "debug": __debug__,  # false in a Release executable
             "optional_sdks": self.optional_sdks,
         }
 
