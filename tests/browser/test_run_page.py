@@ -166,6 +166,120 @@ async def test_the_tooltips_of_a_run_are_one_sentence_in_the_polite_form(page, l
     assert await tooltip_faults_on(page) == {}
 
 
+async def _post_notes(live, count: int, start: int = 0) -> None:
+    for i in range(start, start + count):
+        await live.messenger.post(Envelope(run=A, type=MsgType.STATUS, sender="runtime", to="log", summary=f"note {i}"))
+
+
+async def _open_messages(page, live) -> None:
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.click(".detail [data-tab='messages']")
+    await page.wait_for_selector("#message-total")
+
+
+async def _shown(page) -> tuple[int, str, str]:
+    """How many messages are on the page, and the summaries of the first and the last of them."""
+    rows = await page.locator(".tabbody tbody tr td:last-child").all_text_contents()
+    return len(rows), rows[0], rows[-1]
+
+
+async def test_the_message_tab_pages_through_every_message(page, live):
+    await _post_notes(live, 248)  # with the DIRECTIVE and the QUESTION of the run: 250
+    await _open_messages(page, live)
+    assert await page.inner_text(".tabs [data-tab='messages'] .n") == "99+"
+    assert await page.inner_text("#message-total") == "총 250건"
+    assert await page.locator("#page-size option").all_text_contents() == ["10개씩", "20개씩", "50개씩", "100개씩"]
+    assert await page.input_value("#page-size") == "20"
+    controls = await page.locator(".tabbody .toolbar > *").evaluate_all("(els) => els.map((el) => el.id)")
+    assert controls == ["page-size", "type-filter", "search", "message-total"]
+    assert await _shown(page) == (20, "note 247", "note 228")
+    assert await page.locator(".pager").count() == 2  # above and below the list
+    assert await page.locator(".pager").first.locator("button, span").all_text_contents() == ["이전", "1", "2", "…", "13", "다음"]
+    assert await page.is_disabled("#page-top-previous") and await page.is_disabled("#page-bottom-previous")
+
+    await page.click("#page-bottom-next")
+    await page.wait_for_selector("#page-top-2[aria-current]")
+    assert await _shown(page) == (20, "note 227", "note 208")
+    assert await page.evaluate("document.activeElement.id") == "page-bottom-next"  # ready for the next click
+    await page.click("#page-top-13")
+    await page.wait_for_selector("#page-top-13[aria-current]")
+    assert await _shown(page) == (10, "note 7", "d")  # the oldest message is within reach
+    assert await page.is_disabled("#page-top-next")
+
+    await page.select_option("#page-size", "100")  # another size starts from the newest message again
+    await page.wait_for_selector("#page-top-1[aria-current]")
+    assert await _shown(page) == (100, "note 247", "note 148")
+    assert await page.locator(".pager").first.locator("button").all_text_contents() == ["이전", "1", "2", "3", "다음"]
+
+
+@pytest.mark.parametrize(("messages", "title"), [(98, "98"), (99, "99+")])
+async def test_the_title_of_the_message_tab_counts_to_98(page, live, messages, title):
+    await _post_notes(live, messages - 2)
+    await _open_messages(page, live)
+    assert await page.inner_text(".tabs [data-tab='messages'] .n") == title
+    assert await page.inner_text("#message-total") == f"총 {messages}건"
+
+
+async def test_a_type_and_a_search_find_messages_on_every_page(page, live):
+    await _post_notes(live, 60)
+    await _open_messages(page, live)
+    assert await page.locator(".pager").first.locator("button, span").all_text_contents() == ["이전", "1", "2", "3", "4", "다음"]
+    await page.click("#page-top-3")
+    await page.wait_for_selector("#page-top-3[aria-current]")
+    await page.select_option("#type-filter", "DIRECTIVE")  # the oldest message: on the last page of the list
+    await page.wait_for_selector(".tabbody tbody tr:only-child")
+    assert await _shown(page) == (1, "d", "d")
+    assert await page.locator(".pager").count() == 0  # one page: nothing to turn
+    assert await page.inner_text("#message-total") == "총 62건"  # what is filtered out still counts
+    await page.select_option("#type-filter", "")
+    await page.type("#search", "NOTE 5")  # 5 and 50 to 59
+    await page.wait_for_selector("#message-total[data-tip*='11건']")
+    assert await _shown(page) == (11, "note 59", "note 5")
+    assert await page.input_value("#search") == "NOTE 5"
+    assert await page.evaluate("document.activeElement.id") == "search"
+
+
+async def test_the_messages_keep_coming_in_after_a_choice_and_during_a_search(page, live):
+    """The count must not look stuck while the run goes on: a filter just used does not stop the 5-second refresh."""
+    async def arrives_by_itself(asked: str, choose, total: int) -> None:
+        """Post a message only after the list asked for by ``choose`` was answered: the refresh has to bring it."""
+        async with page.expect_response(lambda answer: asked in answer.url):
+            await choose()
+        await _post_notes(live, 1)
+        await page.wait_for_selector(f"#message-total:has-text('총 {total}건')", timeout=8000)
+
+    async def pick(box: str, value: str) -> None:
+        await page.focus(box)  # as a click does; select_option alone leaves the focus where it is
+        await page.select_option(box, value)
+
+    await _open_messages(page, live)
+    await arrives_by_itself("type=QUESTION", lambda: pick("#type-filter", "QUESTION"), 3)
+    await arrives_by_itself("size=50", lambda: pick("#page-size", "50"), 4)
+    await arrives_by_itself("search=need", lambda: page.type("#search", "need"), 5)
+    assert await page.evaluate("document.activeElement.id") == "search"
+    assert await page.input_value("#search") == "need"
+    assert await _shown(page) == (1, "need budget", "need budget")
+
+
+async def test_a_page_that_arrives_late_does_not_replace_the_one_asked_for_after_it(page, live):
+    await _post_notes(live, 98)
+    await _open_messages(page, live)
+    arrived = asyncio.Event()
+
+    async def delay(route, request):
+        await asyncio.sleep(1)
+        await route.continue_()
+        arrived.set()
+
+    await page.route("**/messages?page=2&*", delay)
+    await page.click("#page-top-2")
+    await page.click("#page-top-5")
+    await page.wait_for_selector("#page-top-5[aria-current]")
+    await asyncio.wait_for(arrived.wait(), 5)
+    await page.wait_for_timeout(500)
+    assert await _shown(page) == (20, "note 17", "d")
+
+
 async def test_a_paused_provider_is_shown_on_the_run_list_and_in_the_runtime_panel(page, live):
     """The states are marked with the colors of IEC 60073: a run that waits for the operator's answer is blue
     (mandatory action), one held by a provider's pause yellow (abnormal), one in progress green (normal)."""
