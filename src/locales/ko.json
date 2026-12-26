@@ -886,6 +886,10 @@
     "cancel_confirm": "run {{run}}을(를) 취소합니까?"
   },
   "org": {
+    "source": {
+      "project": "프로젝트",
+      "tip": "조직을 표시할 프로젝트나 작업을 선택합니다."
+    },
     "agents": "에이전트 {{count}}명",
     "roles": {
       "division": "부서별 작업을 정하고 결과를 검토합니다.",

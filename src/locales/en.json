@@ -886,6 +886,10 @@
     "cancel_confirm": "Cancel run {{run}}?"
   },
   "org": {
+    "source": {
+      "project": "Project",
+      "tip": "Choose the project or the run whose organization is shown."
+    },
     "agents": "{{count}} agents",
     "roles": {
       "division": "Sets the work of each department and reviews the results.",
