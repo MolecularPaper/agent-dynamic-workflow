@@ -727,6 +727,7 @@
   const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(agentTip(a, role))}><i>${role}</i>${esc(a.name)}</span>` : "";
   // A run changes the organization on its own branch, and the project has the changes once that branch is merged. The
   // screen therefore follows the newest run that is not cancelled, until the operator picks another run or the project.
+  // A run whose history is not loaded (Discord, after a restart) has the state "unknown" and counts as not cancelled.
   const orgRuns = () => (S.overview ? S.overview.runs : []).filter((r) => !r.hidden).sort((a, b) => a.run < b.run ? 1 : -1);  // ids start with the time
   function orgRun() {  // the run whose organization is on display; "" for the project's
     const runs = orgRuns();
