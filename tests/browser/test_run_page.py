@@ -389,6 +389,73 @@ async def test_an_answer_in_markdown_keeps_its_tab_and_height_and_is_sent_as_wri
     assert answer.type == MsgType.ANSWER and answer.payload["text"] == text
 
 
+async def _add_department(live, run: str, name: str) -> None:
+    """An organization change of ``run`` as the runtime applies it: on the branch of the run."""
+    ctx = await live.rt.context(run)
+    await live.rt.apply_org(ctx, lambda org: org.add_department(name, name, "a new department", "engineering"), name)
+
+
+async def _departments(page) -> list[str]:
+    return await page.locator(".org .dept h3").all_text_contents()
+
+
+async def test_the_org_screen_follows_the_newest_run_until_another_organization_is_picked(page, live):
+    await _add_department(live, A, "Archive")
+    await page.goto(f"{live.url}#/org")
+    await page.wait_for_selector(".org .division")
+    options = await page.locator("#org-source option").evaluate_all("(els) => els.map((el) => el.value)")
+    assert options == ["", B, A] and await page.input_value("#org-source") == B  # the newest run first
+    assert not {"Security", "Archive"} & set(await _departments(page))  # B has not changed the organization yet
+    assert await tooltip_faults_on(page) == {}
+
+    await _add_department(live, B, "Security")
+    await page.wait_for_selector(".org .dept h3:has-text('Security')", timeout=8000)  # by the refresh alone
+
+    await page.select_option("#org-source", A)
+    await page.wait_for_selector(".org .dept h3:has-text('Archive')")
+    assert "Security" not in await _departments(page)
+    await _add_department(live, A, "Backup")
+    await page.wait_for_selector(".org .dept h3:has-text('Backup')", timeout=8000)  # a pick does not stop the refresh
+
+    await page.select_option("#org-source", "")
+    await page.wait_for_selector(".org .division")
+    assert not {"Security", "Archive"} & set(await _departments(page))  # the project has the changes after a merge
+
+    await live.messenger.post(Envelope(run=B, type=MsgType.CANCEL, sender="user", to="director"))
+    await page.reload()  # nothing is picked: the newest run that is not cancelled
+    await page.wait_for_selector(".org .dept h3:has-text('Archive')")
+    assert await page.input_value("#org-source") == A
+
+
+async def test_an_organization_that_arrives_late_is_not_shown_under_another_pick(page, live):
+    await _add_department(live, B, "Security")
+    asked = asyncio.Event()
+
+    async def delay(route, request):
+        asked.set()
+        await asyncio.sleep(1)
+        await route.continue_()
+
+    await page.goto(f"{live.url}#/org")
+    await page.wait_for_selector(".org .dept h3:has-text('Security')")
+    await page.route(f"**/api/org?run={B}", delay)
+    await asyncio.wait_for(asked.wait(), 8)  # a refresh asks for B's organization once more
+    await page.select_option("#org-source", "")
+    await page.wait_for_selector(".org .division", timeout=4000)  # right after B's answer, not at the next refresh
+    assert "Security" not in await _departments(page)
+
+
+async def test_the_org_screen_offers_no_choice_while_there_is_no_run(page, repo):
+    rt = build_runtime(repo, lambda *_: None)[0]
+    server = DashboardServer(rt, port=0, live=True)
+    try:
+        await page.goto(f"{await server.start()}#/org")
+        await page.wait_for_selector(".org .division")
+        assert await page.locator("#org-source").count() == 0
+    finally:
+        await server.stop()
+
+
 async def test_enter_continues_a_list_and_tab_indents_it(page, live):
     await _new_run_dialog(page, live)
     box = page.locator("#start-instruction")
