@@ -20,6 +20,7 @@ from src.domain.envelope import RUN_ID_LIKE
 from src.errors import SetupError
 from src.explain import explain_read_failure
 from src.gitops.naming import BRANCH_NAMESPACE
+from src.i18n import t
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
     KIND_ANTHROPIC,
@@ -134,7 +135,7 @@ class WorkflowConfig(BaseModel):
     @classmethod
     def _positive_minutes(cls, value: list[float]) -> list[float]:
         if any(not math.isfinite(v) or v <= 0 for v in value):
-            raise ValueError("0보다 큰 숫자만 입력하세요.")
+            raise ValueError(t("errors.config.positive_numbers"))
         return value
 
     @property
@@ -244,8 +245,7 @@ class LedgerMirrorConfig(BaseModel):
     @classmethod
     def _mirror_branch(cls, value: str) -> str:
         if not _MIRROR_BRANCH.fullmatch(value) or RUN_ID_LIKE.fullmatch(value[len(BRANCH_NAMESPACE):]):
-            raise ValueError(f"{BRANCH_NAMESPACE}이름 형식으로 입력하세요(예: {BRANCH_NAMESPACE}ledger). 이름에는 영문, 숫자, "
-                             "점, 밑줄, 하이픈을 사용하며 run id와 같은 형식의 이름은 사용할 수 없습니다.")
+            raise ValueError(t("errors.config.mirror_branch", namespace=BRANCH_NAMESPACE))
         return value
 
 
@@ -320,8 +320,7 @@ class AdwConfig(BaseModel):
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             if not isinstance(data, dict):
-                raise SetupError(f"{CONFIG_PATH}: 파일의 내용이 '항목: 값' 형식이 아닙니다. 설정 화면에서 다시 저장하거나 "
-                                 "파일을 수정하세요.")
+                raise SetupError(t("errors.config.not_a_mapping", path=CONFIG_PATH))
             data.setdefault("project", project_root.name)
             # Validated before anything is read out of a section: a section of the wrong shape (``models: 5``)
             # is then refused with the path of the item, not with the AttributeError of reading into it.

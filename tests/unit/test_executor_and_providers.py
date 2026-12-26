@@ -8,6 +8,7 @@ from src.agents.executor import AgentError, AgentExecutor, inline_refs
 from src.agents.schemas import DeptPlan, ReviewDecision
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Verdict
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm import anthropic_provider, openai_compat_provider
 from src.llm.base import ChatMessage, CompletionRequest, TransientLLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
@@ -283,9 +284,9 @@ def test_resume_does_not_wait_on_runs_that_cannot_finish():
 
     directive = _msg(type=MsgType.DIRECTIVE)
     assert resume_wait_reason(RunView([directive]), dispatched=3) is None
-    assert "no pending" in resume_wait_reason(RunView([directive]), dispatched=0)
-    assert "finished" in resume_wait_reason(RunView([directive, _msg(type=MsgType.FINAL_REPORT)]), 0)
-    assert "cancelled" in resume_wait_reason(RunView([directive, _msg(type=MsgType.CANCEL)]), 2)
+    assert resume_wait_reason(RunView([directive]), dispatched=0) == t("commands.wait.nothing_pending")
+    assert resume_wait_reason(RunView([directive, _msg(type=MsgType.FINAL_REPORT)]), 0) == t("commands.wait.finished")
+    assert resume_wait_reason(RunView([directive, _msg(type=MsgType.CANCEL)]), 2) == t("commands.wait.cancelled")
     question = StoredMessage(envelope=Envelope(run="r", sender="director", to="user", type=MsgType.QUESTION,
                                                payload={"kind": "budget"}), message_id="q")
     assert "answer" in resume_wait_reason(RunView([directive, question]), 2)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import re
+import json
 import time
 from types import SimpleNamespace
 
@@ -11,17 +11,18 @@ import yaml
 
 from src.config import AdwConfig
 from src.dashboard import data, routes_models
+from src.dashboard.hidden_runs import hidden_runs_path
 from src.dashboard.server import DashboardServer
 from src.dashboard.settings import ConfigInvalid, form_sections, validate_config
 from src.domain.envelope import Envelope, MsgType, StoredMessage, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.seed import default_registry
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm.base import LLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.claude_code_provider import ClaudeCodeProvider
 from src.llm.router import ModelRouter
-from src.resources import DASHBOARD_PAGE, packaged_text
 from tests.conftest import build_runtime, sh
 from tests.wording import tooltip_faults
 
@@ -145,7 +146,7 @@ async def test_overview_lists_runs_and_exposes_no_secret(repo, monkeypatch):
         assert body["totals"]["in_progress"] == 1
         assert "sk-must-not-appear" not in res.text
         page = await s.client.get("/")
-        assert page.status_code == 200 and "ADW 관리자 대시보드" in page.text
+        assert page.status_code == 200 and "<title>ADW</title>" in page.text
 
 
 async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(repo):
@@ -170,7 +171,7 @@ async def test_actions_post_to_the_messenger_and_resume_needs_the_live_process(r
             assert res.status_code == 400 and "추가 예산은 숫자로 입력하세요" in res.json()["error"]
         assert (await s.messenger.history(run))[-1].envelope.id == question.id
         res = await s.client.post(f"/api/runs/{run}/answer", json={"text": "yes", "budget_usd": "5"})
-        assert res.status_code == 200 and "answer recorded" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.answer_recorded", run=run)
         answer = (await s.messenger.history(run))[-1].envelope
         assert answer.type == MsgType.ANSWER and answer.reply_to == question.id
         assert answer.payload["approve_budget_usd"] == 5.0
@@ -283,7 +284,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
         assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
-        assert body["result"].startswith(f"added 2 models to {path}")
+        assert body["result"] == t("results.models_added", count=2, path=path)
         assert [m["id"] for m in yaml.safe_load(path.read_text(encoding="utf-8"))["models"]] == ["new-a", "new-b"]
         # the runtime keeps the catalog it started with: the new ids are listed after a restart
         assert "new-a" not in [m["id"] for m in (await s.client.get("/api/models")).json()["models"]]
@@ -291,7 +292,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         written = path.read_bytes()
         body = (await s.client.post("/api/models/sync", json={})).json()
         assert body["added"] == [] and body["restart_required"] is False and path.read_bytes() == written
-        assert body["result"] == f"added 0 models to {path}"
+        assert body["result"] == t("results.no_models_added", path=path)
 
         path.write_text("models: [unclosed\n", encoding="utf-8")
         res = await s.client.post("/api/models/sync", json={})
@@ -615,12 +616,6 @@ def test_every_setting_and_section_has_a_short_tooltip_in_plain_words():
         assert helps[path].endswith("'API 키·토큰'에 입력해주세요.")
 
 
-def test_the_page_words_no_sentence_in_the_plain_form():
-    """The tooltips and the messages the page words itself are polite sentences: none ends in the plain form of
-    the documents (-한다, -이다)."""
-    assert re.findall(r"[가-힣]+(?<!니)다\.", packaged_text(DASHBOARD_PAGE)) == []
-
-
 def test_the_discord_category_is_an_optional_text_item_of_the_settings_form():
     fields = {f["path"]: f for section in form_sections(AdwConfig()) for f in section["fields"]}
     category = fields["messenger.discord.category"]
@@ -666,9 +661,9 @@ async def test_a_run_with_only_dead_letters_is_blocked_and_one_without_pending_m
 
         rt.handlers["director"] = Accepts()  # the cause is fixed: the next attempt goes through
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": "nope"}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.status_code == 200 and "is not an undeliverable message" in res.json()["result"]
+        assert res.status_code == 200 and res.json()["result"] == t("commands.not_undeliverable", message="nope", run="r1")
         res = await s.client.post("/api/runs/r1/redeliver", json={"message_id": directive.id}, headers={"Sec-Fetch-Site": "same-origin"})
-        assert res.json()["result"] == "redelivered 1 message(s) of run `r1`"
+        assert res.json()["result"] == t("commands.redelivered", count=1, run="r1")
         await rt.idle()
         # the message is processed now, and (with this stub) nothing followed: the run can never move again
         row = (await s.client.get("/api/overview")).json()["runs"][0]
@@ -691,7 +686,8 @@ async def test_the_overview_says_when_a_paused_run_resumes(repo):
         assert row["state"] == "paused_usage_limit" and row["paused_until"] == body["health"]["paused_until"]["r1"]
         assert (await s.client.get("/api/runs/r1")).json()["paused_until"] == row["paused_until"]
         page = (await s.client.get("/")).text
-        assert ">배달 실패</span>" in page and 'stalled: ["멈춤"' in page and 'data-action="redeliver"' in page
+        assert 'tx("run.dead_letters")' in page and 'stalled: "abnormal"' in page and 'data-action="redeliver"' in page
+        assert t("run.dead_letters") == "배달 실패" and t("states.stalled.label") == "멈춤"
         s.rt._pauses["fake"].timer.cancel()
 
 
@@ -785,3 +781,103 @@ async def test_the_new_run_route_reads_the_branches_and_the_missing_first_commit
         assert body["branches"] == [] and body["base_branch"] is None and body["problem"]["code"] == "repo_without_commit"
         s.server.detach()  # without a runtime there is no repository to read
         assert (await s.client.get("/api/new-run")).status_code == 409
+
+
+async def test_a_hidden_run_stays_in_the_overview_marked_and_counted_apart(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    async with _Server(repo) as s:  # a dashboard that only observes hides and shows as well
+        for run in ("r1", "r2"):
+            await s.messenger.post(_directive(run))
+        body = (await s.client.get("/api/overview")).json()
+        assert [r["hidden"] for r in body["runs"]] == [False, False]
+        assert body["totals"]["runs"] == 2 and body["hidden_totals"]["runs"] == 0
+
+        res = await s.client.post("/api/runs/r1/hide", json={})
+        assert res.status_code == 200 and res.json()["hidden"] is True
+        body = (await s.client.get("/api/overview")).json()
+        assert {r["run"]: r["hidden"] for r in body["runs"]} == {"r1": True, "r2": False}
+        assert body["totals"] == {"runs": 1, "cost_usd": 0, "in_progress": 1, "waiting": 0, "finished": 0}
+        assert body["hidden_totals"] == {"runs": 1, "cost_usd": 0, "in_progress": 1, "waiting": 0, "finished": 0}
+        assert (await s.client.get("/api/runs/r1")).json()["hidden"] is True
+        assert (await s.client.get("/api/runs/r2")).json()["hidden"] is False
+        assert json.loads(hidden_runs_path(repo).read_text(encoding="utf-8")) == ["r1"]
+        assert len(await s.messenger.history("r1")) == 1  # hiding posts nothing into the run
+
+        res = await s.client.post("/api/runs/r1/unhide", json={})
+        assert res.status_code == 200 and res.json()["hidden"] is False
+        body = (await s.client.get("/api/overview")).json()
+        assert [r["hidden"] for r in body["runs"]] == [False, False] and body["hidden_totals"]["runs"] == 0
+
+        for action in ("hide", "unhide"):  # a run that is not listed is refused before anything is written
+            assert (await s.client.post(f"/api/runs/r9/{action}", json={})).status_code == 404
+        assert json.loads(hidden_runs_path(repo).read_text(encoding="utf-8")) == []
+
+
+async def test_a_hidden_list_that_cannot_be_saved_is_reported_in_words(repo, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "hidden-runs").write_text("a file where the directory belongs", encoding="utf-8")
+    monkeypatch.setenv("ADW_HOME", str(home))
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        res = await s.client.post("/api/runs/r1/hide", json={})
+        assert res.status_code == 500
+        assert res.json()["error"].startswith(f"숨김 목록을 저장하지 못했습니다({hidden_runs_path(repo)}). ")
+        assert "Errno" not in res.json()["error"]  # the cause is worded, not the exception
+        assert (await s.client.get("/api/overview")).json()["runs"][0]["hidden"] is False
+
+
+async def test_a_dashboard_that_only_observes_deletes_no_run(repo):
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        await s.rt.cancel("r1")
+        res = await s.client.post("/api/runs/r1/delete", json={})
+        assert res.status_code == 409 and "'에이전트 실행'인 프로그램의 화면을 사용하세요" in res.json()["error"]
+        assert [m.envelope.type for m in await s.messenger.history("r1")] == [MsgType.DIRECTIVE, MsgType.CANCEL]
+        assert [r["run"] for r in (await s.client.get("/api/overview")).json()["runs"]] == ["r1"]
+
+
+async def test_deleting_a_run_takes_it_off_the_list_and_refuses_one_in_progress(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADW_HOME", str(tmp_path / "home"))
+    async with _Server(repo, live=True) as s:
+        for run in ("r1", "r2"):
+            await s.messenger.post(_directive(run))
+        for run in ("r1", "r2"):
+            assert (await s.client.post(f"/api/runs/{run}/hide", json={})).status_code == 200
+        sh("git", "branch", "adw/r1/_base", cwd=repo)
+        assert len((await s.client.get("/api/overview")).json()["runs"]) == 2  # the rows are cached from here on
+
+        res = await s.client.post("/api/runs/r1/delete", json={})
+        assert res.status_code == 409 and res.json()["error"].startswith("진행 중인 run은 삭제할 수 없습니다.")
+        assert sh("git", "branch", "--list", "adw/r1/*", cwd=repo) and len(await s.messenger.history("r1")) == 1
+
+        await s.rt.cancel("r1")
+        res = await s.client.post("/api/runs/r1/delete", json={})
+        assert res.status_code == 200, res.text
+        assert sh("git", "branch", "--list", "adw/r1/*", cwd=repo) == "" and await s.messenger.history("r1") == []
+        body = (await s.client.get("/api/overview")).json()
+        assert [r["run"] for r in body["runs"]] == ["r2"] and body["hidden_totals"]["runs"] == 1
+        assert (await s.client.get("/api/runs/r1")).status_code == 404
+        assert json.loads(hidden_runs_path(repo).read_text(encoding="utf-8")) == ["r2"]  # the id of the run went with it
+        assert (await s.client.post("/api/runs/r1/delete", json={})).status_code == 404
+
+
+async def test_a_deleted_run_stays_off_the_list_while_a_scan_still_names_it(repo):
+    async with _Server(repo, live=True) as s:
+        s.server.run_list.runs_min_refresh = 0.0  # every forced scan below reads the messenger
+        await s.messenger.post(_directive("r1"))
+        await s.rt.cancel("r1")
+        assert await s.server.run_list.run_ids() == ["r1"]
+        listed_before = s.messenger.list_runs
+
+        async def stale():  # Discord's thread list names a deleted post until the gateway event arrives
+            return ["r1"]
+
+        assert (await s.client.post("/api/runs/r1/delete", json={})).status_code == 200
+        s.messenger.list_runs = stale
+        assert await s.server.run_list.run_ids(force=True) == []
+        s.messenger.list_runs = listed_before
+        assert await s.server.run_list.run_ids(force=True) == []
+        await s.messenger.post(_directive("r1"))  # the messenger lists the id again: the deletion is not remembered
+        assert await s.server.run_list.run_ids(force=True) == ["r1"]
+

@@ -135,3 +135,17 @@ def test_the_log_file_takes_adw_records_only_and_redacts(tmp_path, monkeypatch):
     logging.getLogger("src.test").info("after")
     assert "after" not in (tmp_path / "logs" / "adw.log").read_text(encoding="utf-8")
     assert enable_file(None) is None
+
+
+def test_the_trace_files_of_a_deleted_run_are_removed_and_those_of_other_runs_stay(tmp_path):
+    writer = TraceWriter(tmp_path)
+    writer.audit("r1", "wkr:develop/core/alice", "write_file", "a.py")
+    writer.audit("r2", "wkr:develop/core/alice", "write_file", "b.py")
+    assert writer.run_dir("r1") == tmp_path / "r1" and writer.run_dir("../x") is None
+    writer.delete_run("r1")
+    writer.delete_run("r1")  # nothing left to remove
+    writer.delete_run("../x")  # an id that is no file name names no directory
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["r2"]
+    writer.audit("r1", "director", "write_file", "c.py")  # a run with the same id is traced again
+    assert (tmp_path / "r1" / "director.jsonl").is_file()
+

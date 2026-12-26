@@ -59,7 +59,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert await page.input_value("#prov-deepseek-api_key_env") == "DEEPSEEK_API_KEY"
     assert await page.inner_text("#settings-save .n") == "5"
     await page.click("#settings-save")
-    await page.wait_for_selector(".msg.ok:has-text('saved')")
+    await page.wait_for_selector(".msg.ok:has-text('저장이 완료되었습니다')")
     await page.wait_for_function("document.querySelector('#f-models-strategy').value === 'quality_first'")
     await open_settings(page, "messenger", "#f-messenger-discord-guild_id")
     assert await page.input_value("#f-messenger-discord-guild_id") == "123456789012345678"
@@ -93,7 +93,7 @@ async def test_project_setup_settings_secrets_and_runtime_flow(page, desktop):
     assert "DEEPSEEK_API_KEY" in await page.locator(".secret-row td:first-child").all_inner_texts()
     await page.fill("#sec-DEEPSEEK_API_KEY", "sk-deepseek-0123456789abcdef")
     await page.click("[data-secret-save='DEEPSEEK_API_KEY']")
-    await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY saved')")
+    await page.wait_for_selector(".msg.ok:has-text('DEEPSEEK_API_KEY 항목이 저장되었습니다')")
     row = page.locator(".secret-row:has(code:text-is('DEEPSEEK_API_KEY'))")
     assert re.search(r"저장됨 …cdef", await row.locator(".chip.normal").inner_text())
     assert await row.locator("input").input_value() == ""
@@ -148,7 +148,7 @@ async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field
     await open_project(page, desktop.alpha)
     await page.wait_for_selector("#settings-save")
     entries = await page.locator(".side a").evaluate_all("(els) => els.map((el) => el.getAttribute('href').split('/').pop())")
-    assert entries[0] == "general" and entries[-1] == "secrets"
+    assert entries[0] == "general" and entries[-2:] == ["secrets", "language"]
     assert {"messenger", "models", "workflow", "git", "tools", "rules", "logging"} <= set(entries)
     # The form is loaded once: another entry is drawn from it without a request. A response that redraws the
     # form a moment later would discard what the operator has started to type (the name of a new provider).
@@ -252,6 +252,58 @@ async def test_every_tooltip_is_one_sentence_in_the_polite_form(page, desktop):
         assert await tooltip_faults_on(page) == {}
 
 
+async def _shown_texts(page) -> list[str]:
+    """Every text of the screen: what is drawn, the tooltips and the hints of empty inputs."""
+    return await page.evaluate("""() => [document.body.innerText, document.title,
+        ...[...document.querySelectorAll('[data-tip]')].map((el) => el.dataset.tip),
+        ...[...document.querySelectorAll('[placeholder]')].map((el) => el.placeholder)]""")
+
+
+async def test_the_language_chosen_in_the_settings_applies_at_once_and_is_kept(page, desktop):
+    """The language is a choice for the program, not for a project: it changes every text on the screen without
+    a reload or a save, and the next page load and the next project show the same language."""
+    hangul = re.compile("[가-힣]")
+    state = desktop.ctl.state_path
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#open-form")
+    await open_project(page, desktop.bravo)
+    await open_settings(page, "language", "#app-language")
+    assert await page.locator("#app-language option").all_inner_texts() == ["한국어", "English"]
+    assert await page.input_value("#app-language") == "ko"
+    assert await page.title() == "ADW 관리자 대시보드" and await page.evaluate("document.documentElement.lang") == "ko"
+    assert await page.get_attribute("label[for='app-language'] .tip", "data-tip") == (
+        "화면에 표시할 언어를 선택합니다.\n선택한 언어가 모든 프로젝트에 바로 적용됩니다.")
+    assert await page.locator("#settings-save").is_disabled()  # nothing to save: the choice is not of the project
+
+    await page.select_option("#app-language", "en")
+    await page.wait_for_selector(".msg.ok:has-text('Language: changed to English')")
+    assert await page.locator("#nav a").all_inner_texts() == ["Settings"]
+    assert await page.inner_text(".side a.active") == "Language" and await page.inner_text("#rt-start") == "Start"
+    assert await page.title() == "ADW Admin Dashboard" and await page.evaluate("document.documentElement.lang") == "en"
+    assert await page.input_value("#app-language") == "en" and '"language": "en"' in state.read_text(encoding="utf-8")
+    # the texts the server words (the settings form) and the ones the page words, on every entry of the menu
+    entries = await page.locator(".side .menu a").evaluate_all("(links) => links.map((a) => a.getAttribute('href'))")
+    for href in entries:
+        await page.click(f".side a[href='{href}']")
+        await page.wait_for_selector(f".side a.active[href='{href}']")
+        korean = [text for text in await _shown_texts(page) if hangul.search(text.replace("한국어", ""))]
+        assert korean == [], href
+    await open_settings(page, "general", "#f-project")
+    assert await page.inner_text("label[for='f-project']") == "Project name"
+
+    await page.reload()  # a new page load asks the program for its language
+    await page.wait_for_selector("#settings-save")
+    assert await page.locator("#nav a").all_inner_texts() == ["Settings"]
+    await open_project(page, desktop.alpha)  # and another project does not change it
+    await page.wait_for_selector(".msg.ok:has-text('was newly created.')")
+    assert await page.inner_text("#settings-save") == "Save"
+
+    await open_settings(page, "language", "#app-language")
+    await page.select_option("#app-language", "ko")
+    await page.wait_for_selector(".msg.ok:has-text('언어: 화면 언어가 한국어로 변경되었습니다.')")
+    assert await page.locator("#nav a").all_inner_texts() == ["설정"] and '"language": "ko"' in state.read_text(encoding="utf-8")
+
+
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):
     """Edits made for project A must neither show in project B's form nor be written to B's file
     (regression: the provider table used to be replaced wholesale, deleting B's own providers)."""
@@ -279,7 +331,7 @@ async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page,
 
     await page.fill("#f-workflow-budget_usd", "7")
     await page.click("#settings-save")
-    await page.wait_for_selector(".msg.ok:has-text('saved')")
+    await page.wait_for_selector(".msg.ok:has-text('저장이 완료되었습니다')")
     bravo = yaml.safe_load((desktop.bravo / CONFIG_PATH).read_text(encoding="utf-8"))
     assert bravo["workflow"]["budget_usd"] == 7 and bravo["workflow"].get("max_rejects", 2) == 2
     assert "bravo_llm" in bravo["models"]["providers"] and "alphallm" not in bravo["models"]["providers"]

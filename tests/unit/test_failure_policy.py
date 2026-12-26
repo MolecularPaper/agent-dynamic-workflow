@@ -32,6 +32,7 @@ from src.config import AdwConfig, ProviderConfig
 from src.domain.envelope import MsgType, Usage
 from src.domain.org import REGISTRY_PATH
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm.base import (
     AgentLoopOutcome,
     AgentLoopProvider,
@@ -159,7 +160,7 @@ async def test_a_failed_handler_is_retried_and_then_kept_as_a_dead_letter(repo):
     view = await view_of(messenger)
     assert director.calls == 4 and director.notes[3] is None
     assert view.dead_letters() == [] and view.unacked_actionable() == [] and view.failures() == {}
-    assert await rt.redeliver_command("r1") == "run `r1` has no undeliverable messages"
+    assert await rt.redeliver_command("r1") == t("commands.no_undeliverable", run="r1")
     await rt.stop()
 
 

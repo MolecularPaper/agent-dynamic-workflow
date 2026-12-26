@@ -1,6 +1,6 @@
 [project]
 name = "agent-dynamic-workflow"
-version = "0.6.0"
+version = "0.7.0"
 description = "Dynamic hierarchical multi-agent workflow (Director/Division/HR → Department → Team) that communicates only through a messenger (Discord)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,7 +20,8 @@ gemini = ["google-genai>=1.0"]
 claude-code = ["claude-agent-sdk>=0.2.159"]
 desktop = ["pywebview>=5.0"]        # native window for `adw-desktop` (without it the system browser is used)
 build = ["pyinstaller>=6.10"]       # `python -m src.desktop.build`: one-file executable
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "claude-agent-sdk>=0.2.159"]
+debug = ["debugpy>=1.8.23"]         # `adw-desktop --debug-port`: a debugger attaches to the program (Debug build)
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "pyright>=1.1.400", "claude-agent-sdk>=0.2.159", "debugpy>=1.8.23"]
 browser = ["playwright>=1.56"]   # tests/browser: headless Chromium checks of the dashboard page (`playwright install chromium`)
 
 [project.scripts]

@@ -11,6 +11,7 @@ import src.orchestration.pauses as pauses_module
 from src.agents.executor import ProviderUnavailable, UsageLimitReached
 from src.domain.envelope import MsgType
 from src.domain.work import RunView
+from src.i18n import t
 from src.llm.base import TransientLLMError
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.fake_provider import FakeProvider
@@ -206,7 +207,7 @@ async def test_the_operator_can_end_a_usage_limit_pause_that_the_provider_set_fo
     await rt.idle()
     assert seen == ["W1/develop"] and rt.health()["paused_runs"] == ["r1"]
     # the operator says the limit is gone, and it is still there: one turn meets it, the provider waits again
-    assert "re-dispatched 1 pending" in await rt.resume_command("r1", lift_limit=True)
+    assert await rt.resume_command("r1", lift_limit=True) == t("commands.resumed", count=1, run="r1")
     await rt.idle()
     assert seen == ["W1/develop"] * 2 and rt.health()["pauses"][0]["kind"] == "usage_limit"
     # the limit really is gone: the turn runs and nothing waits

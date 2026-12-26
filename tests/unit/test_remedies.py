@@ -150,10 +150,11 @@ async def test_the_update_is_refused_where_claude_update_is_not_what_updates_the
     rt, messenger, director = await _stopped_run(repo, _outdated())
     claude = _Claude(["2.1.251", "2.1.330"])
     remedies = Remedies(_App(rt), programs=claude)
-    rt.cfg.models.providers["anthropic"].cli_path = None
     monkeypatch.setattr(remedies_module, "bundled_claude_cli", lambda: "/sdk/_bundled/claude")
-    with pytest.raises(RemedyFailed, match="claude-agent-sdk 패키지를 업데이트한 뒤"):
-        await remedies.apply(CLAUDE_UPDATE, "r1", problems.CLAUDE_CODE_OUTDATED)
+    for unset in (None, "", "   "):  # blanks name no program: the provider reads them as no path
+        rt.cfg.models.providers["anthropic"].cli_path = unset
+        with pytest.raises(RemedyFailed, match="claude-agent-sdk 패키지를 업데이트한 뒤"):
+            await remedies.apply(CLAUDE_UPDATE, "r1", problems.CLAUDE_CODE_OUTDATED)
     monkeypatch.setattr(remedies_module, "bundled_claude_cli", lambda: None)
     monkeypatch.setattr(remedies_module, "claude_cli", lambda configured: None)
     with pytest.raises(RemedyFailed, match="claude 프로그램을 찾을 수 없습니다"):

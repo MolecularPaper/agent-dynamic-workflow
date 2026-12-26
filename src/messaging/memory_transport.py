@@ -75,6 +75,9 @@ class InMemoryMessenger(Messenger):
     async def list_runs(self) -> list[str]:
         return list(self._runs)
 
+    async def delete_run(self, run: str) -> None:
+        self._runs.pop(run, None)
+
     async def detach(self) -> None:
         """Simulate a runtime crash: stop delivering; the server keeps history."""
         self._handler = None

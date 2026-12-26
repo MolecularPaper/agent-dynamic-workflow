@@ -162,6 +162,29 @@ async def test_claude_code_provider_options_nudge_and_usage():
     assert usage.input_tokens == 30 and usage.usd == pytest.approx(0.002)
 
 
+async def test_a_session_is_started_from_the_configured_path_as_the_system_reads_it(tmp_path, monkeypatch):
+    """The provider handed the SDK the configured path as the operator wrote it. ``~/.local/bin/claude`` then
+    reached the system with its ``~``, and the SDK reported a machine without Claude Code ("Claude Code not
+    found at"). Without a configured path the search stays with the SDK, which knows more places than PATH."""
+    async def script(rec, n):
+        await rec.tools["submit"]({"verdict": "APPROVE", "comments": ""})
+        return [result()]
+
+    async def started_from(cli_path: str | None) -> str | None:
+        provider = ClaudeCodeProvider(cli_path=cli_path, sdk=sdk)
+        await AgentExecutor({"cc": provider}, CAT).run(agent="a", model="m", system="s", prompt="p",
+                                                       output=ReviewDecision)
+        return rec.options.cli_path
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what ``~`` stands for on Windows
+    sdk, rec = fake_sdk(script)
+    assert Path(await started_from(" ~/.local/bin/claude ") or "") == tmp_path / ".local/bin/claude"
+    assert await started_from("/opt/claude/bin/claude") == "/opt/claude/bin/claude"
+    for empty in (None, "", "  "):
+        assert await started_from(empty) is None
+
+
 def test_the_sdk_does_not_start_the_cli_a_second_time_only_to_read_its_version(monkeypatch):
     """Before every session the SDK ran `claude -v` with two seconds to answer. On the test host that start was
     mostly abandoned half way: 280 "exit status already read" warnings in three days, one more CLI start a turn."""

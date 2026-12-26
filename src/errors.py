@@ -8,3 +8,8 @@ class SetupError(RuntimeError):
     def __init__(self, message: str, *, problem: str | None = None):
         super().__init__(message)
         self.problem = problem
+
+
+class RunDeletionRefused(RuntimeError):
+    """A run cannot be deleted as things stand. The message is shown to the operator: it says why and what to do
+    before deleting again."""

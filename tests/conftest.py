@@ -9,10 +9,12 @@ import pytest
 from src.agents.executor import AgentExecutor
 from src.config import AdwConfig, ProviderConfig
 from src.gitops.service import GitService
+from src.i18n import DEFAULT_LANGUAGE, set_language
 from src.llm.catalog import ModelCatalog, ModelInfo
 from src.llm.fake_provider import FakeProvider
 from src.llm.router import ModelRouter
 from src.messaging.memory_transport import InMemoryMessenger
+from src.orchestration.mirror import LedgerMirror
 from src.orchestration.runtime import Runtime
 
 # How long an integration test waits for a whole scripted run. A bound, not an expectation: such a run takes a
@@ -40,6 +42,30 @@ def _git_env() -> dict[str, str]:
 def sh(*args: str, cwd: Path) -> str:
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True,
                           env=_git_env()).stdout.strip()
+
+
+def stand_in_program(directory: Path, name: str) -> str:
+    """The path of an empty file in ``directory`` that the system takes for the program ``name``. It stands for
+    a CLI where a test only needs the file to be there: the checks of a configured CLI path look at the file,
+    and a test that runs the CLI passes its own double."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (f"{name}.exe" if os.name == "nt" else name)  # Windows knows a program by its extension
+    path.write_bytes(b"")
+    path.chmod(0o755)
+    return str(path)
+
+
+_TEST_LOCALE = "ko_KR.UTF-8"  # the locale of the computer every test runs on, as the controller reads it
+
+
+@pytest.fixture(autouse=True)
+def korean_texts(monkeypatch: pytest.MonkeyPatch):
+    """Every test reads the Korean texts, whatever language the host computer has: the tests compare the texts
+    ADW shows with Korean sentences. A controller that loads its state finds a Korean computer."""
+    monkeypatch.setattr("src.desktop.controller.system_locales", lambda: [_TEST_LOCALE])
+    set_language("ko")
+    yield
+    set_language(DEFAULT_LANGUAGE)
 
 
 @pytest.fixture
@@ -95,7 +121,7 @@ class PRMock:
 def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = None, budget: float = 1000.0,
                   git: GitService | None = None, *, retry_backoff: list[float] | None = None,
                   extra_providers: dict[str, FakeProvider] | None = None, catalog: ModelCatalog | None = None,
-                  trace_dir: Path | None = None, ownership: str = "off"
+                  trace_dir: Path | None = None, ownership: str = "off", mirror: LedgerMirror | None = None
                   ) -> tuple[Runtime, InMemoryMessenger, FakeProvider, PRMock]:
     """A runtime over FakeProvider(s). ``retry_backoff`` defaults to ``[]`` (a provider that keeps failing leaves
     its message pending until ``resume``, as the older tests expect); ``extra_providers`` adds named fake
@@ -122,5 +148,6 @@ def build_runtime(repo: Path, responder, messenger: InMemoryMessenger | None = N
     messenger = messenger or InMemoryMessenger()
     git = git or GitService(repo, repo.parent / "worktrees")
     pr = PRMock()
-    rt = Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router, pr_creator=pr)
+    rt = Runtime(config=cfg, messenger=messenger, git=git, executor=executor, router=router, pr_creator=pr,
+                 mirror=mirror)
     return rt, messenger, provider, pr

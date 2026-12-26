@@ -1,9 +1,11 @@
-"""Read side of the dashboard's API: the page itself and the JSON its screens are drawn from (the overview of
-all runs, one run, the dialog of a new run, the organization, the preview of a Markdown text).
+"""Read side of the dashboard's API: the page itself, the texts it shows, and the JSON its screens are drawn
+from (the overview of all runs, one run, the dialog of a new run, the organization, the preview of a Markdown
+text).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
-run whose ledger did not change since the last poll.
+run whose ledger did not change since the last poll. Whether a run is hidden is read from ``HiddenRuns`` and
+added to the rows: it is the operator's choice on this machine, not a fact of the run.
 """
 
 from __future__ import annotations
@@ -16,12 +18,14 @@ from aiohttp import web
 from src.clock import utc_now
 from src.dashboard import data
 from src.dashboard.context import DashboardContext
+from src.dashboard.hidden_runs import HiddenRuns
 from src.dashboard.jsonapi import json_object
 from src.dashboard.run_list import RunList
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
 from src.domain.work import USAGE_LIMIT_PAUSE
 from src.gitops import naming
+from src.i18n import catalog_text, t
 from src.markdown import render_html
 from src.resources import DASHBOARD_PAGE, packaged_text
 
@@ -31,10 +35,19 @@ _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts w
 _SummaryKey = tuple[int, str, tuple[str, str] | None, str | None, int]
 
 
+def _totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The counts and the cost shown above a tab of the run list, over the rows of that tab."""
+    return {"runs": len(rows), "cost_usd": round(sum(r.get("cost_usd", 0) for r in rows), 6),
+            "in_progress": sum(1 for r in rows if r["state"] == data.STATE_IN_PROGRESS),
+            "waiting": sum(1 for r in rows if r["state"] in data.WAITING_STATES),
+            "finished": sum(1 for r in rows if r["state"] == data.STATE_FINISHED)}
+
+
 class PageRoutes:
-    def __init__(self, context: DashboardContext, run_list: RunList):
+    def __init__(self, context: DashboardContext, run_list: RunList, hidden: HiddenRuns):
         self._context = context
         self._run_list = run_list
+        self._hidden = hidden
         self._summaries: dict[str, tuple[_SummaryKey, dict[str, Any]]] = {}  # overview rows, rebuilt when the key changes
 
     def reset(self) -> None:
@@ -49,12 +62,22 @@ class PageRoutes:
                             headers={"Content-Security-Policy": "frame-ancestors 'none'",
                                      "X-Frame-Options": "DENY"})
 
+    async def texts(self, request: web.Request) -> web.Response:
+        """The texts of one language as the page reads them: the catalog file itself. Never taken from a cache,
+        so that the page of a newer program does not show the texts of the one it replaced."""
+        try:
+            text = catalog_text(request.match_info["language"])
+        except KeyError:
+            raise web.HTTPNotFound from None
+        return web.Response(text=text, content_type="application/json", charset="utf-8",
+                            headers={"Cache-Control": "no-cache"})
+
     async def markdown(self, request: web.Request) -> web.Response:
         """The HTML of a Markdown text the operator is writing: the preview tab of an input box. A POST only
         because the text is too long for a query string; nothing is stored."""
         text = (await json_object(request)).get("text", "")
         if not isinstance(text, str):
-            return web.json_response({"error": "미리보기할 내용(text)은 문자열이어야 합니다."}, status=400)
+            return web.json_response({"error": t("errors.api.preview_text")}, status=400)
         return web.json_response({"html": render_html(text)})
 
     def _health(self) -> dict[str, Any]:
@@ -78,7 +101,11 @@ class PageRoutes:
         health = self._health()
         paused = self._paused_providers(health)
         runs = []
-        for run in await self._run_list.run_ids():
+        listed = await self._run_list.run_ids()
+        hidden = self._hidden.ids()
+        for gone in self._summaries.keys() - set(listed):  # deleted here or on another machine
+            del self._summaries[gone]
+        for run in listed:
             view = await self._context.rt.view(run)  # what this process holds; a run is fetched when opened
             # The ledger is append-only: the same message count and last id give the same summary, so a run
             # that did not change since the last poll (every finished one) is not rebuilt.
@@ -93,7 +120,7 @@ class PageRoutes:
                                                 paused_provider=provider or None, paused_kind=kind,
                                                 paused_until=until))
                 self._summaries[run] = cached
-            runs.append(cached[1])
+            runs.append({**cached[1], "hidden": run in hidden})
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
         cfg = self._context.rt.cfg
         age = self._run_list.age()
@@ -104,10 +131,8 @@ class PageRoutes:
             "config": data.config_summary(cfg),
             "health": health,
             "runs": runs,
-            "totals": {"runs": len(runs), "cost_usd": round(sum(r.get("cost_usd", 0) for r in runs), 6),
-                       "in_progress": sum(1 for r in runs if r["state"] == data.STATE_IN_PROGRESS),
-                       "waiting": sum(1 for r in runs if r["state"] in data.WAITING_STATES),
-                       "finished": sum(1 for r in runs if r["state"] == data.STATE_FINISHED)},
+            "totals": _totals([r for r in runs if not r["hidden"]]),
+            "hidden_totals": _totals([r for r in runs if r["hidden"]]),
         })
 
     async def run(self, request: web.Request) -> web.Response:
@@ -123,11 +148,10 @@ class PageRoutes:
         health = self._health()
         paused = self._paused_providers(health)
         provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
-        return web.json_response(data.run_detail(run, view, branches=branches,
-                                                 org_summary=org.summary() if org else None,
-                                                 paused_for_limit=run in paused,
-                                                 paused_provider=provider or None, paused_kind=kind,
-                                                 paused_until=(health.get("paused_until") or {}).get(run)))
+        detail = data.run_detail(run, view, branches=branches, org_summary=org.summary() if org else None,
+                                 paused_for_limit=run in paused, paused_provider=provider or None, paused_kind=kind,
+                                 paused_until=(health.get("paused_until") or {}).get(run))
+        return web.json_response({**detail, "hidden": run in self._hidden.ids()})
 
     async def new_run(self, request: web.Request) -> web.Response:
         """The branches a new run can start from and, for a repository without a commit, the problem that keeps
@@ -140,8 +164,7 @@ class PageRoutes:
     async def org(self, request: web.Request) -> web.Response:
         ref = request.query.get("ref", "HEAD")
         if not _GIT_REF.fullmatch(ref):
-            return web.json_response({"error": "git 참조의 형식이 올바르지 않습니다. 브랜치 이름, 태그 이름 또는 커밋 "
-                                               "해시를 입력하세요."}, status=400)
+            return web.json_response({"error": t("errors.api.bad_git_ref")}, status=400)
         text = await self._context.rt.git.read_file(ref, REGISTRY_PATH)
         org = OrgRegistry.from_yaml(text) if text else default_registry()
         return web.json_response({"ref": ref, "from_registry": text is not None,

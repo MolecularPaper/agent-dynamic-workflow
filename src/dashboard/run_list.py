@@ -16,6 +16,7 @@ from aiohttp import web
 from src.dashboard.context import DashboardContext
 from src.dashboard.jsonapi import error_text
 from src.domain.envelope import SAFE_RUN_ID
+from src.i18n import t
 
 _RUNS_TTL = 30.0  # seconds a scanned list is served before a poll rescans the messenger
 _RUNS_MIN_REFRESH = 5.0  # seconds within which not even the refresh action rescans
@@ -29,10 +30,11 @@ class RunList:
         self._runs_at: float | None = None  # time.monotonic() of the last scan
         self._runs_lock = asyncio.Lock()
         self._started_here: set[str] = set()  # runs this dashboard started: listed even before a scan sees them
+        self._deleted_here: set[str] = set()  # runs this dashboard deleted: unlisted even while a scan names them
 
     def reset(self) -> None:
         """Forget the list of the previous runtime (another project or messenger)."""
-        self._runs, self._runs_at, self._started_here = [], None, set()
+        self._runs, self._runs_at, self._started_here, self._deleted_here = [], None, set(), set()
 
     def age(self) -> float:
         """Seconds since the messenger was last scanned; 0.0 before the first scan."""
@@ -47,7 +49,8 @@ class RunList:
                 return self._runs
             scanned = set(await self._context.rt.messenger.list_runs())
             self._started_here -= scanned  # a run the messenger lists no longer needs the local memory
-            self._runs = sorted(scanned | self._started_here)
+            self._deleted_here &= scanned  # nor does a deleted run the messenger has stopped listing
+            self._runs = sorted((scanned | self._started_here) - self._deleted_here)
             self._runs_at = time.monotonic()
             return self._runs
 
@@ -58,10 +61,18 @@ class RunList:
         if run not in self._runs:
             self._runs = sorted([*self._runs, run])
 
+    def forget_run(self, run: str) -> None:
+        """``run`` was deleted. A scan that was already in flight read the messenger while the run existed
+        (and Discord's thread list names a deleted post until its gateway event arrives): keeping the id aside
+        keeps the run out of the list whichever finishes first."""
+        self._started_here.discard(run)
+        self._deleted_here.add(run)
+        self._runs = [listed for listed in self._runs if listed != run]
+
     async def _known_run(self, run: str) -> bool:
         """Only runs that exist are looked up: fetching an unknown run's history scans the whole guild."""
         if not SAFE_RUN_ID.fullmatch(run):
-            raise web.HTTPBadRequest(text=error_text("run id의 형식이 올바르지 않습니다."), content_type="application/json")
+            raise web.HTTPBadRequest(text=error_text(t("errors.api.bad_run_id")), content_type="application/json")
         # No forced rescan for an unknown id: a GET must not be able to drive messenger scans. A run
         # started on Discord since the last scan appears with the next refresh (TTL or the refresh action).
         return run in await self.run_ids() or (await self._context.rt.view(run)).directive is not None
@@ -69,7 +80,7 @@ class RunList:
     async def require(self, run: str) -> str:
         """``run`` when a request may name it: 400 for a malformed id, 404 for an id that is not a run."""
         if not await self._known_run(run):
-            raise web.HTTPNotFound(text=error_text(f"목록에 없는 run입니다({run}). 목록을 새로고침한 뒤 다시 시도하세요."),
+            raise web.HTTPNotFound(text=error_text(t("errors.api.unknown_run", run=run)),
                                    content_type="application/json")
         return run
 

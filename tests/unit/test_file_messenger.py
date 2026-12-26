@@ -12,7 +12,7 @@ import pytest
 from src.config import AdwConfig
 from src.domain.envelope import Envelope, MsgType
 from src.domain.work import RunView
-from src.errors import SetupError
+from src.errors import RunDeletionRefused, SetupError
 from src.messaging.factory import build_messenger
 from src.messaging.file_transport import FileMessenger, fcntl, read_ledger
 from src.messaging.memory_transport import InMemoryMessenger
@@ -323,3 +323,58 @@ async def test_ordinals_continue_from_the_highest_in_the_file_not_from_the_recor
     assert ids == ["1", "3", "4"] and len(set(ids)) == len(ids)  # never a second record with ordinal 3
     assert [json.loads(line)["seq"] for line in path.read_text().splitlines() if line.startswith("{")] == [1, 3, 4]
     await m.close()
+
+
+async def test_a_deleted_run_leaves_no_file_and_nothing_in_memory(tmp_path):
+    ledger = tmp_path / "ledger"
+    messenger = FileMessenger(ledger)
+    await messenger.observe()
+    for run in ("r1", "r1", "r2"):
+        await messenger.post(env(run))
+    await messenger.check_deletable("r1")  # the serving process may delete
+    await messenger.delete_run("r1")
+    assert sorted(path.name for path in ledger.glob("*.jsonl")) == ["r2.jsonl"]
+    assert await messenger.list_runs() == ["r2"] and await messenger.history("r1") == []
+    await messenger.delete_run("r1")  # deleting again finds nothing and is no error
+    assert await messenger.post(env("r1")) == "1"  # a run of the same id starts a new file from the first ordinal
+    await messenger.close()
+    again = FileMessenger(ledger)
+    await again.observe()
+    assert [len(await again.history(run)) for run in ("r1", "r2")] == [1, 1]
+    await again.close()
+
+
+@pytest.mark.skipif(fcntl is None, reason="advisory locks need fcntl")
+async def test_a_run_is_not_deleted_beside_the_process_that_serves_the_ledger(tmp_path):
+    ledger = tmp_path / "ledger"
+    serving = FileMessenger(ledger)
+    await serving.observe()
+    await serving.post(env())
+    observer = FileMessenger(ledger, exclusive=False)
+    await observer.observe()
+    for refused in (observer.check_deletable, observer.delete_run):
+        with pytest.raises(RunDeletionRefused, match="그 프로그램의 화면에서 조작하세요"):
+            await refused("r1")
+    assert (ledger / "r1.jsonl").is_file() and len(await observer.history("r1")) == 1
+    await serving.close()
+    await observer.delete_run("r1")  # no process serves the ledger any more
+    assert not (ledger / "r1.jsonl").exists()
+    await observer.close()
+
+
+async def test_a_ledger_file_that_cannot_be_removed_keeps_the_run(tmp_path, monkeypatch):
+    messenger = FileMessenger(tmp_path / "ledger")
+    await messenger.observe()
+    await messenger.post(env())
+
+    def held(self, missing_ok=False):
+        raise PermissionError(13, "in use", str(self))
+
+    monkeypatch.setattr(Path, "unlink", held)
+    with pytest.raises(RunDeletionRefused) as refused:
+        await messenger.delete_run("r1")
+    monkeypatch.undo()
+    assert str(tmp_path / "ledger" / "r1.jsonl") in str(refused.value) and "권한이 없습니다" in str(refused.value)
+    assert await messenger.list_runs() == ["r1"] and len(await messenger.history("r1")) == 1
+    await messenger.close()
+

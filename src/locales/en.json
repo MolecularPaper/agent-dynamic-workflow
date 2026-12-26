@@ -1,0 +1,1087 @@
+{
+  "errors": {
+    "setup": {
+      "claude_code_missing": "The claude program that the management agents (Director, Division, HR) use cannot be found. Install Claude Code. If it is installed but still not found, enter the program's location in 'CLI path' on the Models screen of the settings.",
+      "claude_unavailable": "Claude is not ready for the management agents (Director, Division, HR). Save ANTHROPIC_API_KEY in 'API keys & tokens' of the settings. To use a Claude Code login instead of an API key, change 'Kind' of the provider anthropic to claude_code (this needs a logged-in claude program and the 'claude-code' extra).",
+      "cli_path_invalid": "No program that can be started was found at the 'CLI path' of the provider {{name}}. On the Models screen of the settings, enter the full path of the program file, not of a folder, in 'CLI path'. Leave it empty to find the program automatically.",
+      "docker_missing": "'Run location' in the settings is docker, but the docker program ({{path}}) cannot be found. Install Docker or change 'Run location' to none.",
+      "port_in_use": "The dashboard cannot be opened at {{host}}:{{port}} ({{reason}}). Another adw-desktop program may be using this port. Close that program or give another port with the --port option.",
+      "unexpected": "The start failed with an unexpected error ({{kind}}: {{detail}}).",
+      "claude_agent_sdk_missing": "The provider kind claude_code needs claude-agent-sdk. Install the 'claude-code' extra (pip install 'agent-dynamic-workflow[claude-code]')."
+    },
+    "config": {
+      "positive_numbers": "Enter only numbers greater than 0.",
+      "mirror_branch": "Enter a name in the form {{namespace}}name (for example {{namespace}}ledger). The name may contain letters, digits, dots, underscores and hyphens, and cannot have the form of a run id.",
+      "not_a_mapping": "{{path}}: the file is not in 'item: value' form. Save it again from the settings screen or edit the file.",
+      "secret_name": "{{problem}} Enter the value of a key or token in 'API keys & tokens' of the left menu, not in this box.",
+      "form_not_a_mapping": "The settings are not in the right form. Open the screen again, then save again.",
+      "provider_item": "'{{label}}' of the provider {{provider}}",
+      "item_problem": "{{item}}: {{problem}}"
+    },
+    "models": {
+      "no_providers": "No provider can be used. Save a provider's API key in 'API keys & tokens' of the settings. The management agents (Director, Division, HR) need a provider that offers Claude.",
+      "cannot_staff": "The models of the usable providers ({{providers}}) cannot staff every agent of the organization. No model meets the conditions ({{reason}}).",
+      "pick_one": "Enter one of these: {{choices}}.",
+      "no_claude_models": "The model list has no Claude model.",
+      "unknown_kind": "unknown",
+      "management_missing": "The model entered in 'Management model' of the settings ({{model}}) is not in the model list. {{pick}} A model that is not in the list must be registered in the file at 'Extra catalog path' of the settings before it can be used.",
+      "management_not_claude": "The model entered in 'Management model' of the settings ({{model}}) is not a Claude model (provider {{provider}}, kind {{kind}}). The management agents (Director, Division, HR) use Claude models only. {{pick}}",
+      "management_no_score": "The model entered in 'Management model' of the settings ({{model}}) has no performance score (performance_score). Lower tiers are assigned only models with a lower score, so the score is required. Enter this model's performance_score in the file at 'Extra catalog path' of the settings."
+    },
+    "api": {
+      "not_loopback": "The dashboard can be opened only on this PC. Open it with an address that starts with http://127.0.0.1 or http://localhost.",
+      "cross_site": "The request came from another site, so it was not handled (Sec-Fetch-Site: {{site}}).",
+      "not_json": "The content of an action request must be JSON (Content-Type: application/json).",
+      "runtime_stopped": "The runtime is not running. Open a project and start the runtime, then try again.",
+      "internal": "An error occurred inside the program ({{kind}}: {{detail}}).",
+      "body_not_json": "The request content cannot be read as JSON.",
+      "body_not_object": "The request content must be a JSON object.",
+      "instruction_empty": "The instruction is empty. Enter the content.",
+      "answer_empty": "The answer is empty. Enter the content.",
+      "budget_not_number": "Enter the extra budget as a number.",
+      "no_open_question": "No question is waiting for an answer (run {{run}}). It may already have been answered on another screen or in Discord.",
+      "question_changed": "This question was already answered and another question is open now (run {{run}}). Check the question shown on the screen, then answer again.",
+      "resume_needs_serve": "Only the program that runs the agents can redeliver. Use the screen of the program whose run mode is 'Run agents', or enter /adw resume in Discord.",
+      "redeliver_needs_serve": "Only the program that runs the agents can redeliver an undeliverable message. Use the screen of the program whose run mode is 'Run agents'.",
+      "delete_needs_serve": "Only the program that runs the agents can delete a run. Use the screen of the program whose run mode is 'Run agents'.",
+      "hidden_not_saved": "The list of hidden runs could not be saved ({{path}}). {{reason}}",
+      "no_controller": "This screen cannot change the project or the runtime. Change them on the screen of the desktop program adw-desktop.",
+      "bad_fix_request": "The action request is not in the right form. Open the screen again, then choose again.",
+      "runtime_changed": "The runtime stopped or restarted while waiting for the providers' answers. Nothing was saved, so run the sync again.",
+      "provider_timeout": "It did not answer within {{seconds}} seconds",
+      "preview_text": "The content to preview (text) must be a string.",
+      "bad_git_ref": "The git reference is not in the right form. Enter a branch name, a tag name or a commit hash.",
+      "no_project": "No project is open. Open a project folder first.",
+      "config_unreadable": "The current configuration file cannot be read. {{reason}}",
+      "secret_name_unused": "The variable name is not used by the settings, so it cannot be saved. Names that can be saved: {{names}}.",
+      "secret_not_stored": "No {{name}} value is stored in this program. A value set as an environment variable of the operating system cannot be deleted on this screen.",
+      "bad_run_id": "The run id is not in the right form.",
+      "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again.",
+      "bad_mode": "The run mode must be one of {{modes}}.",
+      "open_project_first": "Open a project first.",
+      "unknown_language": "This language is not supported. Choose a language from the list in the settings."
+    },
+    "folder": {
+      "unreadable": "The folder cannot be checked ({{path}}). {{reason}}",
+      "missing": "The folder does not exist or the path is not a folder ({{path}}). Check the path.",
+      "not_git": "The folder is not a git repository ({{path}}). It has no .git. Go to this folder in a terminal and run git init, then open it again.",
+      "unlistable": "The contents of the folder cannot be read ({{path}}). {{reason}}"
+    },
+    "validation": {
+      "integer": "Enter a whole number.",
+      "number": "Enter a number.",
+      "boolean": "Enter true or false.",
+      "mapping": "Enter pairs of a name and a value.",
+      "missing": "The value is missing. Enter a value.",
+      "finite_number": "Enter a finite number. inf and nan cannot be used.",
+      "string": "Enter text.",
+      "list": "Enter several values as a list.",
+      "greater_than": "Enter a value greater than {{gt}}.",
+      "greater_than_equal": "Enter a value of {{ge}} or more.",
+      "less_than": "Enter a value less than {{lt}}.",
+      "less_than_equal": "Enter a value of {{le}} or less.",
+      "string_too_short": "Enter at least {{min_length}} characters.",
+      "string_too_long": "Enter at most {{max_length}} characters.",
+      "choices": "Enter one of these values: {{choices}}.",
+      "unknown": "The value is not valid ({{detail}})."
+    },
+    "read": {
+      "missing": "The file or folder does not exist.",
+      "permission": "There is no permission to read or write it.",
+      "is_directory": "It is a folder, not a file.",
+      "not_directory": "It is not a folder.",
+      "encoding": "It contains characters that are not UTF-8. Save the file again as UTF-8.",
+      "os": "The operating system refused the request ({{detail}}).",
+      "format": "The format is not valid ({{detail}}).",
+      "yaml": "The YAML syntax is not valid.",
+      "yaml_at": "The YAML syntax is not valid near line {{line}}, column {{column}}."
+    },
+    "git": {
+      "missing": "git cannot be found, or git --version does not answer. Install git {{major}}.{{minor}} or later.",
+      "too_old": "The installed git ({{version}}) is too old. ADW merges branches with git merge-tree --write-tree, which needs git {{major}}.{{minor}} or later. Upgrade git, then start again (Ubuntu: `sudo add-apt-repository ppa:git-core/ppa && sudo apt-get update && sudo apt-get install git`)."
+    },
+    "catalog": {
+      "shape": "{{path}}: the file must be a list of models under {{key}}:, and each model must be a group of 'item: value' lines such as 'id: model name'."
+    },
+    "discord": {
+      "token_rejected": "Discord rejected the bot token. Issue a new token in the Bot menu of the Discord Developer Portal and save it in 'API keys & tokens' of the settings.",
+      "intent_disabled": "The bot is not allowed to read message content. Turn on Message Content Intent in the Bot menu of the Discord Developer Portal.",
+      "guild_not_found": "The configured Discord server cannot be found. Check that 'Server (guild) id' in the settings is correct.",
+      "forbidden": "Discord refused the bot's request. Check that the bot was invited to the server of 'Server (guild) id', and that the bot and applications.commands scopes and the Manage Channels and Manage Webhooks permissions were selected when inviting it.",
+      "not_ready": "The Discord connection could not be prepared ({{detail}}).",
+      "guild_missing": "There is no Discord server id. Enter 'Server (guild) id' in the Messenger menu of the settings.",
+      "token_missing": "There is no Discord bot token. Save the bot token in 'API keys & tokens' of the settings.",
+      "category_missing": "There is no Discord category name. Enter 'Category' in the Messenger menu of the settings.",
+      "timeout": "Discord did not connect within {{seconds}} seconds. Check the network connection, then start again.",
+      "threads_not_deletable": "The Discord bot cannot delete threads in some channels ({{channels}}). Allow the Manage Threads permission for the bot's role in the Discord server settings, then delete the run again."
+    },
+    "messenger": {
+      "unknown_type": "'Messenger type' in the settings has an unknown value ({{value}}). Enter one of {{discord}}, {{file}}, {{memory}}.",
+      "ledger_in_use": "Another ADW program is using this message history folder ({{path}}). Close that program and start again, or use that program's screen.",
+      "ledger_in_use_here": "Another ADW program is using this message history folder. Use that program's screen.",
+      "file_not_deleted": "The message history file could not be deleted ({{path}}). {{reason}} Close the program that is using the file, then delete the run again."
+    },
+    "run": {
+      "no_commits": "The repository has no commits, so a run cannot start. Make the first commit in the project folder, then start again (git add -A, then git commit -m \"first commit\").",
+      "budget_positive": "The extra budget must be an amount greater than 0.",
+      "unknown_base": "The base branch cannot be found ({{base}}). The repository has no branch with this name. Give a branch that exists in the repository as the base branch.",
+      "unknown_base_current": "The base branch cannot be found ({{base}}). The repository has no branch with this name. The branch in use now is {{current}}. Give a branch that exists in the repository as the base branch.",
+      "not_over": "A run in progress cannot be deleted. Cancel it with 'Cancel run' on the run screen, then delete it again.",
+      "busy": "The program is processing a message of this run. Delete it again in a moment.",
+      "branches_left": "Branches of the run could not be deleted ({{branches}}). Close the program that is using these branches or their worktree folders, then delete the run again.",
+      "trace_left": "The trace folder could not be deleted ({{path}}). {{reason}} Close the program that is using the folder, then delete the run again."
+    },
+    "delivery": {
+      "base_not_branch": "The value given as the base branch ({{base}}) is not a branch. A PR must target a branch. Give a branch, or turn off 'Create PR/MR on completion' in the settings to run from a commit or tag."
+    },
+    "page": {
+      "unreachable": "Cannot connect to the program. Check that adw-desktop is running.",
+      "bad_response": "{{status}}: the answer could not be read as JSON ({{detail}})"
+    },
+    "secrets": {
+      "unquoted_value": "{{name}}: the value is not wrapped in quotes, so it was read as a non-text type ({{kind}}). It stays in the file but is not used. Save the value again on this screen, or wrap the value in quotes in {{path}}.",
+      "name_format": "A variable name must start with an uppercase letter and may contain only uppercase letters, digits and underscores (_).",
+      "name_hint": "The variable name must contain one of {{hints}}. ADW protects only variables with one of these words as secrets.",
+      "empty_value": "The value is empty. Enter a value, then save.",
+      "bad_value": "The value contains a control character such as a line break, or is longer than {{limit}} characters. Copy the value again and enter it.",
+      "unreadable": "{{path}}: {{reason}} Edit or delete the file, then try again.",
+      "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
+    }
+  },
+  "results": {
+    "runs_listed": "{{count}} runs listed",
+    "project_opened": "project {{project}} opened",
+    "project_created": "project {{project}} opened (created {{files}})",
+    "runtime_starting": "runtime starting",
+    "runtime_stopped": "runtime stopped",
+    "runtime_restarting": "runtime restarting",
+    "language_changed": "changed to {{name}}",
+    "models_added": "added {{count}} models to {{path}}: set performance_score, prices and context there, then restart the runtime",
+    "no_models_added": "no models were added to {{path}}",
+    "config_saved": "{{path}} saved",
+    "secrets_file_moved": "moved the unreadable file to {{path}}",
+    "secrets_file_readable": "the file is readable; nothing was moved",
+    "secret_removed": "{{name}} removed",
+    "secret_saved": "{{name}} saved"
+  },
+  "commands": {
+    "started": "run `{{run}}` started on base `{{base}}`",
+    "answer_recorded": "answer recorded for run `{{run}}`",
+    "no_open_question": "no open question",
+    "no_open_question_latest": "no open question in the latest run ({{run}}); pass run:<id> for another run",
+    "none": "none",
+    "cancelled": "run `{{run}}` cancelled",
+    "no_runs": "no runs",
+    "resumed": "re-dispatched {{count}} pending messages of run `{{run}}`",
+    "resumed_but": "re-dispatched {{count}} pending messages of run `{{run}}` ({{reason}})",
+    "not_undeliverable": "message `{{message}}` of run `{{run}}` is not an undeliverable message",
+    "no_undeliverable": "run `{{run}}` has no undeliverable messages",
+    "redelivered": "redelivered {{count}} message(s) of run `{{run}}`",
+    "wait": {
+      "finished": "the run has already finished",
+      "cancelled": "the run was cancelled",
+      "question": "the run is waiting for an answer (use /adw answer)",
+      "nothing_pending": "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
+    }
+  },
+  "settings": {
+    "warnings": {
+      "unknown_key": "Unknown item {{name}}: it is ignored in the file and disappears when saved"
+    },
+    "fields": {
+      "project": {
+        "label": "Project name",
+        "help": "The project name shown on the screen."
+      },
+      "messenger": {
+        "label": "Messenger",
+        "help": "Sets how messages are exchanged.",
+        "type": {
+          "label": "Messenger type",
+          "help": "Selects where messages are exchanged.\n- file: this screen\n- memory: for tests"
+        },
+        "discord": {
+          "label": "Discord",
+          "help": "Used when the messenger type is Discord.",
+          "guild_id": {
+            "label": "Server (guild) id",
+            "help": "The unique number of the Discord server ADW uses.\nIn developer mode, right-click the server name and copy it."
+          },
+          "token_env": {
+            "label": "Bot token environment variable",
+            "help": "The name of the entry that holds the bot token.\nEnter the token in 'API keys & tokens'."
+          },
+          "category": {
+            "label": "Category",
+            "help": "The name of the Discord category that groups the channels.\nIf empty, the project name is used."
+          },
+          "control_channel": {
+            "label": "Command channel",
+            "help": "The name of the channel where /adw commands are entered."
+          },
+          "org_channel": {
+            "label": "Organization channel",
+            "help": "The name of the channel where organization changes are discussed."
+          },
+          "runs_forum": {
+            "label": "Run forum",
+            "help": "The name of the forum channel where a post is created for each run."
+          },
+          "dept_channel_prefix": {
+            "label": "Department channel prefix",
+            "help": "The first part of each department channel's name."
+          },
+          "avatar_base_url": {
+            "label": "Avatar base URL",
+            "help": "The base address where the agent profile images are located."
+          }
+        },
+        "file": {
+          "label": "Message history file",
+          "help": "Used when the messenger type is file.",
+          "dir": {
+            "label": "History directory",
+            "help": "The folder where message history files are saved.\nIf empty, .adw/ledger of the user folder is used."
+          },
+          "fsync": {
+            "label": "fsync per record",
+            "help": "Saves to disk immediately each time a message is recorded.\nIf off, the last message can be lost in a power failure."
+          },
+          "mirror": {
+            "label": "History mirror",
+            "help": "Settings for keeping a copy of the message history.",
+            "enabled": {
+              "label": "Use mirror",
+              "help": "Uploads a copy of the message history to the remote repository."
+            },
+            "branch": {
+              "label": "Mirror branch",
+              "help": "The name of the branch the copy is uploaded to.\nThe name must start with adw/."
+            },
+            "interval_seconds": {
+              "label": "Sync interval (seconds)",
+              "help": "The interval at which the copy is uploaded.\nEnter 10 seconds or more."
+            },
+            "push_branches": {
+              "label": "Also push adw/* branches",
+              "help": "Also uploads the branches the agents worked on."
+            }
+          }
+        }
+      },
+      "models": {
+        "label": "Models",
+        "help": "Sets the AI models the agents use.",
+        "management_model": {
+          "label": "Management model",
+          "help": "The Claude model the management agents use.\nExample: claude-opus-5-5"
+        },
+        "management_effort": {
+          "label": "Management effort",
+          "help": "How deeply the management agents review.\nHigher values take more time and cost."
+        },
+        "strategy": {
+          "label": "Lower-tier selection strategy",
+          "help": "The criterion for choosing models for department and team agents.\n- cost_efficient: cost efficiency\n- quality_first: quality first\n- balanced: balance"
+        },
+        "catalog_path": {
+          "label": "Extra catalog path",
+          "help": "The location of the file that registers additional models.\nIf empty, .adw/models.yaml of the project is used."
+        },
+        "providers": {
+          "label": "Providers",
+          "help": "The list of services that provide AI models.",
+          "*": {
+            "kind": {
+              "label": "Kind",
+              "help": "How the service is accessed.\n- claude_code: Claude Code login instead of an API key\n- codex: Codex login instead of an API key\n- antigravity: Antigravity login instead of an API key"
+            },
+            "api_key_env": {
+              "label": "API key environment variable",
+              "help": "The name of the entry that holds the API key.\nEnter the key in 'API keys & tokens'."
+            },
+            "base_url": {
+              "label": "Base URL",
+              "help": "The address of the service.\nExample: https://api.deepseek.com"
+            },
+            "cli_path": {
+              "label": "CLI path",
+              "help": "The location of the claude, codex or agy program.\nIf empty, it is found automatically."
+            },
+            "max_tokens_param": {
+              "label": "max tokens parameter",
+              "help": "The parameter name used to pass the response length limit.\n- OpenAI: max_completion_tokens\n- Others: max_tokens"
+            },
+            "enabled": {
+              "label": "Enabled",
+              "help": "Sets whether this service is used."
+            }
+          }
+        }
+      },
+      "workflow": {
+        "label": "Workflow",
+        "help": "Sets how work proceeds and its limits.",
+        "max_feedback_rounds": {
+          "label": "Max FEEDBACK rounds",
+          "help": "The number of change requests allowed.\nEnter 0 for no limit."
+        },
+        "max_rejects": {
+          "label": "Max REJECT count",
+          "help": "The number of rejections allowed.\nEnter 0 for no limit."
+        },
+        "max_agent_turns": {
+          "label": "Tool loop limit per agent turn",
+          "help": "The maximum number of iterations an agent takes to handle one message."
+        },
+        "budget_usd": {
+          "label": "Run budget (USD)",
+          "help": "The amount that can be spent on one run."
+        },
+        "max_parallel_llm": {
+          "label": "Concurrent LLM calls",
+          "help": "The number of requests sent to one AI service at the same time."
+        },
+        "auto_resume": {
+          "label": "Resume on start",
+          "help": "Continues unfinished runs when the runtime starts.\nIt does not work with Discord."
+        },
+        "retry_backoff_minutes": {
+          "label": "Provider retry wait (minutes)",
+          "help": "Enter, in order, how long to wait when an AI service fails.\nIf empty, there is no retry."
+        },
+        "max_handler_attempts": {
+          "label": "Message handling attempts",
+          "help": "The total number of attempts to handle a message."
+        },
+        "handler_retry_seconds": {
+          "label": "Message retry interval (seconds)",
+          "help": "The time to wait before handling a failed message again."
+        },
+        "review_limit_action": {
+          "label": "Action at the review limit",
+          "help": "What happens when all change requests have been used.\n- arbitrate: the upper agent decides\n- accept: approve"
+        },
+        "tool_repeat_limit": {
+          "label": "Repeated tool call limit",
+          "help": "Stops when the same tool call is repeated more than this many times.\nEnter 0 to turn it off."
+        },
+        "tool_idle_limit": {
+          "label": "Warning limit for calls without changes",
+          "help": "Warns when tools are called this many times without a file change.\nEnter 0 to turn it off."
+        },
+        "ownership": {
+          "label": "File ownership",
+          "help": "Limits the files each task can modify.\n- off: no limit"
+        },
+        "failover_after_minutes": {
+          "label": "Wait before model failover (minutes)",
+          "help": "Switches to another model when an AI service asks to wait this long or longer.\nEnter 0 to turn it off."
+        },
+        "failover_on_usage_limit": {
+          "label": "Model failover at the usage limit",
+          "help": "Switches to another model when the usage limit is reached.\nIt does not return to the previous model when the limit is lifted."
+        }
+      },
+      "logging": {
+        "label": "Logging",
+        "help": "Sets the record files used to investigate problems.",
+        "trace_dir": {
+          "label": "Trace directory",
+          "help": "The folder that records the agents' conversations and tool use.\nIf empty, nothing is recorded."
+        },
+        "file": {
+          "label": "Log file",
+          "help": "The file that stores the program's activity log.\nIf empty, nothing is saved."
+        },
+        "level": {
+          "label": "Log file level",
+          "help": "The level of detail recorded in the log file.\nDEBUG is the most detailed."
+        }
+      },
+      "git": {
+        "label": "Git",
+        "help": "Sets how the results are uploaded to the repository.",
+        "remote": {
+          "label": "Remote name",
+          "help": "The name of the remote repository the results are uploaded to.\nThe default is origin."
+        },
+        "push": {
+          "label": "Push on completion",
+          "help": "Uploads the result branch to the remote repository when a run finishes."
+        },
+        "create_pr": {
+          "label": "Create PR/MR on completion",
+          "help": "Creates a merge request when a run finishes.\nGITHUB_TOKEN or GITLAB_TOKEN is needed."
+        },
+        "hosting": {
+          "label": "Hosting",
+          "help": "The hosting service where the PR is created.\n- auto: decided from the remote address"
+        },
+        "gitlab_url": {
+          "label": "GitLab address",
+          "help": "The address of a self-hosted GitLab.\nLeave it empty when you use gitlab.com."
+        },
+        "keep_branches": {
+          "label": "Keep run branches",
+          "help": "Keeps the intermediate branches after a run finishes."
+        },
+        "worktree_root": {
+          "label": "Worktree root",
+          "help": "The location where the agents' work folders are created.\nIf empty, .adw/worktree of the project is used."
+        }
+      },
+      "tools": {
+        "label": "Tools",
+        "help": "Sets the commands the agents can run.",
+        "allowed_commands": {
+          "label": "Commands allowed to Workers",
+          "help": "The beginnings of the commands the agents can run.\nEnter one per line."
+        },
+        "command_timeout": {
+          "label": "Command time limit (seconds)",
+          "help": "Stops a command that does not finish within this time."
+        },
+        "sandbox": {
+          "label": "Sandbox",
+          "help": "Sets whether the commands the agents run are separated from this PC.",
+          "kind": {
+            "label": "Run location",
+            "help": "Where commands are run.\n- none: this PC\n- docker: a container"
+          },
+          "image": {
+            "label": "Container image",
+            "help": "The image used when running with docker."
+          },
+          "network": {
+            "label": "Container network",
+            "help": "Sets whether the container can use the internet.\n- none: blocked\n- bridge: allowed"
+          },
+          "memory": {
+            "label": "Memory limit",
+            "help": "The memory one container can use.\nExample: 4g"
+          },
+          "cpus": {
+            "label": "CPU limit",
+            "help": "The number of CPU cores one container can use."
+          },
+          "pids_limit": {
+            "label": "Process limit",
+            "help": "The number of processes that can run in one container."
+          },
+          "docker_path": {
+            "label": "docker executable",
+            "help": "The name or path of the Docker program.\nThe default is docker."
+          },
+          "extra_args": {
+            "label": "Extra docker run arguments",
+            "help": "Options added to docker run.\nEnter one per line."
+          }
+        }
+      },
+      "rules": {
+        "label": "Rules",
+        "help": "The rule files the agents must follow.",
+        "paths": {
+          "label": "Rule file paths",
+          "help": "The rule files or folders passed to the agents.\nEnter one per line."
+        }
+      }
+    },
+    "root": {
+      "label": "General",
+      "help": "Settings that apply to the whole project."
+    },
+    "save_tip": "Saves the changed values to the configuration file.",
+    "restart_applies": "It applies after the runtime restarts.",
+    "saved_at": "Location: {{path}}",
+    "created_at": "File to be created: {{path}}",
+    "one_per_line": "One per line",
+    "providers": {
+      "new_tip": "The name of the AI service to add.\nAllowed characters: lowercase letters, digits, -, _",
+      "new_name": "New name",
+      "bad_name": "A provider name must start with a lowercase letter and may contain only lowercase letters, digits, - and _.",
+      "duplicate": "A provider with the same name already exists. Enter another name."
+    },
+    "rejected": "Errors",
+    "search": "Search settings",
+    "reset": "Discard changes",
+    "unreadable": "The file cannot be read, so the defaults are shown:",
+    "no_match": "No setting matches.",
+    "overwrite_confirm": "{{error}}\n\nSaving replaces the whole file with the values of this screen. Save?",
+    "overwrite": "Replace",
+    "language": {
+      "title": "Language",
+      "tip": "The language of this program's screens.",
+      "label": "Display language",
+      "label_tip": "Choose the language to show the screens in.\nThe change applies at once to every project."
+    }
+  },
+  "app": {
+    "title": "ADW Admin Dashboard"
+  },
+  "remedies": {
+    "unknown": "Unknown action. Open the screen again, then choose again.",
+    "busy": "Another action is running. Choose again when it has finished.",
+    "needs_runtime": "This action is possible only while the runtime is running. Start the runtime, then choose again.",
+    "needs_serve": "This action is possible only while the runtime runs in the 'Run agents' mode. Choose 'Run agents' as the run mode, start the runtime, then choose again.",
+    "no_run": "It is not known which run the work belongs to. Choose again on the run screen.",
+    "run_not_found": "The run cannot be found ({{run}}).",
+    "nothing_to_retry": "There is no work to retry. Open the screen again and check the state.",
+    "retrying": "Retrying {{count}} stopped task(s).",
+    "claude": {
+      "no_provider": "The settings have no provider that uses Claude Code. Check the Models screen of the settings.",
+      "bundled": "ADW is using the Claude Code bundled with the claude-agent-sdk package, so it cannot be updated with claude update. Update the claude-agent-sdk package, then restart the program.",
+      "not_found": "The claude program cannot be found on this PC. Install Claude Code, then choose again.",
+      "update_timeout": "The Claude Code update did not finish within {{minutes}} minutes and was stopped. Check the network connection, then choose again, or run claude update yourself in a command prompt.",
+      "update_failed": "The Claude Code update failed (exit code {{code}}). Run claude update yourself in a command prompt to check. Output of the command: {{output}}",
+      "still_old": "Claude Code was updated, but its version ({{version}}) is lower than the required version ({{required}}). The stable release channel does not get the latest version. Change autoUpdatesChannel to latest in the Claude Code settings, then choose again.",
+      "already_latest": "Claude Code is already the latest version ({{version}}).",
+      "updated_from": "Claude Code was updated ({{before}} → {{after}}).",
+      "updated": "Claude Code was updated."
+    },
+    "program_failed": "The program could not be run ({{program}}). Check the program's location and its permission to run.",
+    "discord": {
+      "unreachable": "Could not connect to Discord. Check the network connection, then choose again.",
+      "intent_enabled": "Message Content Intent of the Discord bot was turned on. The runtime restarts.",
+      "refused": "Discord refused the request (HTTP {{status}}). Choose 'Open the Discord Developer Portal' and turn on Message Content Intent in the Bot menu yourself.",
+      "refused_reason": "Discord refused the request (HTTP {{status}}). Discord's answer: {{reason}} Choose 'Open the Discord Developer Portal' and turn on Message Content Intent in the Bot menu yourself."
+    },
+    "git": {
+      "first_commit_failed": "The first commit could not be made. git's answer: {{output}}",
+      "first_commit_made": "An empty commit was made. A run can start now."
+    },
+    "restarting": "The runtime restarts.",
+    "still_there": "The problem is still there.",
+    "resolved": "The problem is resolved.",
+    "browser_failed": "The browser could not be opened. Open this address in a browser yourself: {{url}}",
+    "page_opened": "The page was opened in the default browser.",
+    "no_output": "none",
+    "then_retry": "{{done}} The stopped work is retried."
+  },
+  "diagnosis": {
+    "actions": {
+      "retry": {
+        "label": "Retry",
+        "tip": "Retries the stopped work."
+      },
+      "restart": {
+        "label": "Restart",
+        "tip": "Restarts the runtime."
+      },
+      "recheck": {
+        "label": "Check again",
+        "tip": "Checks again whether the problem is resolved."
+      },
+      "settings_secrets": {
+        "label": "Open API keys & tokens",
+        "tip": "Opens the 'API keys & tokens' screen of the settings."
+      },
+      "settings_models": {
+        "label": "Open model settings",
+        "tip": "Opens the 'Models' screen of the settings."
+      },
+      "change_model": {
+        "label": "Change model",
+        "tip": "Opens the 'Models' screen of the settings."
+      },
+      "settings_messenger": {
+        "label": "Open messenger settings",
+        "tip": "Opens the 'Messenger' screen of the settings."
+      },
+      "settings_tools": {
+        "label": "Open tool settings",
+        "tip": "Opens the 'Tools' screen of the settings."
+      },
+      "claude_update": {
+        "label": "Update Claude Code",
+        "tip": "Updates Claude Code, then retries the work.",
+        "confirm": "Claude Code on this PC is updated to the latest version.\nWhen the update is done, the stopped work is retried.",
+        "busy": "Updating"
+      },
+      "discord_enable_intent": {
+        "label": "Turn on the permission",
+        "tip": "Turns on Message Content Intent and restarts the runtime.",
+        "confirm": "Discord is asked to turn on Message Content Intent for this bot.\nWhen it is done, the runtime restarts.",
+        "busy": "Turning on the permission"
+      },
+      "git_first_commit": {
+        "label": "Make the first commit",
+        "tip": "Makes one empty commit that changes no file.",
+        "confirm": "One empty commit is made in this repository. No file is changed.",
+        "busy": "Making the commit"
+      },
+      "open_claude_install": {
+        "label": "Open the install guide",
+        "tip": "Opens the Claude Code install guide page."
+      },
+      "open_discord_portal": {
+        "label": "Open the Discord Developer Portal",
+        "tip": "Opens the Discord Developer Portal."
+      },
+      "open_git_download": {
+        "label": "Open the Git install page",
+        "tip": "Opens the Git install page."
+      }
+    },
+    "rules": {
+      "claude_code_outdated": {
+        "title": "The Claude Code version is too low",
+        "cause": "The Claude Code installed on this PC is {{installed}}. This model needs {{required}} or later.",
+        "cause_plain": "The Claude Code installed on this PC does not support this model. A higher version is needed."
+      },
+      "claude_code_below_policy": {
+        "title": "The Claude Code version is below the organization's minimum",
+        "cause": "The Claude Code installed on this PC is {{installed}}. The policy of your organization requires {{required}} or later.",
+        "cause_plain": "The Claude Code installed on this PC is below the minimum version that the policy of your organization requires."
+      },
+      "claude_code_missing": {
+        "title": "Claude Code cannot be found",
+        "cause": "The claude program was not found on this PC. Install Claude Code. If it is installed but still not found, enter the program's location in 'CLI path' on the Models screen of the settings."
+      },
+      "claude_code_login": {
+        "title": "A Claude Code login is needed",
+        "cause": "Claude Code is not logged in or the login has expired, so the agents cannot call the model. Run claude auth login in a command prompt to log in."
+      },
+      "model_unavailable": {
+        "title": "The selected model cannot be used",
+        "cause": "This account cannot use the model ({{model}}). This happens when the model name is wrong or the account has no permission to use it.",
+        "cause_plain": "This account cannot use the selected model. This happens when the model name is wrong or the account has no permission to use it."
+      },
+      "provider_rejected": {
+        "title": "The model service rejected the API key or the account",
+        "cause": "The model service ({{provider}}) refused the request. This happens when the API key is wrong or expired, or when the account has run out of credit.",
+        "cause_plain": "The model service refused the request. This happens when the API key is wrong or expired, or when the account has run out of credit."
+      },
+      "provider_busy": {
+        "title": "The model service is not answering",
+        "cause": "Model calls failed several times because of server overload or a network problem."
+      },
+      "discord_token_missing": {
+        "title": "There is no Discord bot token",
+        "cause": "A bot token is needed to connect to Discord. Save the bot token in 'API keys & tokens' of the settings."
+      },
+      "discord_token_rejected": {
+        "title": "Discord rejected the bot token",
+        "cause": "The saved bot token is wrong or was reissued and cannot be used. Issue a new token in the Bot menu of the Discord Developer Portal and save it in 'API keys & tokens' of the settings."
+      },
+      "discord_intent_disabled": {
+        "title": "The 'read message content' permission of the Discord bot is off",
+        "cause": "The Message Content Intent setting of Discord must be on for the bot to read messages."
+      },
+      "discord_guild_unreachable": {
+        "title": "The Discord server cannot be reached"
+      },
+      "management_model_invalid": {
+        "title": "The Management model setting is not valid"
+      },
+      "claude_unavailable": {
+        "title": "Claude is not ready to use"
+      },
+      "cli_path_invalid": {
+        "title": "The CLI path is not valid"
+      },
+      "docker_missing": {
+        "title": "Docker cannot be found"
+      },
+      "git_missing": {
+        "title": "git cannot be used"
+      },
+      "repo_without_commit": {
+        "title": "This repository has no commit yet",
+        "cause": "A run creates its work branch from a commit of the base branch, so at least one commit is needed."
+      }
+    }
+  },
+  "language": {
+    "name": "English"
+  },
+  "discord": {
+    "commands": {
+      "run": "Start a workflow run",
+      "answer": "Answer the pending question of a run",
+      "cancel": "Cancel a run",
+      "resume": "Re-dispatch the unprocessed messages of a run",
+      "status": "Show run status"
+    },
+    "error": "error: {{cause}}"
+  },
+  "failures": {
+    "moved": "The agent is moved to another model ({{model}}) and the message is retried.",
+    "stopped": "Retrying would give the same result, so automatic retries were stopped. Choose an action under 'Action needed' on the dashboard.",
+    "retry": "The message stays pending and is retried automatically after a while.",
+    "resume": "The message stays pending and can be retried with the `/adw resume` command.",
+    "partial": "The unfinished work was submitted to the Leader.",
+    "gave_up": "It failed after several attempts, so automatic retries were stopped. Redeliver it from the dashboard or retry with the `/adw resume` command.",
+    "summary": "{{agent}} could not handle the {{type}} message. {{title}}. {{cause}} {{told}}"
+  },
+  "bars": {
+    "not_started": "The runtime did not start: {{title}}",
+    "config_error": "Configuration file error: {{error}}",
+    "start_failed": "Runtime start failed: {{error}}",
+    "secrets_unreadable": "The saved secrets file cannot be read:"
+  },
+  "runtime": {
+    "paused_until": "until {{time}}",
+    "states": {
+      "stopped": "Stopped",
+      "starting": "Starting",
+      "stopping": "Stopping",
+      "error": "Error"
+    },
+    "mode_tip": "Selects how the runtime runs.\n- Run agents: the agents do the work\n- Observe only: only progress is shown",
+    "modes": {
+      "serve": "Run agents",
+      "observe": "Observe only"
+    },
+    "restart": "Restart",
+    "stop": "Stop",
+    "start": "Start",
+    "panel": {
+      "inflight": "Messages in progress",
+      "mailboxes": "Mailboxes",
+      "queued": "queued",
+      "pauses": "Provider pauses",
+      "usage_limit": "usage limit",
+      "retry": "retry {{attempt}}",
+      "mirror": "History mirror",
+      "last_sync": "last sync {{time}}",
+      "not_synced": "not synced yet",
+      "loaded_runs": "Loaded runs",
+      "recent_errors": "Recent errors",
+      "updated": "Updated",
+      "auto_refresh": "Refresh every 5 seconds"
+    },
+    "title": "Runtime"
+  },
+  "runs": {
+    "total": "{{count}} runs · {{cost}}",
+    "resumes": "resumes {{time}}",
+    "tip": {
+      "unloaded": "{{run}}\nMessages {{count}}",
+      "dead_letters": "Delivery failures {{count}}",
+      "checks_failed": "Verification failed",
+      "unresolved": "Unresolved {{count}}",
+      "errors": "Errors {{count}}",
+      "escalations": "Escalations {{count}}",
+      "base": "Base branch {{base}} · requested by {{requester}}",
+      "started": "Started {{time}}",
+      "totals": "Messages {{messages}} · work items {{approved}}/{{total}} · cost {{cost}}"
+    },
+    "new": "New run",
+    "refresh_tip": "Refreshes the run list.\nIt was refreshed {{seconds}} seconds ago.",
+    "refresh": "Refresh",
+    "summary_tip": "In progress {{in_progress}} · waiting or stopped {{waiting}} · finished {{finished}}",
+    "pick": {
+      "start": "Select",
+      "hide_tip": "Selects runs to hide.",
+      "hide_or_delete_tip": "Selects runs to hide or delete.",
+      "unhide_tip": "Selects runs to show in the list again.",
+      "unhide_or_delete_tip": "Selects runs to show in the list again or delete.",
+      "count": "{{count}} selected",
+      "all": "Select all",
+      "none": "Clear selection"
+    },
+    "tabs": {
+      "shown": "List",
+      "hidden": "Hidden"
+    },
+    "hidden_tip": "This run is hidden from the list.",
+    "hide": {
+      "label": "Hide",
+      "busy": "Hiding",
+      "tip": "Hides the selected runs from the list.",
+      "done": "{{count}} run(s) hidden.",
+      "failed": "{{count}} run(s) could not be hidden."
+    },
+    "unhide": {
+      "label": "Unhide",
+      "busy": "Unhiding",
+      "tip": "Shows the selected runs in the list again.",
+      "done": "{{count}} run(s) shown in the list again.",
+      "failed": "{{count}} run(s) could not be shown in the list again."
+    },
+    "delete": {
+      "busy": "Deleting",
+      "tip": "Deletes the selected runs.\nA deleted run cannot be recovered.",
+      "confirm": "Delete {{count}} run(s)?\nThe message history, branches, worktrees and traces are deleted and cannot be recovered.\nA run in progress is not deleted.",
+      "done": "{{count}} run(s) deleted.",
+      "failed": "{{count}} run(s) could not be deleted."
+    },
+    "new_tip": "Management model {{model}} · strategy {{strategy}}\nBudget {{budget}}\nProviders {{providers}}",
+    "base_tip": "The branch the run starts from.",
+    "base": "Base branch",
+    "start": "Start run"
+  },
+  "run": {
+    "not_loaded": "No DIRECTIVE · {{count}} messages",
+    "more_messages": "+{{count}} more",
+    "meta": {
+      "requester": "Requested by {{requester}}",
+      "updated": "Updated {{time}}",
+      "tokens": "Input {{input}} · output {{output}} tokens",
+      "extra_budget": "Approved extra budget {{amount}}",
+      "subscription": "Subscription login use excluded from the budget {{amount}}"
+    },
+    "resume_tip": "Delivers the unprocessed messages again.",
+    "redeliver": "Redeliver",
+    "cancel": "Cancel run",
+    "question": {
+      "budget": "Budget approval",
+      "confirm": "Confirmation request"
+    },
+    "answer": "Answer",
+    "extra_budget": "Extra budget (USD)",
+    "stopped_tip": "{{time}}\nWork item {{item}} · {{attempts}} attempts",
+    "original_error": "Original error",
+    "dead_letters_tip": "Messages the agents could not handle.",
+    "dead_letters": "Delivery failures",
+    "recipient": "To",
+    "last_error": "Last error",
+    "attempts_tip": "Work item {{item}} · {{attempts}} attempts",
+    "tabs": {
+      "report": "Report",
+      "items": "Work items",
+      "messages": "Messages",
+      "usage": "Usage",
+      "records": "Records",
+      "instruction": "Instruction",
+      "docs": "Documents"
+    },
+    "report": {
+      "risks": "Risks",
+      "final_check": "Final verification",
+      "checks_failed": "The run ended with the final verification commands failing.",
+      "unresolved": "Work orders closed at the review limit with unresolved points:",
+      "check_commands": "Final verification commands",
+      "delivery_failed": "Delivery failed:"
+    },
+    "items": {
+      "owner": "Owner",
+      "branch_tip": "Branch {{branch}}\nUpdated {{time}}",
+      "branches": "Branches"
+    },
+    "messages": {
+      "all_types": "All types",
+      "recent_tip": "Only the latest {{count}} messages are shown.",
+      "route": "From → To",
+      "summary": "Summary",
+      "item_tip": "Work item {{item}}",
+      "cost_tip": "Cost {{cost}}"
+    },
+    "usage": {
+      "agent": "Agent",
+      "tip": "Turns {{turns}} · input {{input}} · output {{output}} tokens"
+    },
+    "records": {
+      "arbitration": "Review limit arbitration",
+      "errors": "Errors",
+      "escalations": "Escalations",
+      "notes": "Director notes"
+    },
+    "docs": {
+      "status": "Status document",
+      "org": "Organization of this run"
+    },
+    "cancel_confirm": "Cancel run {{run}}?"
+  },
+  "org": {
+    "agents": "{{count}} agents",
+    "roles": {
+      "division": "Sets the work of each department and reviews the results.",
+      "manager": "Reviews the department plan and the teams' results.",
+      "planner": "Writes the department's work plan.",
+      "leader": "Divides the work and assigns it to Workers.",
+      "worker": "Writes and edits the files."
+    },
+    "address": "Address {{address}}",
+    "unassigned": "The model is assigned when work starts.",
+    "model": "Model {{model}}",
+    "model_scored": "Model {{model}} · score {{score}}",
+    "registered": "The organization registered at {{ref}} of the repository.",
+    "default": "No organization is registered, so the default organization is shown.",
+    "division_tip": "Specialty: {{specialty}}\nHead: {{head}}",
+    "department_tip": "Department id {{id}}\nSpecialty: {{specialty}}",
+    "team_tip": "Team id {{id}}\nSpecialty: {{specialty}}",
+    "history": "Change history",
+    "history_title": "Organization change history"
+  },
+  "models": {
+    "check": {
+      "registry": "registry of {{ref}}",
+      "default_org": "default organization (no registry)",
+      "no_violation": "No tier violation",
+      "violations": "{{count}} tier violations",
+      "summary": "{{verdict}} · target {{org}} · usable providers {{providers}} · {{count}} assignments",
+      "failed": "Cannot assign: {{error}}",
+      "violation_list": "Tier violations",
+      "assigned": "Assigned models",
+      "tip": "Checks whether models can be assigned with the current settings.",
+      "title": "Model assignment check"
+    },
+    "sync": {
+      "added": "Added {{count}} models to the catalog file {{path}}.",
+      "restart": "They appear in the table after the runtime restarts.",
+      "failed_providers": "Providers whose model list could not be read:",
+      "tip": "Adds new models that are not in the list to the catalog file.",
+      "title": "Provider model sync",
+      "confirm": "If there are models that are not in the catalog, the operator's catalog file is rewritten and its comments are not kept. Continue?",
+      "ok": "Sync"
+    },
+    "columns": {
+      "score": {
+        "label": "Score",
+        "tip": "The score that shows the model's performance."
+      },
+      "price_in": {
+        "label": "Input $/MTok",
+        "tip": "The price per 1 million tokens of text sent to the model.\nThe unit is US dollars."
+      },
+      "price_out": {
+        "label": "Output $/MTok",
+        "tip": "The price per 1 million tokens of text the model generates.\nThe unit is US dollars."
+      },
+      "context": {
+        "label": "Context",
+        "tip": "The amount of text the model can process at once.\nThe unit is tokens."
+      }
+    },
+    "provider_on": "An AI service that can be used.",
+    "provider_off": "A service with no API key or with 'Enabled' set to false.",
+    "features": {
+      "tools": "Tool use",
+      "vision": "Image input",
+      "effort": "Adjustable review depth"
+    },
+    "domains": "Domains: {{domains}}",
+    "unscored_tip": "A model without a performance score is not assigned.",
+    "unscored": "Unscored",
+    "settings_tip": "Management model {{model}}\nLower-tier selection strategy {{strategy}}",
+    "available": "available",
+    "unavailable": "unavailable"
+  },
+  "common": {
+    "save": "Save",
+    "no_value": "(none)",
+    "state": "State",
+    "none": "None",
+    "time": "Time",
+    "type": "Type",
+    "search": "Search",
+    "model": "Model",
+    "cost": "Cost",
+    "name": "Name",
+    "delete": "Delete",
+    "add": "Add",
+    "close": "Close",
+    "cancel": "Cancel",
+    "done": "Done"
+  },
+  "secrets": {
+    "storage_tip": "API keys and tokens are stored on this PC without encryption.",
+    "title": "API keys & tokens",
+    "unset_tip": "Enter a value and press Save.",
+    "stored_tip": "The value saved on this screen is used.\nOnly the last 4 characters of the value are shown.",
+    "stored": "Saved",
+    "env_tip": "The value set in an environment variable of this PC is used.",
+    "env": "Environment variable",
+    "used_by_tip": "Used by: {{users}}",
+    "replace": "Replace with a new value",
+    "enter": "Enter a value",
+    "discard_tip": "Keeps the unreadable file under another name.\nEnter the values again.",
+    "discard": "Move the broken file aside",
+    "variable": "Variable",
+    "value": "Value",
+    "discard_confirm": "Move the unreadable secrets file aside and continue with an empty store?",
+    "discard_ok": "Move aside",
+    "delete_confirm": "Delete the saved value of {{name}}?",
+    "used_by": {
+      "provider": "Provider {{name}}",
+      "discord": "Discord bot",
+      "github": "PR creation (GitHub)",
+      "gitlab": "MR creation (GitLab)"
+    }
+  },
+  "markdown": {
+    "write": "Write",
+    "write_tip": "Write in Markdown.\n- Enter in a list: next item\n- Tab in a list: indent",
+    "preview": "Preview",
+    "preview_failed": "Preview failed: {{error}}"
+  },
+  "nav": {
+    "runs": "Runs",
+    "org": "Organization",
+    "models": "Models",
+    "settings": "Settings"
+  },
+  "states": {
+    "in_progress": {
+      "label": "In progress",
+      "tip": "The agents are working on the run."
+    },
+    "waiting_answer": {
+      "label": "Waiting for an answer",
+      "tip": "The run continues after you answer the agent's question."
+    },
+    "paused_budget": {
+      "label": "Waiting for budget approval",
+      "tip": "The whole budget has been used.\nTo continue, raise the budget under 'Budget approval' of the run."
+    },
+    "paused_usage_limit": {
+      "label": "Stopped at the usage limit",
+      "tip": "The usage limit of the AI service was reached."
+    },
+    "paused_provider_retry": {
+      "label": "Waiting for a provider retry",
+      "tip": "Waiting for the next retry after an AI service error."
+    },
+    "blocked": {
+      "label": "Stopped by a delivery failure",
+      "tip": "The run stopped because an agent failed to handle a message."
+    },
+    "action_needed": {
+      "label": "Action needed",
+      "tip": "Some work needs your attention."
+    },
+    "stalled": {
+      "label": "Stalled",
+      "tip": "The run stopped because there is no message to process.\nCancel the run and start a new one."
+    },
+    "finished": {
+      "label": "Finished",
+      "tip": "The run is finished."
+    },
+    "cancelled": {
+      "label": "Cancelled",
+      "tip": "The user cancelled the run."
+    },
+    "unknown": {
+      "label": "Not loaded",
+      "tip": "Select it in the list to load its content."
+    }
+  },
+  "project": {
+    "path_placeholder": "Path of a git repository folder",
+    "pick": "Choose folder…",
+    "close_browse": "Close browser",
+    "browse": "Browse folders…",
+    "open": "Open",
+    "git_repo": "git repository",
+    "parent": "Parent folder",
+    "open_this": "Open this folder",
+    "no_subfolders": "There are no subfolders.",
+    "open_title": "Open project",
+    "created": "{{files}} was newly created.",
+    "pick_failed": "Choosing a folder failed: {{error}}",
+    "browse_failed": "Browsing folders failed: {{error}}"
+  },
+  "actions": {
+    "failed": "{{label}} failed: {{error}}",
+    "save_settings": "Save settings",
+    "start_runtime": "Start runtime",
+    "stop_runtime": "Stop runtime",
+    "restart_runtime": "Restart runtime",
+    "save_secret": "Save {{name}}",
+    "delete_secret": "Delete {{name}}"
+  }
+}

@@ -14,6 +14,7 @@ from src.domain.address import DIRECTOR, USER
 from src.domain.envelope import SUMMARY_CHARS, MsgType
 from src.domain.work import BUDGET_QUESTION
 from src.gitops.service import GitError
+from src.i18n import t
 from src.orchestration.context import new_run_id, resume_wait_reason
 from src.orchestration.status import render_status
 
@@ -49,16 +50,15 @@ class UserCommands:
         """Why ``base_branch`` names no commit: the repository has no commit at all, or its branches have other
         names (the one checked out is named, so the operator can give it)."""
         if not await self.rt.git.has_commits():
-            return ("저장소에 커밋이 하나도 없어 run을 시작할 수 없습니다. 프로젝트 폴더에서 첫 커밋을 만든 뒤 다시 "
-                    "시작하세요(git add -A 다음에 git commit -m \"첫 커밋\").")
+            return (t("errors.run.no_commits"))
         current = await self.rt.git.current_branch()
-        hint = f" 지금 사용 중인 브랜치는 {current}입니다." if current else ""
-        return (f"기준 브랜치를 찾을 수 없습니다({base_branch}). 저장소에 이 이름의 브랜치가 없습니다.{hint} "
-                "기준 브랜치로 저장소에 있는 브랜치를 지정하세요.")
+        if current:
+            return t("errors.run.unknown_base_current", base=base_branch, current=current)
+        return t("errors.run.unknown_base", base=base_branch)
 
     async def answer(self, run: str | None, text: str, budget_usd: float | None = None) -> str:
         if budget_usd is not None and not (math.isfinite(budget_usd) and budget_usd > 0):
-            raise ValueError("추가 예산은 0보다 큰 금액이어야 합니다.")
+            raise ValueError(t("errors.run.budget_positive"))
         runs = [run] if run else await self.rt.messenger.list_runs()  # the Discord messenger lists run threads only
         for i, candidate in enumerate(reversed(runs)):
             # Only the named or newest run is fetched from the server; older runs are checked in the
@@ -80,29 +80,33 @@ class UserCommands:
                             await self.rt.send(candidate, MsgType.ANSWER, USER, DIRECTOR, reply_to=other.id,
                                                summary=f"covered by the budget approval of question {q.id}",
                                                payload={"text": f"covered by the approval of question {q.id}"})
-                return f"answer recorded for run `{candidate}`"
-        return "no open question" if run else ("no open question in the latest run "
-                                              f"({runs[-1] if runs else 'none'}); pass run:<id> for another run")
+                return t("commands.answer_recorded", run=candidate)
+        if run:
+            return t("commands.no_open_question")
+        return t("commands.no_open_question_latest", run=runs[-1] if runs else t("commands.none"))
 
     async def cancel(self, run: str) -> str:
         await self.rt.loaded_view(run)
         await self.rt.send(run, MsgType.CANCEL, USER, DIRECTOR, summary="cancelled by user")
-        return f"run `{run}` cancelled"
+        return t("commands.cancelled", run=run)
 
     async def status(self, run: str | None) -> str:
         runs = [run] if run else (await self.rt.messenger.list_runs())[-1:]
         if not runs:
-            return "no runs"
+            return t("commands.no_runs")
         return render_status(await self.rt.loaded_view(runs[0]))
 
     async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
         count = await self.rt.resume(run, lift_limit=lift_limit)
         reason = resume_wait_reason(await self.rt.view(run), count)
-        return f"re-dispatched {count} pending messages of run `{run}`" + (f" ({reason})" if reason else "")
+        if reason:
+            return t("commands.resumed_but", count=count, run=run, reason=reason)
+        return t("commands.resumed", count=count, run=run)
 
     async def redeliver_command(self, run: str, message_id: str | None = None) -> str:
         count = await self.rt.redeliver(run, message_id)
         if not count:
-            return (f"message `{message_id}` of run `{run}` is not an undeliverable message" if message_id
-                    else f"run `{run}` has no undeliverable messages")
-        return f"redelivered {count} message(s) of run `{run}`"
+            if message_id:
+                return t("commands.not_undeliverable", message=message_id, run=run)
+            return t("commands.no_undeliverable", run=run)
+        return t("commands.redelivered", count=count, run=run)

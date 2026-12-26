@@ -19,12 +19,12 @@ from pathlib import Path
 
 from src.config import DASHBOARD_PORT
 from src.desktop.console import hide_child_consoles
-from src.desktop.controller import AppController
+from src.desktop.controller import WINDOW_TITLE, AppController
 from src.errors import SetupError
+from src.i18n import t
 from src.logging_setup import configure_stderr
 from src.project import init_project, is_git_root
 
-_TITLE = "ADW 관리자 대시보드"
 _WINDOW_SIZE = (1360, 900)  # width and height of the window when it opens, in pixels
 _WINDOW_MIN_SIZE = (900, 600)
 _START_TIMEOUT = 60  # seconds the server and the controller may take to start
@@ -111,7 +111,7 @@ def _run_with_window(webview, controller: AppController, port: int) -> int:
         print(f"error: {exc}", file=sys.stderr)
         loop.call_soon_threadsafe(loop.stop)
         return 1
-    window = webview.create_window(_TITLE, url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
+    window = webview.create_window(t(WINDOW_TITLE), url, width=_WINDOW_SIZE[0], height=_WINDOW_SIZE[1], min_size=_WINDOW_MIN_SIZE)
     controller.window = window
     webview.start()  # blocks until the window is closed
     controller.window = None
@@ -137,6 +137,22 @@ def _port(text: str) -> int:
     return port
 
 
+def _start_debugger(port: int) -> bool:
+    """Accept a debugger client on ``port``; False (with the reason on stderr) when that is not possible."""
+    from src.desktop import debugger  # absent from a Release executable
+
+    try:
+        listening = debugger.listen(port)
+    except debugger.DebuggerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    print(f"debugger listening on {debugger.HOST}:{listening}", flush=True)
+    if not debugger.sources_found():
+        print("warning: breakpoints do not stop the program: start it in the root of the checkout it was built from",
+              file=sys.stderr)
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
@@ -145,7 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
     parser.add_argument("--verbose", "-v", action="store_true")
+    if __debug__:  # a Release executable has no debugger (src/desktop/build.py)
+        parser.add_argument("--debug-port", type=_port, metavar="PORT",
+                            help="loopback port a debugger (e.g. VS Code) attaches to (0 = any free port)")
     args = parser.parse_args(argv)
+    if __debug__:
+        if args.debug_port is not None and not _start_debugger(args.debug_port):
+            return 2
     configure_stderr(args.verbose)
     hide_child_consoles()  # Windows: git, the claude CLI and a Worker's commands open no console window
 

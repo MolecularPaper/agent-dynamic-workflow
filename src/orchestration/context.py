@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from src.domain.address import USER
 from src.domain.org import OrgRegistry
 from src.domain.work import RunView
+from src.i18n import t
 
 _RUN_ID_PREFIX = "r"
 _RUN_ID_TIME = "%Y%m%d-%H%M%S"  # the start time in a run id, in UTC
@@ -55,11 +56,11 @@ def resume_wait_reason(view: RunView, dispatched: int) -> str | None:
     being resumed.
     """
     if view.finished:
-        return "the run has already finished"
+        return t("commands.wait.finished")
     if view.cancelled:
-        return "the run was cancelled"
+        return t("commands.wait.cancelled")
     if any(q.to == USER for q in view.open_questions()):
-        return "the run is waiting for an answer (use /adw answer)"
+        return t("commands.wait.question")
     if not dispatched:
-        return "no pending messages to process (the run may be stalled; cancel it to release its worktrees)"
+        return t("commands.wait.nothing_pending")
     return None

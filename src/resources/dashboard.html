@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ADW 관리자 대시보드</title>
+<title>ADW</title>
 <style>
   /* UI elements take their colors from the palette p1..p5 (strongest to weakest); the page background is white in
      the light scheme and black in the dark scheme. Every corner is square. Status indications use the colors of
@@ -129,6 +129,13 @@
   .item .sub { display: flex; gap: 6px; align-items: center; margin-top: 2px; font-size: 12px; color: var(--muted); }
   .t-mandatory { border-left-color: var(--blue); } .t-normal { border-left-color: var(--green); } .t-abnormal { border-left-color: var(--yellow); }
   .t-neutral { border-left-color: var(--neutral); } .t-off { border-left-color: var(--line); } .t-fault { border-left-color: var(--red); }
+  /* run list management: the selection mode shows a checkbox on every item, and hidden runs have a tab of their own */
+  .side .tabs button { padding: 4px 12px; }
+  .side .sum { align-self: center; }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  .item.pick { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; cursor: pointer; }
+  .item.pick input { grid-row: span 2; }
+  .item.pick.on { background: var(--select); }
   .pane { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
   .panel { border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; }
   .panel > h2 { margin-bottom: 10px; }
@@ -272,25 +279,18 @@
 <div id="tipbox" role="tooltip" hidden></div>
 <script>
 (() => {
-  const ROUTES = [["runs", "실행"], ["org", "조직"], ["models", "모델"], ["settings", "설정"]];
+  const ROUTES = [["runs", "nav.runs"], ["org", "nav.org"], ["models", "nav.models"], ["settings", "nav.settings"]];
   const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
-  const RT_LABEL = { stopped: "중지됨", starting: "시작 중", stopping: "중지 중", error: "오류" };
-  const MODE_TIP = "런타임의 실행 방식을 선택합니다.\n- 에이전트 실행: 에이전트가 작업을 처리\n- 관찰 전용: 진행 상황만 표시";
-  // state -> [label, mark, tooltip]; the mark is an IEC 60073 meaning: mandatory (blue), normal (green),
-  // abnormal (yellow), fault (red), neutral (grey) or off (no fill). The tooltip says what the state means and
-  // what the operator does about it.
-  const STATE_LABEL = {
-    in_progress: ["진행 중", "normal", "에이전트가 작업을 처리하고 있습니다."],
-    waiting_answer: ["답변 대기", "mandatory", "에이전트의 질문에 답변해야 작업이 계속됩니다."],
-    paused_budget: ["예산 승인 대기", "mandatory", "정해진 예산이 모두 소진되었습니다.\n계속하려면 작업의 '예산 승인' 항목에서 예산을 늘려주세요."],
-    paused_usage_limit: ["사용량 한도 정지", "abnormal", "AI 서비스의 사용량 한도에 도달했습니다."],
-    paused_provider_retry: ["프로바이더 재시도 대기", "abnormal", "AI 서비스 오류로 다음 재시도까지 대기 중입니다."],
-    blocked: ["배달 실패로 정지", "fault", "에이전트가 메시지 처리에 실패하여 작업이 중단되었습니다."],
+  const RT_LABEL = { stopped: "runtime.states.stopped", starting: "runtime.states.starting", stopping: "runtime.states.stopping", error: "runtime.states.error" };
+  const MODE_TIP = "runtime.mode_tip";
+  // state -> mark, an IEC 60073 meaning: mandatory (blue), normal (green), abnormal (yellow), fault (red),
+  // neutral (grey) or off (no fill). The texts of a state are states.<state>.label and states.<state>.tip: the
+  // tooltip says what the state means and what the operator does about it.
+  const STATE_MARK = {
+    in_progress: "normal", waiting_answer: "mandatory", paused_budget: "mandatory", paused_usage_limit: "abnormal",
+    paused_provider_retry: "abnormal", blocked: "fault",
     // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
-    action_needed: ["조치 필요", "mandatory", "확인이 필요한 작업이 있습니다."],
-    stalled: ["멈춤", "abnormal", "처리할 메시지가 없어 작업이 중단되었습니다.\n작업을 취소하고 새로 시작해주세요."],
-    finished: ["완료", "neutral", "작업이 완료되었습니다."], cancelled: ["취소됨", "off", "사용자가 작업을 취소했습니다."],
-    unknown: ["미로드", "off", "목록에서 선택하면 내용을 불러옵니다."],
+    action_needed: "mandatory", stalled: "abnormal", finished: "neutral", cancelled: "off", unknown: "off",
   };
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
@@ -305,6 +305,9 @@
               // model screen: the last answer of each button, kept until the screen is left, and a request in flight
               modelCheck: null, modelSync: null, modelBusy: false,
               refresh: false,  // the next load() forces a messenger rescan of the run list first
+              // run list: the tab on display ("shown" or "hidden"), the selection mode and the runs picked in it,
+              // and the action running on them ({ kind, done, total })
+              listTab: "shown", picking: false, picked: {}, bulk: null,
               afterStart: false,  // a start requested on this page: the run screen opens once it is running
               auto: true,  // reload every 5 seconds
               fix: null,  // the remedy being carried out ({id, code, run}): its button shows the progress, the others wait
@@ -316,15 +319,37 @@
   // Explanations are not written into the page body: an element that needs one carries it as a hover tooltip
   // (the data-tip attribute, drawn in the one #tipbox element), and text that has one is marked with the tip class.
   const tip = (text) => text ? ` data-tip="${esc(text)}"` : "";
+  // No text shown to the operator is written in this script: each has a dotted key in locales/<language>.json
+  // (src/i18n.py reads the same files), read for the language of the program. tr() is the text of a key with each
+  // {{name}} replaced by params.name; tx() is the same text escaped, for a place in markup.
+  const TEXT = { language: null, texts: {} };
+  const leaves = (node, prefix, out) => {
+    for (const [name, value] of Object.entries(node)) {
+      if (value && typeof value === "object") leaves(value, prefix + name + ".", out); else out[prefix + name] = String(value);
+    }
+    return out;
+  };
+  const tr = (key, params = {}) => (TEXT.texts[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? ""));
+  const tx = (key, params) => esc(tr(key, params));
+  async function loadTexts(language) {
+    if (TEXT.language === language) return;
+    const res = await fetch(`/locales/${encodeURIComponent(language)}.json`);
+    if (!res.ok) throw new Error(`/locales/${language}.json: ${res.statusText || res.status}`);
+    TEXT.texts = leaves(await res.json(), "", {});
+    TEXT.language = language;
+    document.documentElement.lang = language;
+    document.title = tr("app.title");
+  }
   const usd = (v) => "$" + Number(v || 0).toFixed(4);
   const num = (v) => Number(v || 0).toLocaleString();
   const when = (ts) => ts ? esc(ts.replace("T", " ").replace(/\+00:00$/, "Z")) : "";
   const short = (ts) => ts ? esc(ts.slice(5, 16).replace("T", " ")) : "";  // MM-DD HH:MM
   const clock = (ts) => ts ? esc(ts.slice(11, 19)) : "";  // HH:MM:SS
-  const mark = (state) => (STATE_LABEL[state] || [state, "off"])[1];
+  const mark = (state) => STATE_MARK[state] || "off";
   const shownState = (r) => r.action_needed ? "action_needed" : r.state;
   const chip = (state, provider) => {
-    const [label, cls, hint] = STATE_LABEL[state] || [state, "off"];
+    const known = state in STATE_MARK, label = known ? tr(`states.${state}.label`) : state;
+    const cls = mark(state), hint = known ? tr(`states.${state}.tip`) : "";
     return `<span class="chip ${cls}${hint ? " tip" : ""}"${tip(hint)}>${esc(label)}${provider ? ` (${esc(provider)})` : ""}</span>`;
   };
   const verdictMark = (v) => v === "APPROVE" ? "normal" : v === "REJECT" || v === "FEEDBACK" ? "abnormal" : "";
@@ -333,9 +358,9 @@
     const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
     let res;
     try { res = await fetch(path, opts); }
-    catch (e) { throw new Error("프로그램에 연결할 수 없습니다. adw-desktop이 실행 중인지 확인하세요."); }
+    catch (e) { throw new Error(tr("errors.page.unreachable")); }
     let json = {};
-    try { json = await res.json(); } catch (e) { json = { error: `${res.statusText || res.status}: 응답을 JSON으로 읽을 수 없습니다 (${e.message})` }; if (res.ok) throw new Error(json.error); }
+    try { json = await res.json(); } catch (e) { json = { error: tr("errors.page.bad_response", { status: res.statusText || res.status, detail: e.message }) }; if (res.ok) throw new Error(json.error); }
     if (!res.ok) { const err = new Error(json.error || res.statusText); err.errors = json.errors || []; err.status = res.status; throw err; }
     return json;
   }
@@ -381,6 +406,7 @@
       // The app status first: without a running runtime the run, org and model endpoints answer 409, and without a
       // project the settings endpoints do.
       S.app = await api("/api/app/status");
+      await loadTexts(S.app.language);
       const live = S.app.runtime.running;
       if (S.afterStart && S.app.runtime.state !== "starting") {  // the requested start has ended
         S.afterStart = false;
@@ -474,11 +500,11 @@
     const name = a.project ? a.project.split(/[\\/]/).filter(Boolean).pop() : (S.overview ? S.overview.project : "");
     const project = a.desktop ? `<button id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</button>`
                               : `<span id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</span>`;
-    const nav = menu().map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${l}</a>`).join("");
+    const nav = menu().map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${tx(l)}</a>`).join("");
     return `<span class="brand">ADW</span>${project}<nav id="nav">${nav}</nav><div class="rt">${runtimeControls()}</div>`;
   }
 
-  const runtimeLabel = (a) => a.runtime.running ? (a.live ? "에이전트 실행" : "관찰 전용") : RT_LABEL[a.runtime.state] || a.runtime.state;
+  const runtimeLabel = (a) => a.runtime.running ? (a.live ? tr("runtime.modes.serve") : tr("runtime.modes.observe")) : (RT_LABEL[a.runtime.state] ? tr(RT_LABEL[a.runtime.state]) : a.runtime.state);
   function runtimeMark() {
     const r = S.app.runtime, h = S.overview && S.overview.health;
     if (r.state === "starting" || r.state === "stopping") return "transition";
@@ -492,22 +518,22 @@
     const a = S.app, r = a.runtime, busy = r.state === "starting" || r.state === "stopping" ? "disabled" : "";
     const state = `<button id="rt-state" class="rt-state" aria-haspopup="dialog"><i class="sq ${runtimeMark()}"></i>${esc(runtimeLabel(a))}</button>`;
     if (!a.desktop) return state;  // a server without the app's controller: its runtime is fixed
-    if (r.running) return state + `<button id="rt-restart" ${busy}>재시작</button><button id="rt-stop" class="danger" ${busy}>중지</button>`;
+    if (r.running) return state + `<button id="rt-restart" ${busy}>${tx("runtime.restart")}</button><button id="rt-stop" class="danger" ${busy}>${tx("runtime.stop")}</button>`;
     const mode = S.modeChoice || r.mode;
-    return state + `<label class="mode"${tip(MODE_TIP)}><select id="rt-mode" ${busy}>
-        <option value="serve" ${mode === "serve" ? "selected" : ""}>에이전트 실행</option>
-        <option value="observe" ${mode === "observe" ? "selected" : ""}>관찰 전용</option></select></label>
-      <button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>시작</button>`;
+    return state + `<label class="mode"${tip(tr(MODE_TIP))}><select id="rt-mode" ${busy}>
+        <option value="serve" ${mode === "serve" ? "selected" : ""}>${tx("runtime.modes.serve")}</option>
+        <option value="observe" ${mode === "observe" ? "selected" : ""}>${tx("runtime.modes.observe")}</option></select></label>
+      <button id="rt-start" class="primary" ${busy || !a.project ? "disabled" : ""}>${tx("runtime.start")}</button>`;
   }
 
   // Conditions that need the operator, on every screen while they last.
   function renderBars() {
     const a = S.app, bars = [], problems = a.runtime.problems || [];
-    if (a.config_error) bars.push(`설정 파일 오류: ${esc(a.config_error)}`);
-    if (a.runtime.error && !problems.length) bars.push(`런타임 시작 실패: ${esc(a.runtime.error)}`);
-    if (a.secrets_error) bars.push(`저장된 비밀값 파일을 읽을 수 없습니다: ${esc(a.secrets_error)} <a href="#/settings/secrets">API 키·토큰</a>`);
+    if (a.config_error) bars.push(tr("bars.config_error", { error: esc(a.config_error) }));
+    if (a.runtime.error && !problems.length) bars.push(tr("bars.start_failed", { error: esc(a.runtime.error) }));
+    if (a.secrets_error) bars.push(`${tx("bars.secrets_unreadable")} ${esc(a.secrets_error)} <a href="#/settings/secrets">${tx("secrets.title")}</a>`);
     // red: the runtime did not start; yellow: it runs, but a run would fail
-    return problems.map((g) => problemBar(g, g.blocking ? "런타임을 시작하지 못했습니다: " : "")).join("") +
+    return problems.map((g) => problemBar(g, g.blocking ? tr("bars.not_started", { title: g.title }) : g.title)).join("") +
       bars.map((b) => `<div class="msg err">${b}</div>`).join("");
   }
   // A diagnosed problem (src/diagnosis.py): its title, the cause in a sentence and one button for each remedy the
@@ -518,20 +544,20 @@
     return `<button class="${cls}" data-fix="${esc(x.id)}" data-code="${esc(g.code || "")}" data-run="${esc(run)}"${S.fix ? " disabled" : ""}${tip(x.tip)}>${esc(busy && x.busy ? x.busy : x.label)}</button>`;
   }).join("");
   const original = (g) => g.detail && g.detail !== g.cause ? g.detail.slice(0, ORIGINAL_CHARS) : "";
-  const problemBar = (g, lead = "") => `<div class="msg ${g.blocking ? "err" : "warn"} need"><div class="grow"><span class="what${original(g) ? " tip" : ""}"${tip(original(g))}>${esc(lead + g.title)}</span>
+  const problemBar = (g, title = g.title) => `<div class="msg ${g.blocking ? "err" : "warn"} need"><div class="grow"><span class="what${original(g) ? " tip" : ""}"${tip(original(g))}>${esc(title)}</span>
       ${g.cause ? `<div class="why">${esc(g.cause)}</div>` : ""}</div>${fixButtons(g)}</div>`;
 
   function runtimePanel() {
     const a = S.app, o = S.overview, h = o && o.health;
-    let rows = `<dt>상태</dt><dd>${esc(runtimeLabel(a))}</dd>`;
-    if (h && h.live) rows += `<dt>처리 중 메시지</dt><dd>${h.inflight}</dd>
-      <dt>메일박스</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> 대기 ${m.queued}`).join(", ") : "없음"}</dd>
-      <dt>프로바이더 정지</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip abnormal">${esc(p.provider)} ${p.kind === "usage_limit" ? "사용량 한도" : `재시도 ${p.attempt}회차`} · ${when(p.until)}까지${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : "없음"}</dd>
-      ${h.ledger_mirror ? `<dt>이력 미러</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? `마지막 동기화 ${when(h.ledger_mirror.last_sync_at)}` : "아직 동기화 전"}${h.ledger_mirror.last_error ? ` <span class="chip fault">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
-      <dt>적재한 run</dt><dd>${esc(h.loaded_runs.join(", ")) || "없음"}</dd>
-      <dt>최근 오류</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : "없음"}</dd>`;
-    if (o) rows += `<dt>갱신</dt><dd>${when(o.generated_at)}</dd>`;
-    return `<h2>런타임</h2><dl>${rows}</dl><label><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> 5초마다 갱신</label>`;
+    let rows = `<dt>${tx("common.state")}</dt><dd>${esc(runtimeLabel(a))}</dd>`;
+    if (h && h.live) rows += `<dt>${tx("runtime.panel.inflight")}</dt><dd>${h.inflight}</dd>
+      <dt>${tx("runtime.panel.mailboxes")}</dt><dd>${h.mailboxes.length ? h.mailboxes.map((m) => `<code>${esc(m.address)}</code> ${tx("runtime.panel.queued")} ${m.queued}`).join(", ") : tr("common.none")}</dd>
+      <dt>${tx("runtime.panel.pauses")}</dt><dd>${(h.pauses || []).length ? h.pauses.map((p) => `<span class="chip abnormal">${esc(p.provider)} ${p.kind === "usage_limit" ? tr("runtime.panel.usage_limit") : tr("runtime.panel.retry", { attempt: p.attempt })} · ${tr("runtime.paused_until", { time: when(p.until) })}${p.runs.length ? ` (${esc(p.runs.join(", "))})` : ""}</span>`).join(" ") : tr("common.none")}</dd>
+      ${h.ledger_mirror ? `<dt>${tx("runtime.panel.mirror")}</dt><dd>${esc(h.ledger_mirror.remote)} <code>${esc(h.ledger_mirror.branch)}</code> · ${h.ledger_mirror.last_sync_at ? tr("runtime.panel.last_sync", { time: when(h.ledger_mirror.last_sync_at) }) : tr("runtime.panel.not_synced")}${h.ledger_mirror.last_error ? ` <span class="chip fault">${esc(h.ledger_mirror.last_error)}</span>` : ""}</dd>` : ""}
+      <dt>${tx("runtime.panel.loaded_runs")}</dt><dd>${esc(h.loaded_runs.join(", ")) || tr("common.none")}</dd>
+      <dt>${tx("runtime.panel.recent_errors")}</dt><dd>${h.errors.length ? "<ul>" + h.errors.slice(-10).map((e) => `<li>${esc(e)}</li>`).join("") + "</ul>" : tr("common.none")}</dd>`;
+    if (o) rows += `<dt>${tx("runtime.panel.updated")}</dt><dd>${when(o.generated_at)}</dd>`;
+    return `<h2>${tx("runtime.title")}</h2><dl>${rows}</dl><label><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> ${tx("runtime.panel.auto_refresh")}</label>`;
   }
 
   // ------------------------------------------------------------------ project picker
@@ -540,73 +566,106 @@
   }
   function picker() {
     const a = S.app, busy = a.runtime.state === "starting" || a.runtime.state === "stopping";
-    return `<form id="open-form" class="row"><input id="app-project-path" placeholder="git 저장소 폴더 경로" value="${esc(a.project || "")}" data-focus>
-        <button type="button" id="app-pick">${a.native_dialog ? "폴더 선택…" : (S.browse ? "탐색 닫기" : "폴더 탐색…")}</button>
-        <button id="app-open" class="primary" ${busy ? "disabled" : ""}>열기</button></form>${renderBrowse()}`;
+    return `<form id="open-form" class="row"><input id="app-project-path" placeholder="${tx("project.path_placeholder")}" value="${esc(a.project || "")}" data-focus>
+        <button type="button" id="app-pick">${a.native_dialog ? tr("project.pick") : (S.browse ? tr("project.close_browse") : tr("project.browse"))}</button>
+        <button id="app-open" class="primary" ${busy ? "disabled" : ""}>${tx("project.open")}</button></form>${renderBrowse()}`;
   }
   function renderBrowse() {
     const b = S.browse; if (!b) return "";
-    return `<div class="browse"><div class="where"><code>${esc(b.path)}</code>${b.git ? ' <span class="chip">git 저장소</span>' : ""}<span class="grow"></span>
-        ${b.parent !== null && b.parent !== undefined ? `<button type="button" id="browse-up">상위 폴더</button>` : ""}<button type="button" id="browse-choose" class="primary" ${b.git ? "" : "disabled"}>이 폴더 열기</button></div>
-      <div class="dirs">${b.entries.map((e) => `<div data-browse="${esc(e.path)}">${esc(e.name)}${e.git ? ' <span class="chip">git</span>' : ""}</div>`).join("") || '<div class="muted">하위 폴더가 없습니다.</div>'}</div></div>`;
+    return `<div class="browse"><div class="where"><code>${esc(b.path)}</code>${b.git ? ` <span class="chip">${tx("project.git_repo")}</span>` : ""}<span class="grow"></span>
+        ${b.parent !== null && b.parent !== undefined ? `<button type="button" id="browse-up">${tx("project.parent")}</button>` : ""}<button type="button" id="browse-choose" class="primary" ${b.git ? "" : "disabled"}>${tx("project.open_this")}</button></div>
+      <div class="dirs">${b.entries.map((e) => `<div data-browse="${esc(e.path)}">${esc(e.name)}${e.git ? ' <span class="chip">git</span>' : ""}</div>`).join("") || `<div class="muted">${tx("project.no_subfolders")}</div>`}</div></div>`;
   }
 
   // ------------------------------------------------------------------ runs: the list beside the selected run
   function itemTip(r) {
-    if (!r.loaded) return `${r.run}\n메시지 ${r.messages}`;
-    const flags = [r.paused_until ? `재개 ${when(r.paused_until)}` : "", r.dead_letters ? `배달 실패 ${r.dead_letters}` : "",
-                   r.checks_passed === false ? "검증 실패" : "", (r.unresolved_work_orders || []).length ? `미해결 ${r.unresolved_work_orders.length}` : "",
-                   r.errors ? `오류 ${r.errors}` : "", r.escalations ? `에스컬레이션 ${r.escalations}` : ""].filter(Boolean);
-    return [r.run, `기준 브랜치 ${r.base_branch || ""} · 요청자 ${r.requested_by || ""}`, `시작 ${when(r.started_at)}`,
-            `메시지 ${num(r.messages)} · 작업 항목 ${r.work_items.approved}/${r.work_items.total} · 비용 ${usd(r.cost_usd)}`, flags.join(" · ")].filter(Boolean).join("\n");
+    if (!r.loaded) return tr("runs.tip.unloaded", { run: r.run, count: r.messages });
+    const flags = [r.paused_until ? tr("runs.resumes", { time: when(r.paused_until) }) : "", r.dead_letters ? tr("runs.tip.dead_letters", { count: r.dead_letters }) : "",
+                   r.checks_passed === false ? tr("runs.tip.checks_failed") : "", (r.unresolved_work_orders || []).length ? tr("runs.tip.unresolved", { count: r.unresolved_work_orders.length }) : "",
+                   r.errors ? tr("runs.tip.errors", { count: r.errors }) : "", r.escalations ? tr("runs.tip.escalations", { count: r.escalations }) : ""].filter(Boolean);
+    return [r.run, tr("runs.tip.base", { base: r.base_branch || "", requester: r.requested_by || "" }), tr("runs.tip.started", { time: when(r.started_at) }),
+            tr("runs.tip.totals", { messages: num(r.messages), approved: r.work_items.approved, total: r.work_items.total, cost: usd(r.cost_usd) }), flags.join(" · ")].filter(Boolean).join("\n");
   }
   function runItem(r) {
     const problems = (r.dead_letters || 0) + (r.errors || 0) + (r.checks_passed === false ? 1 : 0);
-    return `<a class="item t-${mark(shownState(r))}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>
-      <span class="ttl">${esc(r.title || r.run)}</span>
-      <span class="sub">${chip(shownState(r), r.paused_provider)}<span>${short(r.started_at)}</span>${problems && !r.action_needed ? `<span class="chip fault">${problems}</span>` : ""}</span></a>`;
+    const body = `<span class="ttl">${esc(r.title || r.run)}</span>
+      <span class="sub">${chip(shownState(r), r.paused_provider)}<span>${short(r.started_at)}</span>${problems && !r.action_needed ? `<span class="chip fault">${problems}</span>` : ""}</span>`;
+    // In the selection mode an item is a checkbox: a click picks the run instead of opening it.
+    if (S.picking) return `<label class="item pick t-${mark(shownState(r))}${S.picked[r.run] ? " on" : ""}"${tip(itemTip(r))}>
+      <input type="checkbox" id="pick-${esc(r.run)}" data-pick="${esc(r.run)}"${S.picked[r.run] ? " checked" : ""}${S.bulk ? " disabled" : ""}>${body}</label>`;
+    return `<a class="item t-${mark(shownState(r))}${S.run === r.run ? " active" : ""}" href="#/runs/${encodeURIComponent(r.run)}" data-run="${esc(r.run)}"${tip(itemTip(r))}>${body}</a>`;
+  }
+  // The runs of the tab on display. The tab of the hidden runs exists only while there is one.
+  function listed() {
+    const runs = S.overview ? S.overview.runs : [], hidden = runs.filter((r) => r.hidden);
+    const tab = S.listTab === "hidden" && hidden.length ? "hidden" : "shown";
+    return { tab, hidden, rows: tab === "hidden" ? hidden : runs.filter((r) => !r.hidden) };
+  }
+  const pickedRuns = () => listed().rows.map((r) => r.run).filter((run) => S.picked[run]);
+  // What is done with the picked runs, as keys of texts: the button's label, its label while the action runs, its
+  // tooltip, and the messages that report how many runs were handled and how many were not.
+  const BULK = {
+    hide: { label: "runs.hide.label", busy: "runs.hide.busy", tip: "runs.hide.tip", done: "runs.hide.done", failed: "runs.hide.failed" },
+    unhide: { label: "runs.unhide.label", busy: "runs.unhide.busy", tip: "runs.unhide.tip", done: "runs.unhide.done", failed: "runs.unhide.failed" },
+    delete: { label: "common.delete", busy: "runs.delete.busy", tip: "runs.delete.tip", done: "runs.delete.done", failed: "runs.delete.failed" },
+  };
+  // The tooltip of the button that starts the selection, by the tab on display: [a dashboard that only observes,
+  // the program that runs the agents]. Only the second one can delete.
+  const PICK_TIP = { shown: ["runs.pick.hide_tip", "runs.pick.hide_or_delete_tip"], hidden: ["runs.pick.unhide_tip", "runs.pick.unhide_or_delete_tip"] };
+  function bulkButton(kind, n, cls = "") {
+    const keys = BULK[kind], busy = S.bulk && S.bulk.kind === kind;
+    return `<button data-bulk="${kind}" class="${[cls, busy ? "busy" : ""].filter(Boolean).join(" ")}"${!n || S.bulk ? " disabled" : ""}${tip(tr(keys.tip))}>${busy ? `${tx(keys.busy)} ${S.bulk.done}/${S.bulk.total}` : tx(keys.label)}</button>`;
   }
   function renderRuns() {
     const o = S.overview; if (!o) return "";
-    const t = o.totals;
-    const side = `<aside class="side"><div class="row"><button id="runs-new" class="primary grow">새 run</button>
-        <button data-refresh${tip(`작업 목록을 새로고침 합니다.\n${Math.round(o.runs_age_seconds)}초 전에 새로고침되었습니다.`)}>새로고침</button></div>
-      <span class="sum tip"${tip(`진행 중 ${t.in_progress} · 대기·정지 ${t.waiting} · 완료 ${t.finished}`)}>run ${t.runs}개 · ${usd(t.cost_usd)}</span>
-      <div class="list" data-keep-scroll="runs">${o.runs.map(runItem).join("")}</div></aside>`;
+    const { tab, hidden, rows } = listed(), n = pickedRuns().length;
+    const t = tab === "hidden" ? o.hidden_totals : o.totals;
+    // A run is deleted by the program that runs the agents: a dashboard that only observes offers no deletion.
+    const live = !!(o.health && o.health.live);
+    const head = S.picking
+      ? `<div class="row">${bulkButton(tab === "hidden" ? "unhide" : "hide", n)}${live ? bulkButton("delete", n, "danger") : ""}<span class="grow"></span><button id="runs-pick-end"${S.bulk ? " disabled" : ""}>${tx("common.done")}</button></div>
+        <div class="row"><span class="sum grow">${tx("runs.pick.count", { count: n })}</span><button id="runs-pick-all" class="small"${S.bulk || !rows.length ? " disabled" : ""}>${tx(n === rows.length && n ? "runs.pick.none" : "runs.pick.all")}</button></div>`
+      : `<div class="row"><button id="runs-new" class="primary grow">${tx("runs.new")}</button>
+        <button data-refresh${tip(tr("runs.refresh_tip", { seconds: Math.round(o.runs_age_seconds) }))}>${tx("runs.refresh")}</button></div>
+        <div class="row"><span class="sum tip grow"${tip(tr("runs.summary_tip", { in_progress: t.in_progress, waiting: t.waiting, finished: t.finished }))}>${tx("runs.total", { count: t.runs, cost: usd(t.cost_usd) })}</span>
+          <button id="runs-pick" class="small"${o.runs.length ? "" : " disabled"}${tip(tr(PICK_TIP[tab][+live]))}>${tx("runs.pick.start")}</button></div>`;
+    const tabs = hidden.length ? `<div class="tabs"><button data-list="shown" class="${tab === "shown" ? "active" : ""}">${tx("runs.tabs.shown")}<span class="n">${o.runs.length - hidden.length}</span></button>
+        <button data-list="hidden" class="${tab === "hidden" ? "active" : ""}">${tx("runs.tabs.hidden")}<span class="n">${hidden.length}</span></button></div>` : "";
+    const side = `<aside class="side">${head}${tabs}<div class="list" data-keep-scroll="runs">${rows.map(runItem).join("")}</div></aside>`;
     return `<div class="split">${side}<div class="pane">${renderDetail()}</div></div>`;
   }
 
   function renderDetail() {
     if (!S.run) return "";
     const d = S.detail; if (!d || d.run !== S.run) return "";  // never show another run's detail
-    if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">DIRECTIVE 없음 · 메시지 ${d.messages}건</p></div>`;
-    const meta = [`요청자 ${d.requested_by || ""}`, `시작 ${when(d.started_at)}`, `갱신 ${when(d.updated_at)}`,
-                  `입력 ${num(d.input_tokens)} · 출력 ${num(d.output_tokens)} 토큰`, d.budget_increase_usd ? `승인된 추가 예산 ${usd(d.budget_increase_usd)}` : "",
-                  d.subscription_usd ? `예산에서 제외한 구독 로그인 사용분 ${usd(d.subscription_usd)}` : ""].filter(Boolean).join("\n");
+    if (!d.loaded) return `<div class="detail" data-run="${esc(d.run)}"><div class="head"><h2><code>${esc(d.run)}</code></h2></div><p class="muted">${tx("run.not_loaded", { count: d.messages })}</p></div>`;
+    const meta = [tr("run.meta.requester", { requester: d.requested_by || "" }), tr("runs.tip.started", { time: when(d.started_at) }), tr("run.meta.updated", { time: when(d.updated_at) }),
+                  tr("run.meta.tokens", { input: num(d.input_tokens), output: num(d.output_tokens) }), d.budget_increase_usd ? tr("run.meta.extra_budget", { amount: usd(d.budget_increase_usd) }) : "",
+                  d.subscription_usd ? tr("run.meta.subscription", { amount: usd(d.subscription_usd) }) : ""].filter(Boolean).join("\n");
     const head = `<div class="head"><div class="grow"><h2>${esc(d.title)}</h2>
-        <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">재개 ${when(d.paused_until)}</span>` : ""}
+        <div class="meta">${chip(shownState(d), d.paused_provider)}${d.paused_until ? `<span class="chip abnormal">${tr("runs.resumes", { time: when(d.paused_until) })}</span>` : ""}${d.hidden ? `<span class="chip off tip"${tip(tr("runs.hidden_tip"))}>${tx("runs.tabs.hidden")}</span>` : ""}
           <code>${esc(d.run)}</code><code>${esc(d.base_branch)}</code><span class="tip"${tip(meta)}>${usd(d.cost_usd)}</span></div></div>
       <div class="acts">${safeUrl(d.pr_url) ? `<a href="${safeUrl(d.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""}
-        <button data-action="resume" data-run="${esc(d.run)}"${tip("처리되지 않은 메시지를 다시 전달합니다.")}>재전달</button>
-        <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>run 취소</button></div></div>`;
+        <button data-action="resume" data-run="${esc(d.run)}"${tip(tr("run.resume_tip"))}>${tx("run.redeliver")}</button>
+        <button data-action="cancel" data-run="${esc(d.run)}" class="danger" ${d.state === "cancelled" || d.state === "finished" ? "disabled" : ""}>${tx("run.cancel")}</button></div></div>`;
     const q = d.open_question;
-    const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? "예산 승인" : "확인 요청"}</h3><pre data-keep-scroll="ask:${esc(d.run)}">${esc(q.summary)}</pre>
-      <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}">${mdInput("answer-text", "답변", `${d.run}|${q.id}|answer-text`)}
-        <label>추가 예산(USD) <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
-        <button class="primary" type="submit">답변</button></form></section>` : "";
+    const question = q ? `<section class="ask"><h3>${q.kind === "budget" ? tr("run.question.budget") : tr("run.question.confirm")}</h3><pre data-keep-scroll="ask:${esc(d.run)}">${esc(q.summary)}</pre>
+      <form id="answer-form" class="row" data-run="${esc(d.run)}" data-question="${esc(q.id)}" data-draft="${esc(d.run)}|${esc(q.id)}">${mdInput("answer-text", tr("run.answer"), `${d.run}|${q.id}|answer-text`)}
+        <label>${tx("run.extra_budget")} <input id="answer-budget" type="number" step="0.01" min="0"></label><span class="grow"></span>
+        <button class="primary" type="submit">${tx("run.answer")}</button></form></section>` : "";
     // Stopped work with a diagnosed cause: one entry for each problem, with the messages it stopped and its remedies.
-    const stopped = (g) => g.messages.slice(0, STOPPED_SHOWN).map((m) => `<code${tip(`${when(m.ts)}\n작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${esc(m.to)}</code><span class="chip">${esc(m.type)}</span>`).join("") +
-      (g.messages.length > STOPPED_SHOWN ? `<span class="chip tip"${tip(g.messages.slice(STOPPED_SHOWN).map((m) => `${m.to} ${m.type}`).join("\n"))}>외 ${g.messages.length - STOPPED_SHOWN}건</span>` : "");
-    const need = (d.problems || []).length ? `<section class="ask"><h3>조치 필요</h3>` + d.problems.map((g) => `<div class="diag" data-problem="${esc(g.code)}"><div class="row"><span class="what">${esc(g.title)}</span>${stopped(g)}<span class="grow"></span>
-          ${original(g) ? `<span class="muted tip"${tip(original(g))}>오류 원문</span>` : ""}</div>
+    const stopped = (g) => g.messages.slice(0, STOPPED_SHOWN).map((m) => `<code${tip(tr("run.stopped_tip", { time: when(m.ts), item: m.work_item || "-", attempts: m.attempts || 0 }))}>${esc(m.to)}</code><span class="chip">${esc(m.type)}</span>`).join("") +
+      (g.messages.length > STOPPED_SHOWN ? `<span class="chip tip"${tip(g.messages.slice(STOPPED_SHOWN).map((m) => `${m.to} ${m.type}`).join("\n"))}>${tx("run.more_messages", { count: g.messages.length - STOPPED_SHOWN })}</span>` : "");
+    const need = (d.problems || []).length ? `<section class="ask"><h3>${tx("states.action_needed.label")}</h3>` + d.problems.map((g) => `<div class="diag" data-problem="${esc(g.code)}"><div class="row"><span class="what">${esc(g.title)}</span>${stopped(g)}<span class="grow"></span>
+          ${original(g) ? `<span class="muted tip"${tip(original(g))}>${tx("run.original_error")}</span>` : ""}</div>
         ${g.cause ? `<div>${esc(g.cause)}</div>` : ""}<div class="row">${fixButtons(g, d.run)}</div></div>`).join("") + "</section>" : "";
-    const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip("에이전트가 처리하지 못한 메시지입니다.")}>배달 실패</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
-      <table><thead><tr><th>시각</th><th>유형</th><th>수신</th><th>마지막 오류</th><th></th></tr></thead><tbody>` +
-      d.dead_letter_rows.map((m) => `<tr><td${tip(`작업 항목 ${m.work_item || "-"} · 시도 ${m.attempts || 0}회`)}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
-        <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">재전달</button></td></tr>`).join("") + "</tbody></table></section>" : "";
+    const dead = (d.dead_letter_rows || []).length ? `<section class="alert"><h3><span class="tip"${tip(tr("run.dead_letters_tip"))}>${tx("run.dead_letters")}</span> <span class="chip fault">${d.dead_letter_rows.length}</span></h3>
+      <table><thead><tr><th>${tx("common.time")}</th><th>${tx("common.type")}</th><th>${tx("run.recipient")}</th><th>${tx("run.last_error")}</th><th></th></tr></thead><tbody>` +
+      d.dead_letter_rows.map((m) => `<tr><td${tip(tr("run.attempts_tip", { item: m.work_item || "-", attempts: m.attempts || 0 }))}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
+        <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">${tx("run.redeliver")}</button></td></tr>`).join("") + "</tbody></table></section>" : "";
     const records = (d.escalations || []).length + (d.arbitration_rows || []).length + (d.error_rows || []).length + (d.status_notes || []).length;
-    const tabs = [["report", "보고", d.final_report ? "" : null], ["items", "작업 항목", d.work_item_rows.length], ["messages", "메시지", d.messages.length],
-                  ["usage", "사용량", d.usage_by_agent.length || null], ["records", "기록", records || null], ["instruction", "지시사항", ""], ["docs", "문서", ""]].filter(([, , n]) => n !== null);
+    const tabs = [["report", tr("run.tabs.report"), d.final_report ? "" : null], ["items", tr("run.tabs.items"), d.work_item_rows.length], ["messages", tr("run.tabs.messages"), d.messages.length],
+                  ["usage", tr("run.tabs.usage"), d.usage_by_agent.length || null], ["records", tr("run.tabs.records"), records || null], ["instruction", tr("run.tabs.instruction"), ""], ["docs", tr("run.tabs.docs"), ""]].filter(([, , n]) => n !== null);
     const tab = tabs.some(([k]) => k === S.tab) ? S.tab : tabs[0][0];
     const bar = `<div class="tabs">${tabs.map(([k, l, n]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>`;
     const body = { report: tabReport, items: tabItems, messages: tabMessages, usage: tabUsage, records: tabRecords, instruction: tabInstruction, docs: tabDocs }[tab](d);
@@ -616,87 +675,86 @@
   function tabReport(d) {
     const r = d.final_report;
     return `<h3>${esc(r.title || "")}</h3><pre data-keep-scroll="report:${esc(d.run)}">${esc(r.summary || "")}\n\n${esc(r.details || "")}</pre>
-      ${(r.risks || []).length ? "<h3>위험</h3><ul>" + r.risks.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}
-      ${r.checks_passed === false ? '<h3>최종 검증</h3><div class="msg err">최종 검증 명령이 실패한 상태로 종료되었습니다.</div>' : ""}
-      ${(r.unresolved_work_orders || []).length ? `<div class="msg err">검토 한도에서 미해결 사항을 남기고 닫힌 작업 지시서: ${r.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
-      ${(r.checks || []).length ? "<h3>최종 검증 명령</h3><pre>" + esc(JSON.stringify(r.checks, null, 1)) + "</pre>" : ""}
-      ${r.delivery_error ? `<div class="msg err">전달 실패: ${esc(r.delivery_error)}</div>` : ""}`;
+      ${(r.risks || []).length ? `<h3>${tx("run.report.risks")}</h3><ul>` + r.risks.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}
+      ${r.checks_passed === false ? `<h3>${tx("run.report.final_check")}</h3><div class="msg err">${tx("run.report.checks_failed")}</div>` : ""}
+      ${(r.unresolved_work_orders || []).length ? `<div class="msg err">${tx("run.report.unresolved")} ${r.unresolved_work_orders.map((w) => `<code>${esc(w)}</code>`).join(" ")}</div>` : ""}
+      ${(r.checks || []).length ? `<h3>${tx("run.report.check_commands")}</h3><pre>` + esc(JSON.stringify(r.checks, null, 1)) + "</pre>" : ""}
+      ${r.delivery_error ? `<div class="msg err">${tx("run.report.delivery_failed")} ${esc(r.delivery_error)}</div>` : ""}`;
   }
   function tabItems(d) {
-    const items = d.work_item_rows.length ? `<table><thead><tr><th>작업 항목</th><th>담당</th><th>상태</th></tr></thead><tbody>` +
-      d.work_item_rows.map((w) => `<tr class="d${Math.min(w.depth, 3)}"><td${tip(`브랜치 ${w.branch || "-"}\n갱신 ${when(w.updated_at)}`)}><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
-        <td><span class="chip ${w.approved ? "normal" : verdictMark(w.verdict)}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td></tr>`).join("") + "</tbody></table>" : '<p class="muted">없음</p>';
-    const branches = d.branches.length ? "<h3>브랜치</h3><div class=\"agents\">" + d.branches.map((b) => `<span class="agent"><code>${esc(b.branch)}</code>${b.worktree ? "<i>worktree</i>" : ""}</span>`).join("") + "</div>" : "";
+    const items = d.work_item_rows.length ? `<table><thead><tr><th>${tx("run.tabs.items")}</th><th>${tx("run.items.owner")}</th><th>${tx("common.state")}</th></tr></thead><tbody>` +
+      d.work_item_rows.map((w) => `<tr class="d${Math.min(w.depth, 3)}"><td${tip(tr("run.items.branch_tip", { branch: w.branch || "-", time: when(w.updated_at) }))}><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
+        <td><span class="chip ${w.approved ? "normal" : verdictMark(w.verdict)}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td></tr>`).join("") + "</tbody></table>" : `<p class="muted">${tx("common.none")}</p>`;
+    const branches = d.branches.length ? `<h3>${tx("run.items.branches")}</h3><div class=\"agents\">` + d.branches.map((b) => `<span class="agent"><code>${esc(b.branch)}</code>${b.worktree ? "<i>worktree</i>" : ""}</span>`).join("") + "</div>" : "";
     return items + branches;
   }
   function tabMessages(d) {
     const types = [...new Set(d.messages.map((m) => m.type))].sort();
     const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
       (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
-    return `<div class="toolbar"><select id="type-filter"><option value="">모든 유형</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-      <input id="search" placeholder="검색" value="${esc(S.search)}"><span class="muted tip"${tip(`최근 메시지 ${d.messages.length}건만 표시합니다.`)}>${msgs.length}/${d.messages.length}</span></div>
-      <table><thead><tr><th>시각</th><th>유형</th><th>발신 → 수신</th><th>요약</th></tr></thead><tbody>` +
+    return `<div class="toolbar"><select id="type-filter"><option value="">${tx("run.messages.all_types")}</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <input id="search" placeholder="${tx("common.search")}" value="${esc(S.search)}"><span class="muted tip"${tip(tr("run.messages.recent_tip", { count: d.messages.length }))}>${msgs.length}/${d.messages.length}</span></div>
+      <table><thead><tr><th>${tx("common.time")}</th><th>${tx("common.type")}</th><th>${tx("run.messages.route")}</th><th>${tx("run.messages.summary")}</th></tr></thead><tbody>` +
       msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " fault" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
         <td><code>${esc(m.sender)}</code> → <code>${esc(m.to)}</code></td>
-        <td${tip([m.work_item ? `작업 항목 ${m.work_item}` : "", m.usage ? `비용 ${usd(m.usage.usd)}` : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>";
+        <td${tip([m.work_item ? tr("run.messages.item_tip", { item: m.work_item }) : "", m.usage ? tr("run.messages.cost_tip", { cost: usd(m.usage.usd) }) : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>";
   }
   function tabUsage(d) {
-    return `<table><thead><tr><th>에이전트</th><th>모델</th><th class="num">비용</th></tr></thead><tbody>` +
+    return `<table><thead><tr><th>${tx("run.usage.agent")}</th><th>${tx("common.model")}</th><th class="num">${tx("common.cost")}</th></tr></thead><tbody>` +
       d.usage_by_agent.map((u) => `<tr><td><code>${esc(u.agent)}</code></td><td>${u.models.map((m) => `<code>${esc(m)}</code>`).join(" ")}</td>
-        <td class="num"><span class="tip"${tip(`턴 ${u.turns} · 입력 ${num(u.input_tokens)} · 출력 ${num(u.output_tokens)} 토큰`)}>${usd(u.usd)}</span></td></tr>`).join("") + "</tbody></table>";
+        <td class="num"><span class="tip"${tip(tr("run.usage.tip", { turns: u.turns, input: num(u.input_tokens), output: num(u.output_tokens) }))}>${usd(u.usd)}</span></td></tr>`).join("") + "</tbody></table>";
   }
   function tabRecords(d) {
     const list = (title, rows) => rows.length ? `<h3>${title}</h3><ul>` + rows.map((e) => `<li><span class="muted">${short(e.ts)}</span> <code>${esc(e.sender)}</code>${e.work_item ? ` <code>${esc(e.work_item)}</code>` : ""}: ${esc(e.summary)}</li>`).join("") + "</ul>" : "";
-    const rulings = (d.arbitration_rows || []).length ? `<h3>검토 한도 중재</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${short(a.ts)}</span> <code>${esc(a.sender)}</code>
+    const rulings = (d.arbitration_rows || []).length ? `<h3>${tx("run.records.arbitration")}</h3><ul>` + d.arbitration_rows.map((a) => `<li><span class="muted">${short(a.ts)}</span> <code>${esc(a.sender)}</code>
         <code>${esc(a.work_item || "")}</code> <span class="chip ${a.decision === "accept" ? "normal" : "abnormal"}">${esc(a.decision || "")}</span> ${esc(a.summary)}</li>`).join("") + "</ul>" : "";
-    return list("오류", d.error_rows || []) + list("에스컬레이션", d.escalations || []) + rulings + list("Director 메모", d.status_notes || []);
+    return list(tr("run.records.errors"), d.error_rows || []) + list(tr("run.records.escalations"), d.escalations || []) + rulings + list(tr("run.records.notes"), d.status_notes || []);
   }
   // The instruction as the server renders it (src/markdown.py): raw HTML in the text arrives escaped.
   function tabInstruction(d) {
-    return `<div class="mdview" data-keep-scroll="instruction:${esc(d.run)}">${d.instruction_html || '<p class="muted">없음</p>'}</div>`;
+    return `<div class="mdview" data-keep-scroll="instruction:${esc(d.run)}">${d.instruction_html || `<p class="muted">${tx("common.none")}</p>`}</div>`;
   }
   function tabDocs(d) {
-    return `<h3>상태 문서</h3><pre data-keep-scroll="status:${esc(d.run)}">${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>이 run의 조직</h3><pre data-keep-scroll="org:${esc(d.run)}">${esc(d.org_summary)}</pre>` : ""}`;
+    return `<h3>${tx("run.docs.status")}</h3><pre data-keep-scroll="status:${esc(d.run)}">${esc(d.status_markdown)}</pre>${d.org_summary ? `<h3>${tx("run.docs.org")}</h3><pre data-keep-scroll="org:${esc(d.run)}">${esc(d.org_summary)}</pre>` : ""}`;
   }
 
   // ------------------------------------------------------------------ organization: division > department > team
-  const UNASSIGNED_TIP = "모델은 작업을 시작할 때 배정됩니다.";
-  const ROLE_TIP = {  // what an agent of each role does
-    Division: "부서별 작업을 정하고 결과를 검토합니다.", Manager: "부서 계획과 팀의 작업 결과를 검토합니다.",
-    Planner: "부서의 작업 계획을 작성합니다.", Leader: "작업을 나누어 Worker에게 맡깁니다.", Worker: "파일을 직접 작성하고 수정합니다.",
-  };
-  const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(`${role}: ${ROLE_TIP[role]}\n주소 ${a.id}\n` + (a.model ? `모델 ${a.model}${a.score != null ? ` · 점수 ${a.score}` : ""}` : UNASSIGNED_TIP))}><i>${role}</i>${esc(a.name)}</span>` : "";
+  const agentTip = (a, role) => [`${role}: ${tr("org.roles." + role.toLowerCase())}`, tr("org.address", { address: a.id }),
+    !a.model ? tr("org.unassigned") : a.score == null ? tr("org.model", { model: a.model })
+      : tr("org.model_scored", { model: a.model, score: a.score })].join("\n");
+  const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(agentTip(a, role))}><i>${role}</i>${esc(a.name)}</span>` : "";
   function renderOrg() {
     const o = S.org; if (!o) return "";
-    const meta = o.from_registry ? `저장소의 ${o.ref}에 등록된 조직입니다.` : "등록된 조직이 없어 기본 조직을 표시합니다.";
-    const divisions = o.divisions.map((d) => `<section class="division"><header><h2 class="tip"${tip(`담당 분야: ${d.specialty}\n책임자: ${d.head}`)}>${esc(d.name)}</h2>${agent(d.agent, "Division")}</header>
-      ${d.departments.map((p) => `<div class="dept"><h3 class="tip"${tip(`부서 id ${p.id}\n담당 분야: ${p.specialty}`)}>${esc(p.name)}</h3><div class="agents">${agent(p.manager, "Manager")}${agent(p.planner, "Planner")}</div>
-        ${p.teams.map((t) => `<div class="team"><span class="tip"${tip(`팀 id ${t.id}\n담당 분야: ${t.specialty}`)}>${esc(t.name)}</span>${agent(t.leader, "Leader")}${t.workers.map((w) => agent(w, "Worker")).join("")}</div>`).join("")}</div>`).join("")}</section>`).join("");
-    return `<div class="toolbar"><span class="muted tip"${tip(meta)}>에이전트 ${o.agents}명</span><span class="grow"></span><button id="org-history">변경 이력</button></div><div class="org">${divisions}</div>`;
+    const meta = o.from_registry ? tr("org.registered", { ref: o.ref }) : tr("org.default");
+    const divisions = o.divisions.map((d) => `<section class="division"><header><h2 class="tip"${tip(tr("org.division_tip", { specialty: d.specialty, head: d.head }))}>${esc(d.name)}</h2>${agent(d.agent, "Division")}</header>
+      ${d.departments.map((p) => `<div class="dept"><h3 class="tip"${tip(tr("org.department_tip", { id: p.id, specialty: p.specialty }))}>${esc(p.name)}</h3><div class="agents">${agent(p.manager, "Manager")}${agent(p.planner, "Planner")}</div>
+        ${p.teams.map((t) => `<div class="team"><span class="tip"${tip(tr("org.team_tip", { id: t.id, specialty: t.specialty }))}>${esc(t.name)}</span>${agent(t.leader, "Leader")}${t.workers.map((w) => agent(w, "Worker")).join("")}</div>`).join("")}</div>`).join("")}</section>`).join("");
+    return `<div class="toolbar"><span class="muted tip"${tip(meta)}>${tx("org.agents", { count: o.agents })}</span><span class="grow"></span><button id="org-history">${tx("org.history")}</button></div><div class="org">${divisions}</div>`;
   }
 
   // ------------------------------------------------------------------ models: the catalog by provider
   const MODEL_COLUMNS = [  // [label, tooltip] of the numeric columns
-    ["점수", "모델의 성능을 나타내는 점수입니다."],
-    ["입력 $/MTok", "모델에 입력하는 텍스트 100만 토큰당 가격입니다.\n단위는 미국 달러입니다."],
-    ["출력 $/MTok", "모델이 생성하는 텍스트 100만 토큰당 가격입니다.\n단위는 미국 달러입니다."],
-    ["컨텍스트", "모델이 한 번에 처리할 수 있는 텍스트 양입니다.\n단위는 토큰입니다."],
+    ["models.columns.score.label", "models.columns.score.tip"],
+    ["models.columns.price_in.label", "models.columns.price_in.tip"],
+    ["models.columns.price_out.label", "models.columns.price_out.tip"],
+    ["models.columns.context.label", "models.columns.context.tip"],
   ];
   function modelCheckResult() {
     const c = S.modelCheck; if (!c) return "";
-    const org = c.from_registry ? `<code>${esc(c.ref)}</code>의 레지스트리` : "기본 조직(레지스트리 없음)";
+    const org = c.from_registry ? tr("models.check.registry", { ref: `<code>${esc(c.ref)}</code>` }) : tr("models.check.default_org");
     const list = (title, rows) => rows.length ? `<h3>${title}</h3><ul>${rows.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "";
-    const head = c.error ? `배정 불가: ${esc(c.error)}`
-      : `${c.ok ? "계층 위반 없음" : `계층 위반 ${c.problems.length}건`} · 대상 ${org} · 사용 가능한 프로바이더 ${esc(c.available.join(", "))} · 배정 ${c.changes.length}건`;
-    return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list("계층 위반", c.problems) +
-      list("배정한 모델", c.changes);
+    const head = c.error ? tr("models.check.failed", { error: esc(c.error) })
+      : tr("models.check.summary", { verdict: c.ok ? tr("models.check.no_violation") : tr("models.check.violations", { count: c.problems.length }),
+                                    org, providers: esc(c.available.join(", ")), count: c.changes.length });
+    return `<div class="msg ${c.ok ? "ok" : "err"}" id="models-check-result">${head}</div>` + list(tr("models.check.violation_list"), c.problems) +
+      list(tr("models.check.assigned"), c.changes);
   }
   function modelSyncResult() {
     const y = S.modelSync; if (!y) return "";
     const errors = Object.entries(y.errors);
-    return `<div class="msg ok" id="models-sync-result">카탈로그 파일 <code>${esc(y.path)}</code>에 모델 ${y.added.length}개를 추가했습니다.${y.restart_required ? " 런타임을 재시작하면 표에 표시됩니다." : ""}</div>` +
+    return `<div class="msg ok" id="models-sync-result">${tr("models.sync.added", { path: `<code>${esc(y.path)}</code>`, count: y.added.length })}${y.restart_required ? " " + tx("models.sync.restart") : ""}</div>` +
       (y.added.length ? `<ul>${y.added.map((a) => `<li><code>${esc(a.id)}</code> (${esc(a.provider)})</li>`).join("")}</ul>` : "") +
-      (errors.length ? `<div class="msg err" id="models-sync-errors">모델 목록을 받지 못한 프로바이더: ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
+      (errors.length ? `<div class="msg err" id="models-sync-errors">${tx("models.sync.failed_providers")} ${errors.map(([n, e]) => `${esc(n)} (${esc(e)})`).join(", ")}</div>` : "");
   }
   function renderModels() {
     const m = S.models; if (!m) return "";
@@ -704,15 +762,15 @@
     const providers = [...new Set(m.models.map((r) => r.provider))];
     const groups = providers.map((p) => {
       const rows = m.models.filter((r) => r.provider === p), on = rows.some((r) => r.available);
-      return `<section class="panel grp${on ? "" : " off"}"><h2><i class="sq${on ? " normal" : ""}"></i><span class="tip"${tip(on ? "사용할 수 있는 AI 서비스입니다." : "API 키가 없거나 '사용 여부'가 false인 서비스입니다.")}>${esc(p)}</span><span class="muted">${rows.length}</span></h2>
-        <table><thead><tr><th>모델</th>${MODEL_COLUMNS.map(([label, text]) => `<th class="num"><span class="tip"${tip(text)}>${label}</span></th>`).join("")}</tr></thead><tbody>` +
-        rows.map((r) => `<tr><td><code${tip([[r.tool_calling ? "도구 사용" : "", r.vision ? "그림 입력" : "", r.supports_effort ? "검토 깊이 조절" : ""].filter(Boolean).join(", "), `분야: ${r.domains.join(", ")}`].filter(Boolean).join("\n"))}>${esc(r.id)}</code></td>
-          <td class="num">${r.score ?? `<span class="muted tip"${tip("성능 점수가 없어 배정하지 않는 모델입니다.")}>미평가</span>`}</td>
+      return `<section class="panel grp${on ? "" : " off"}"><h2><i class="sq${on ? " normal" : ""}"></i><span class="tip"${tip(on ? tr("models.provider_on") : tr("models.provider_off"))}>${esc(p)}</span><span class="muted">${rows.length}</span></h2>
+        <table><thead><tr><th>${tx("common.model")}</th>${MODEL_COLUMNS.map(([label, text]) => `<th class="num"><span class="tip"${tip(tr(text))}>${tx(label)}</span></th>`).join("")}</tr></thead><tbody>` +
+        rows.map((r) => `<tr><td><code${tip([[r.tool_calling ? tr("models.features.tools") : "", r.vision ? tr("models.features.vision") : "", r.supports_effort ? tr("models.features.effort") : ""].filter(Boolean).join(", "), tr("models.domains", { domains: r.domains.join(", ") })].filter(Boolean).join("\n"))}>${esc(r.id)}</code></td>
+          <td class="num">${r.score ?? `<span class="muted tip"${tip(tr("models.unscored_tip"))}>${tx("models.unscored")}</span>`}</td>
           <td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td></tr>`).join("") + "</tbody></table></section>";
     }).join("");
-    return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip("지금 설정으로 모델을 배정할 수 있는지 확인합니다.")}>모델 배정 점검</button>
-        <button id="models-sync" class="${S.modelBusy === "modelSync" ? "busy" : ""}" ${busy}${tip("목록에 없는 새 모델을 카탈로그 파일에 추가합니다.")}>프로바이더 모델 동기화</button>
-        <span class="grow"></span><span class="muted tip"${tip(`Management 모델 ${m.management_model}\n하위 계층 선택 전략 ${m.strategy}`)}>Management <code>${esc(m.management_model)}</code></span></div>
+    return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip(tr("models.check.tip"))}>${tx("models.check.title")}</button>
+        <button id="models-sync" class="${S.modelBusy === "modelSync" ? "busy" : ""}" ${busy}${tip(tr("models.sync.tip"))}>${tx("models.sync.title")}</button>
+        <span class="grow"></span><span class="muted tip"${tip(tr("models.settings_tip", { model: m.management_model, strategy: m.strategy }))}>Management <code>${esc(m.management_model)}</code></span></div>
       <div class="pane">${groups}</div>`;
   }
 
@@ -721,7 +779,8 @@
   // secrets are shown as set/unset only and saved one at a time (POST /api/secrets). The menu on the left has one
   // entry per top-level section of the file (a section's `group`) and one for the secrets. A search text shows the
   // matching fields of every entry instead of the selected entry.
-  const SECRETS_GROUP = "secrets", SECRETS_LABEL = "API 키·토큰";
+  const SECRETS_GROUP = "secrets", SECRETS_LABEL = "secrets.title";
+  const LANGUAGE_GROUP = "language", LANGUAGE_LABEL = "settings.language.title";  // the language of the program
   function settingsGroups(st) {
     const groups = [];
     for (const sec of st.form) {
@@ -731,25 +790,26 @@
     }
     return groups;
   }
-  const currentGroup = (groups) => S.group === SECRETS_GROUP || groups.some((g) => g.key === S.group) ? S.group : groups[0].key;
+  const currentGroup = (groups) => [SECRETS_GROUP, LANGUAGE_GROUP].includes(S.group) || groups.some((g) => g.key === S.group) ? S.group : groups[0].key;
   // The entry of a validation error: its location is the path of a field or of a value inside one (a provider's).
   const groupOf = (groups, loc) => groups.find((g) => g.sections.some((sec) => sec.fields.some((f) => loc === f.path || loc.startsWith(f.path + "."))));
   const has = (texts, q) => texts.some((t) => String(t || "").toLowerCase().includes(q));
   const fieldMatches = (f, q) => has([f.label, f.path, f.help, ...(f.fields || []).flatMap((k) => [k.label, k.help])], q);
   const matchingFields = (sec, q) => has([sec.label, sec.help], q) ? sec.fields : sec.fields.filter((f) => fieldMatches(f, q));
-  const secretRows = (q) => (S.secrets ? S.secrets.secrets : []).filter((r) => !q || has([SECRETS_LABEL, r.name, ...r.used_by], q));
+  const secretRows = (q) => (S.secrets ? S.secrets.secrets : []).filter((r) => !q || has([tr(SECRETS_LABEL), r.name, ...r.used_by], q));
+  const languageMatches = (q) => !q || has([tr(LANGUAGE_LABEL), tr("settings.language.label"), ...S.app.languages.map((l) => l.name)], q);
   const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
   const dirtyCount = () => Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
-  const saveLabel = (n) => `저장${n ? `<span class="n">${n}</span>` : ""}`;
+  const saveLabel = (n) => `${tx("common.save")}${n ? `<span class="n">${n}</span>` : ""}`;
   function renderField(f) {
     const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
     const lab = `<label for="${id}"${f.type === "providers" ? ' class="wide"' : ""}><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
-    const empty = f.nullable ? ' placeholder="(없음)"' : "";  // an empty input of a nullable field means no value
+    const empty = f.nullable ? ` placeholder="${tx("common.no_value")}"` : "";  // an empty input of a nullable field means no value
     let input;
     if (f.type === "boolean") input = `<div><input type="checkbox" id="${id}" data-path="${esc(f.path)}" data-type="boolean" data-nodraft ${v ? "checked" : ""}></div>`;
-    else if (f.type === "enum") input = `<select id="${id}" data-path="${esc(f.path)}" data-type="enum" data-nodraft>${f.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${f.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    else if (f.type === "enum") input = `<select id="${id}" data-path="${esc(f.path)}" data-type="enum" data-nodraft>${f.nullable ? `<option value="" ${v == null ? "selected" : ""}>${tx("common.no_value")}</option>` : ""}${f.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
     else if (f.type === "integer" || f.type === "number") input = `<input type="number" id="${id}" data-path="${esc(f.path)}" data-type="${f.type}" data-nodraft ${f.type === "number" ? 'step="any"' : 'step="1"'} value="${v == null ? "" : esc(v)}"${empty}>`;
-    else if (f.type === "string_list") input = `<textarea id="${id}" data-path="${esc(f.path)}" data-type="string_list" data-nodraft placeholder="한 줄에 하나">${esc((v || []).join("\n"))}</textarea>`;
+    else if (f.type === "string_list") input = `<textarea id="${id}" data-path="${esc(f.path)}" data-type="string_list" data-nodraft placeholder="${tx("settings.one_per_line")}">${esc((v || []).join("\n"))}</textarea>`;
     else if (f.type === "providers") input = renderProviders(f);
     else input = `<input type="text" id="${id}" data-path="${esc(f.path)}" data-type="string" data-nodraft value="${v == null ? "" : esc(v)}"${empty}>`;
     return lab + input + (err ? `<div class="ferr">${esc(err)}</div>` : "");
@@ -759,14 +819,14 @@
     const provs = S.provEdits || f.value, names = Object.keys(provs);
     const cell = (name, k, v) => {
       const id = `prov-${name}-${k.path}`.replace(/[^A-Za-z0-9_-]/g, "-");
-      if (k.type === "enum") return `<select id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft>${k.nullable ? `<option value="" ${v == null ? "selected" : ""}>(없음)</option>` : ""}${k.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
-      return `<input type="text" id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft value="${v == null ? "" : esc(v)}" placeholder="${k.nullable ? "(없음)" : ""}">`;
+      if (k.type === "enum") return `<select id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft>${k.nullable ? `<option value="" ${v == null ? "selected" : ""}>${tx("common.no_value")}</option>` : ""}${k.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+      return `<input type="text" id="${id}" data-prov="${esc(name)}" data-key="${esc(k.path)}" data-nodraft value="${v == null ? "" : esc(v)}" placeholder="${k.nullable ? tr("common.no_value") : ""}">`;
     };
-    return `<div class="wide"><table class="prov"><thead><tr><th>이름</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
+    return `<div class="wide"><table class="prov"><thead><tr><th>${tx("common.name")}</th>${f.fields.map((k) => `<th><span${k.help ? ` class="tip"${tip(k.help)}` : ""}>${esc(k.label)}</span></th>`).join("")}<th></th></tr></thead><tbody>` +
       names.map((n) => `<tr><td><code>${esc(n)}</code></td>${f.fields.map((k) => `<td>${cell(n, k, provs[n][k.path])}</td>`).join("")}
-        <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">삭제</button>`}</td></tr>`).join("") +
-      `<tr><td${tip("추가할 AI 서비스의 이름입니다.\n사용할 수 있는 글자: 영문 소문자, 숫자, -, _")}><input type="text" id="prov-new-name" data-nodraft placeholder="새 이름" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-        <td colspan="${f.fields.length - 1}"></td><td><button id="prov-add">추가</button></td></tr></tbody></table></div>`;
+        <td>${f.fixed.includes(n) ? "" : `<button data-prov-del="${esc(n)}" class="danger">${tx("common.delete")}</button>`}</td></tr>`).join("") +
+      `<tr><td${tip(tr("settings.providers.new_tip"))}><input type="text" id="prov-new-name" data-nodraft placeholder="${tx("settings.providers.new_name")}" size="10"></td><td><select id="prov-new-kind" data-nodraft>${f.fields[0].choices.map((c) => `<option ${c === "openai_compat" ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+        <td colspan="${f.fields.length - 1}"></td><td><button id="prov-add">${tx("common.add")}</button></td></tr></tbody></table></div>`;
   }
 
   function renderSettings() {
@@ -778,19 +838,20 @@
     const rejected = {};  // menu entry -> number of values the last save rejected
     for (const loc of Object.keys(S.fieldErrors)) { const g = groupOf(groups, loc); if (g) rejected[g.key] = (rejected[g.key] || 0) + 1; }
     const entry = (key, label, count) => `<a href="#/settings/${esc(key)}" class="${current === key ? "active" : ""}${q && !count ? " dim" : ""}">${esc(label)}<span>${
-      rejected[key] ? `<span class="chip fault">오류 ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
-    const saveTip = "변경한 값을 설정 파일에 저장합니다." + (st.restart_required ? "\n런타임을 재시작하면 적용됩니다." : "")
-      + `\n${st.exists ? "저장 위치" : "새로 생성할 파일"}: ${st.path}`;
-    const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="설정 검색" value="${esc(S.query)}">
-      <nav class="menu" data-keep-scroll="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, SECRETS_LABEL, secretRows(q).length)}</nav>
-      <div class="save"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${tip(saveTip)}>${saveLabel(dirty)}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>변경 취소</button></div></aside>`;
-    const notes = (st.error ? `<div class="msg err">파일을 읽을 수 없어 기본값을 표시합니다: ${esc(st.error)}</div>` : "") +
+      rejected[key] ? `<span class="chip fault">${tx("settings.rejected")} ${rejected[key]}</span>` : ""}${q && count ? `<span class="chip">${count}</span>` : ""}</span></a>`;
+    const saveTip = [tr("settings.save_tip"), st.restart_required ? tr("settings.restart_applies") : "",
+                     tr(st.exists ? "settings.saved_at" : "settings.created_at", { path: st.path })].filter(Boolean).join("\n");
+    const side = `<aside class="side"><input type="search" id="settings-search" data-nodraft placeholder="${tx("settings.search")}" value="${esc(S.query)}">
+      <nav class="menu" data-keep-scroll="menu">${groups.map((g) => entry(g.key, g.label, found(g).reduce((n, [, fields]) => n + fields.length, 0))).join("")}<hr>${entry(SECRETS_GROUP, tr(SECRETS_LABEL), secretRows(q).length)}${entry(LANGUAGE_GROUP, tr(LANGUAGE_LABEL), languageMatches(q) ? 1 : 0)}</nav>
+      <div class="save"><button id="settings-save" class="primary" ${dirty ? "" : "disabled"}${tip(saveTip)}>${saveLabel(dirty)}</button><button id="settings-reset" ${dirty ? "" : "disabled"}>${tx("settings.reset")}</button></div></aside>`;
+    const notes = (st.error ? `<div class="msg err">${tx("settings.unreadable")} ${esc(st.error)}</div>` : "") +
       (st.warnings || []).map((w) => `<div class="msg warn">${esc(w)}</div>`).join("");
     const section = ([sec, fields]) => `<section class="panel"><h2><span${sec.help ? ` class="tip"${tip(sec.help)}` : ""}>${esc(sec.label)}</span></h2>
       <div class="fields">${fields.map(renderField).join("")}</div></section>`;
     let body;
-    if (q) body = groups.flatMap(found).map(section).join("") + (secretRows(q).length ? renderSecrets(q) : "") || '<p class="muted">일치하는 설정이 없습니다.</p>';
+    if (q) body = groups.flatMap(found).map(section).join("") + (secretRows(q).length ? renderSecrets(q) : "") + (languageMatches(q) ? renderLanguage() : "") || `<p class="muted">${tx("settings.no_match")}</p>`;
     else if (current === SECRETS_GROUP) body = renderSecrets("");
+    else if (current === LANGUAGE_GROUP) body = renderLanguage();
     else body = groups.find((g) => g.key === current).sections.map((sec) => section([sec, sec.fields])).join("");
     return `<div class="split">${side}<div class="pane">${notes}${body}</div></div>`;
   }
@@ -805,27 +866,37 @@
     if (!keys.includes(currentGroup(groups))) location.hash = "#/settings/" + keys[0];
   }
 
+  // The language of the program: one choice for every project, kept with the program's own state and in effect
+  // as soon as it is chosen.
+  function renderLanguage() {
+    const a = S.app;
+    return `<section class="panel"><h2><span class="tip"${tip(tr("settings.language.tip"))}>${tx(LANGUAGE_LABEL)}</span></h2>
+      <div class="fields"><label for="app-language"><span class="tip"${tip(tr("settings.language.label_tip"))}>${tx("settings.language.label")}</span></label>
+        <div><select id="app-language" data-nodraft ${a.desktop ? "" : "disabled"}>${a.languages.map((l) =>
+          `<option value="${esc(l.code)}" ${l.code === a.language ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select></div></div></section>`;
+  }
+
   function renderSecrets(q) {
     const sc = S.secrets; if (!sc) return "";
-    const src = (r) => !r.set ? `<span class="chip off tip"${tip("값을 입력하고 저장을 누르세요.")}>없음</span>`
-      : r.source === "store" ? `<span class="chip normal tip"${tip("이 화면에서 저장한 값을 사용합니다.\n값은 마지막 4자리만 표시됩니다.")}>저장됨 ${esc(r.hint || "")}</span>`
-      : `<span class="chip normal tip"${tip("이 PC의 환경 변수에 설정된 값을 사용합니다.")}>환경 변수 ${esc(r.hint || "")}</span>`;
-    const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code class="tip"${tip(`이 값을 사용하는 곳: ${r.used_by.join(", ")}`)}>${esc(r.name)}</code></td><td>${src(r)}</td>
-      <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? "새 값으로 교체" : "값 입력"}" value="${esc(S.secretEdits[r.name] || "")}"></td>
-      <td class="acts"><button data-secret-save="${esc(r.name)}" class="primary">저장</button><button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>삭제</button></td></tr>`).join("");
-    const broken = sc.error ? `<div class="msg err">저장된 비밀값 파일을 읽을 수 없습니다: ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip("읽을 수 없는 파일을 다른 이름으로 보관합니다.\n값을 다시 입력해주세요.")}>깨진 파일 치우기</button></div>` : "";
+    const src = (r) => !r.set ? `<span class="chip off tip"${tip(tr("secrets.unset_tip"))}>${tx("common.none")}</span>`
+      : r.source === "store" ? `<span class="chip normal tip"${tip(tr("secrets.stored_tip"))}>${tx("secrets.stored")} ${esc(r.hint || "")}</span>`
+      : `<span class="chip normal tip"${tip(tr("secrets.env_tip"))}>${tx("secrets.env")} ${esc(r.hint || "")}</span>`;
+    const rows = secretRows(q).map((r) => `<tr class="secret-row"><td><code class="tip"${tip(tr("secrets.used_by_tip", { users: r.used_by.join(", ") }))}>${esc(r.name)}</code></td><td>${src(r)}</td>
+      <td><input type="password" id="sec-${esc(r.name)}" data-secret="${esc(r.name)}" autocomplete="off" placeholder="${r.set ? tr("secrets.replace") : tr("secrets.enter")}" value="${esc(S.secretEdits[r.name] || "")}"></td>
+      <td class="acts"><button data-secret-save="${esc(r.name)}" class="primary">${tx("common.save")}</button><button data-secret-del="${esc(r.name)}" class="danger" ${r.source === "store" ? "" : "disabled"}>${tx("common.delete")}</button></td></tr>`).join("");
+    const broken = sc.error ? `<div class="msg err">${tx("bars.secrets_unreadable")} ${esc(sc.error)} <button id="secrets-reset" class="danger"${tip(tr("secrets.discard_tip"))}>${tx("secrets.discard")}</button></div>` : "";
     // Entries the file holds but the store cannot export (an unquoted number read as int): kept in the file,
     // shown here so the operator quotes them or saves the value again from this page.
     const problems = (sc.problems || []).map((p) => `<div class="msg err">${esc(p)}</div>`).join("");
-    const storage = `API 키와 토큰을 암호화하지 않고 이 PC에 저장합니다.${sc.restart_required ? "\n런타임을 재시작하면 적용됩니다." : ""}\n저장 위치: ${sc.path}`;
-    return `<section class="panel"><h2><span class="tip"${tip(storage)}>${SECRETS_LABEL}</span></h2>${broken}${problems}
-      <table><thead><tr><th>변수</th><th>상태</th><th>값</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">없음</td></tr>'}</tbody></table></section>`;
+    const storage = [tr("secrets.storage_tip"), sc.restart_required ? tr("settings.restart_applies") : "",
+                     tr("settings.saved_at", { path: sc.path })].filter(Boolean).join("\n");
+    return `<section class="panel"><h2><span class="tip"${tip(storage)}>${tx(SECRETS_LABEL)}</span></h2>${broken}${problems}
+      <table><thead><tr><th>${tx("secrets.variable")}</th><th>${tx("common.state")}</th><th>${tx("secrets.value")}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted">${tx("common.none")}</td></tr>`}</tbody></table></section>`;
   }
 
   // ------------------------------------------------------------------ Markdown input
   // A text box for Markdown with two tabs: the box itself and the text as the server renders it (POST
   // /api/markdown). `key` is the draft key of the box, so the tab on display survives redraws like the draft does.
-  const MD_TIP = "Markdown 서식으로 작성합니다.\n- 목록에서 Enter: 다음 항목\n- 목록에서 Tab: 들여쓰기";
   const MD_INDENT = "    ";  // one list level: enough for a nested item under any bullet or number marker
   const MD_OUTDENT = new RegExp(`^ {1,${MD_INDENT.length}}`);  // what one level out removes from a line
   // indent, then a bullet, a number with its delimiter or a quote mark, spaces, and the box of a task item
@@ -835,9 +906,9 @@
   const IME_KEYCODE = 229;
   function mdInput(id, placeholder, key, attrs = "") {
     const view = S.md[key];  // set while the preview tab is on display
-    const tabs = [["write", "작성", MD_TIP], ["preview", "미리보기", ""]].map(([k, l, t]) =>
-      `<button type="button" id="${id}-${k}" data-md-tab="${k}" class="${(k === "preview") === !!view ? "active" : ""}"${tip(t)}>${l}</button>`).join("");
-    const shown = view ? `<div class="mdview" data-keep-scroll="md:${esc(key)}">${view.html === null ? "" : view.html || '<p class="muted">없음</p>'}</div>` : "";
+    const tabs = [["write", "markdown.write", "markdown.write_tip"], ["preview", "markdown.preview", ""]].map(([k, l, t]) =>
+      `<button type="button" id="${id}-${k}" data-md-tab="${k}" class="${(k === "preview") === !!view ? "active" : ""}"${tip(t && tr(t))}>${tx(l)}</button>`).join("");
+    const shown = view ? `<div class="mdview" data-keep-scroll="md:${esc(key)}">${view.html === null ? "" : view.html || `<p class="muted">${tx("common.none")}</p>`}</div>` : "";
     return `<div class="md" data-md="${esc(key)}"><div class="tabs">${tabs}</div><textarea id="${id}" placeholder="${esc(placeholder)}" rows="3" ${attrs}${view ? " hidden" : ""}></textarea>${shown}</div>`;
   }
   // The box is as tall as its text (CSS caps it and scrolls past the cap).
@@ -856,7 +927,7 @@
     const view = S.md[key] = { text: input.value, html: null };
     render();
     try { const r = await api("/api/markdown", { text: view.text }); view.html = r.html; }
-    catch (e) { if (S.md[key] === view) delete S.md[key]; S.error = `미리보기 실패: ${e.message}`; }
+    catch (e) { if (S.md[key] === view) delete S.md[key]; S.error = tr("markdown.preview_failed", { error: e.message }); }
     render();
   }
   // Replace a range of the box as typing would (the browser's undo history keeps it). The selection is set
@@ -896,26 +967,26 @@
     const enter = S.fresh ? " enter" : "";
     if (L.kind === "runtime") return `<div class="pop${enter}" id="rt-pop" data-keep-scroll="rt-pop">${runtimePanel()}</div>`;
     let body = "";
-    if (L.kind === "project") body = `<h2>프로젝트 열기</h2>${picker()}`;
+    if (L.kind === "project") body = `<h2>${tx("project.open_title")}</h2>${picker()}`;
     else if (L.kind === "start") body = startDialog();
-    else if (L.kind === "history") body = `<h2>조직 변경 이력</h2>${S.org && S.org.history.length ? "<ul>" + S.org.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : '<p class="muted">없음</p>'}<div class="row end"><button data-close data-focus>닫기</button></div>`;
-    else if (L.kind === "models") body = `<h2>${L.key === "modelCheck" ? "모델 배정 점검" : "프로바이더 모델 동기화"}</h2>${L.key === "modelCheck" ? modelCheckResult() : modelSyncResult()}<div class="row end"><button data-close data-focus>닫기</button></div>`;
-    else if (L.kind === "confirm") body = `<p style="margin:0;white-space:pre-line">${esc(L.text)}</p><div class="row end"><button id="confirm-cancel" data-close>취소</button><button id="confirm-ok" class="${L.danger ? "danger" : "primary"}" data-focus>${esc(L.ok)}</button></div>`;
+    else if (L.kind === "history") body = `<h2>${tx("org.history_title")}</h2>${S.org && S.org.history.length ? "<ul>" + S.org.history.map((h) => `<li>${esc(h)}</li>`).join("") + "</ul>" : `<p class="muted">${tx("common.none")}</p>`}<div class="row end"><button data-close data-focus>${tx("common.close")}</button></div>`;
+    else if (L.kind === "models") body = `<h2>${L.key === "modelCheck" ? tr("models.check.title") : tr("models.sync.title")}</h2>${L.key === "modelCheck" ? modelCheckResult() : modelSyncResult()}<div class="row end"><button data-close data-focus>${tx("common.close")}</button></div>`;
+    else if (L.kind === "confirm") body = `<p style="margin:0;white-space:pre-line">${esc(L.text)}</p><div class="row end"><button id="confirm-cancel" data-close>${tx("common.cancel")}</button><button id="confirm-ok" class="${L.danger ? "danger" : "primary"}" data-focus>${esc(L.ok)}</button></div>`;
     return `<div class="backdrop${enter}"><div class="dialog${L.kind === "confirm" && L.danger ? " danger" : ""}${L.kind === "start" ? " wide" : ""}" role="dialog" aria-modal="true" data-keep-scroll="dialog:${L.kind}">${body}</div></div>`;
   }
   function startDialog() {
     const o = S.overview; if (!o) return "";
-    const providers = o.config.models.providers.map((p) => `${p.name} ${p.available ? "사용 가능" : "사용 불가"}`).join(", ");
-    const info = `Management 모델 ${o.config.models.management_model} · 전략 ${o.config.models.strategy}\n예산 ${usd(o.config.workflow.budget_usd)}\n프로바이더 ${providers}`;
+    const providers = o.config.models.providers.map((p) => `${p.name} ${p.available ? tr("models.available") : tr("models.unavailable")}`).join(", ");
+    const info = tr("runs.new_tip", { model: o.config.models.management_model, strategy: o.config.models.strategy, budget: usd(o.config.workflow.budget_usd), providers });
     // The base branch is chosen among the branches of the repository; nothing can be started until they are read,
     // or while a problem (a repository without a commit) keeps every run from starting.
     const n = S.newRun, branches = n ? n.branches : [], base = branches.includes(S.base) ? S.base : n && n.base_branch;
     const blocked = !n || !!n.problem || !branches.length;
-    return `<h2><span class="tip"${tip(info)}>새 run</span></h2>${n && n.problem ? problemBar(n.problem) : ""}<form id="start-form" class="row">
-        ${mdInput("start-instruction", "지시사항", "start-instruction", "data-focus")}
-        <label><span class="tip"${tip("작업의 출발점이 되는 브랜치입니다.")}>기준 브랜치</span>
+    return `<h2><span class="tip"${tip(info)}>${tx("runs.new")}</span></h2>${n && n.problem ? problemBar(n.problem) : ""}<form id="start-form" class="row">
+        ${mdInput("start-instruction", tr("run.tabs.instruction"), "start-instruction", "data-focus")}
+        <label><span class="tip"${tip(tr("runs.base_tip"))}>${tx("runs.base")}</span>
           <select id="start-base">${branches.map((b) => `<option${b === base ? " selected" : ""}>${esc(b)}</option>`).join("")}</select></label><span class="grow"></span>
-        <button type="button" data-close>취소</button><button class="primary" type="submit"${blocked ? " disabled" : ""}>run 시작</button></form>`;
+        <button type="button" data-close>${tx("common.cancel")}</button><button class="primary" type="submit"${blocked ? " disabled" : ""}>${tx("runs.start")}</button></form>`;
   }
   async function loadNewRun() {
     try { S.newRun = await api("/api/new-run"); } catch (e) { S.error = e.message; }
@@ -987,8 +1058,16 @@
   // `message` turns the answer into the notice; by default the action's label and the server's result.
   async function act(label, fn, message) {
     S.notice = null; S.error = null;
-    try { const r = await fn(); notify((message && message(r)) || `${label}: ${r.result || "완료"}`); await load(); }
-    catch (e) { S.error = `${label} 실패: ${e.message}`; render(); }
+    try { const r = await fn(); notify((message && message(r)) || `${label}: ${r.result || tr("common.done")}`); await load(); }
+    catch (e) { S.error = tr("actions.failed", { label, error: e.message }); render(); }
+  }
+
+  // The texts of the new language are read (by load) before the change is reported, so the report is in it too.
+  async function changeLanguage(language) {
+    S.notice = null; S.error = null;
+    try { const r = await api("/api/app/language", { language }); await load(); notify(`${tr(LANGUAGE_LABEL)}: ${r.result}`); }
+    catch (e) { S.error = e.message; }
+    render();
   }
 
   // A remedy of a diagnosed problem. One that leads to a settings screen opens it. One the application carries out
@@ -1012,24 +1091,46 @@
     await load();
   }
 
+  // Hide, show again or delete the picked runs, one request for each run. A run that could not be handled does
+  // not stop the others: how many were left and why is reported once all were tried.
+  async function bulk(kind) {
+    const runs = pickedRuns(), keys = BULK[kind];
+    if (!runs.length || S.bulk) return;
+    if (kind === "delete" && !(await ask(tr("runs.delete.confirm", { count: runs.length }), tr(keys.label), true))) return;
+    const reasons = [];
+    let failed = 0;
+    S.bulk = { kind, done: 0, total: runs.length }; S.error = null; S.notice = null; render();
+    for (const run of runs) {
+      try {
+        await api("/api/runs/" + encodeURIComponent(run) + "/" + kind, {});
+        if (kind === "delete" && S.run === run) { S.detail = null; location.hash = "#/runs"; }  // the run on display is gone
+      } catch (e) { failed += 1; if (!reasons.includes(e.message)) reasons.push(e.message); }
+      S.bulk.done += 1; render();
+    }
+    S.bulk = null; S.picking = false; S.picked = {};
+    if (runs.length > failed) notify(tr(keys.done, { count: runs.length - failed }));
+    await load();
+    if (failed) { S.error = `${tr(keys.failed, { count: failed })} ${reasons.join(" ")}`; render(); }  // after load(), which clears the error
+  }
+
   function openProject(path) {
-    act("프로젝트 열기", async () => {
+    act(tr("project.open_title"), async () => {
       const r = await api("/api/app/project", { path });
       S.browse = null; S.layer = null; delete S.drafts["app-project-path"];
       dropEdits();  // pending settings edits were for the previous project's file
       return r;
-    }, (r) => r.created && r.created.length ? `${r.created.join(", ")}을(를) 새로 만들었습니다.` : "");
+    }, (r) => r.created && r.created.length ? tr("project.created", { files: r.created.join(", ") }) : "");
   }
   async function pickFolder() {
     if (S.app.native_dialog) {
       try { const r = await api("/api/app/pick-folder", {}); if (r.path) { S.drafts["app-project-path"] = r.path; openProject(r.path); } }
-      catch (e) { S.error = `폴더 선택 실패: ${e.message}`; render(); }
+      catch (e) { S.error = tr("project.pick_failed", { error: e.message }); render(); }
     } else if (S.browse) { S.browse = null; render(); }
     else browse($("#app-project-path").value.trim() || "");
   }
   async function browse(path) {
     try { S.browse = await api("/api/app/browse?path=" + encodeURIComponent(path || "")); S.error = null; }
-    catch (e) { S.error = `폴더 탐색 실패: ${e.message}`; }
+    catch (e) { S.error = tr("project.browse_failed", { error: e.message }); }
     render();
   }
 
@@ -1037,7 +1138,7 @@
   async function modelAction(key, label, request) {
     S.notice = null; S.error = null; S[key] = null; S.modelBusy = key; render();
     try { const r = await request(); if (S.route === "models") { S[key] = r; S.layer = { kind: "models", key }; S.fresh = true; } }
-    catch (e) { S.error = `${label} 실패: ${e.message}`; }
+    catch (e) { S.error = tr("actions.failed", { label, error: e.message }); }
     S.modelBusy = false; render();
   }
 
@@ -1053,8 +1154,8 @@
   }
   function addProvider() {
     const name = $("#prov-new-name").value.trim(), kind = $("#prov-new-kind").value;
-    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = "프로바이더 이름은 영문 소문자로 시작하고 영문 소문자, 숫자, -, _만 사용할 수 있습니다."; render(); return; }
-    if (Object.hasOwn(providers(), name)) { S.error = "같은 이름의 프로바이더가 이미 있습니다. 다른 이름을 입력하세요."; render(); return; }
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { S.error = tr("settings.providers.bad_name"); render(); return; }
+    if (Object.hasOwn(providers(), name)) { S.error = tr("settings.providers.duplicate"); render(); return; }
     // a kind that runs a logged-in CLI reads no API key: the server names those kinds (login_kinds)
     providers()[name] = { kind, api_key_env: providersField().login_kinds.includes(kind) ? null : name.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY", base_url: null, cli_path: null,
                           max_tokens_param: kind === "openai_compat" ? "max_tokens" : "max_completion_tokens" };
@@ -1065,11 +1166,11 @@
     for (const [path, v] of Object.entries(S.edits)) setPath(cfg, path, v);
     if (S.provEdits) cfg.models.providers = S.provEdits;
     S.fieldErrors = {};
-    act("설정 저장", async () => { try {
+    act(tr("actions.save_settings"), async () => { try {
         let r;
         try { r = await api("/api/settings", { config: cfg }); }
         catch (e) {  // the file on disk is unreadable: the form shows defaults, so replacing it needs an explicit yes
-          if (e.status !== 409 || !(await ask(`${e.message}\n\n저장하면 파일 전체가 이 화면의 값으로 바뀝니다. 저장합니까?`, "바꾸기", true))) throw e;
+          if (e.status !== 409 || !(await ask(tr("settings.overwrite_confirm", { error: e.message }), tr("settings.overwrite"), true))) throw e;
           r = await api("/api/settings", { config: cfg, overwrite: true });
         }
         S.edits = {}; S.provEdits = null; return r; }
@@ -1081,25 +1182,28 @@
   const CLICK = {
     "hdr-project": () => openLayer({ kind: "project" }),
     "rt-state": () => { if (S.layer && S.layer.kind === "runtime") closeLayer(); else { openLayer({ kind: "runtime" }); load(); } },
-    "rt-start": () => { S.afterStart = true; act("런타임 시작", () => api("/api/app/runtime/start", { mode: $("#rt-mode").value })); },
-    "rt-stop": () => act("런타임 중지", () => api("/api/app/runtime/stop", {})),
-    "rt-restart": () => act("런타임 재시작", () => api("/api/app/runtime/restart", {})),
+    "rt-start": () => { S.afterStart = true; act(tr("actions.start_runtime"), () => api("/api/app/runtime/start", { mode: $("#rt-mode").value })); },
+    "rt-stop": () => act(tr("actions.stop_runtime"), () => api("/api/app/runtime/stop", {})),
+    "rt-restart": () => act(tr("actions.restart_runtime"), () => api("/api/app/runtime/restart", {})),
     "app-pick": pickFolder,
     "browse-up": () => browse(S.browse.parent),
     "browse-choose": () => openProject(S.browse.path),
     // opens on the write tab, with the branches the repository has now
     "runs-new": () => { delete S.md["start-instruction"]; S.newRun = null; S.base = null; openLayer({ kind: "start" }); loadNewRun(); },
+    "runs-pick": () => { S.picking = true; S.picked = {}; render(); },
+    "runs-pick-end": () => { S.picking = false; S.picked = {}; render(); },
+    "runs-pick-all": () => { const rows = listed().rows, all = pickedRuns().length === rows.length; S.picked = {}; if (!all) rows.forEach((r) => { S.picked[r.run] = true; }); render(); },
     "org-history": () => openLayer({ kind: "history" }),
-    "models-check": () => modelAction("modelCheck", "모델 배정 점검", () => api("/api/models/check")),
+    "models-check": () => modelAction("modelCheck", tr("models.check.title"), () => api("/api/models/check")),
     "models-sync": async () => {
-      if (!(await ask("카탈로그에 없는 모델이 있으면 운영자 카탈로그 파일을 다시 기록하며, 파일의 주석은 유지되지 않습니다. 계속합니까?", "동기화"))) return;
-      modelAction("modelSync", "프로바이더 모델 동기화", () => api("/api/models/sync", {}));
+      if (!(await ask(tr("models.sync.confirm"), tr("models.sync.ok")))) return;
+      modelAction("modelSync", tr("models.sync.title"), () => api("/api/models/sync", {}));
     },
     "confirm-ok": () => { const L = S.layer; S.layer = null; render(); L.resolve(true); },
     "settings-save": saveSettings,
     "settings-reset": () => { dropEdits(); render(); },
     "prov-add": addProvider,
-    "secrets-reset": async () => { if (await ask("읽을 수 없는 비밀값 파일을 옮기고 빈 저장소로 계속합니까?", "치우기", true)) act("깨진 파일 치우기", () => api("/api/secrets", { reset: true })); },
+    "secrets-reset": async () => { if (await ask(tr("secrets.discard_confirm"), tr("secrets.discard_ok"), true)) act(tr("secrets.discard"), () => api("/api/secrets", { reset: true })); },
   };
   const CLICK_BY = [
     ["[data-close]", () => closeLayer()],
@@ -1109,18 +1213,20 @@
     ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); }],
     ["[data-md-tab]", (el) => mdTab(el.closest(".md"), el.dataset.mdTab)],
     ["[data-refresh]", () => { S.refresh = true; load(); }],
+    ["[data-list]", (el) => { S.listTab = el.dataset.list; S.picked = {}; render(); }],
+    ["[data-bulk]", (el) => bulk(el.dataset.bulk)],
     // Actions target the run the panel was rendered for (data-run), never whatever S.run is at click time.
     ["[data-action]", async (el) => {
       const a = el.dataset.action, run = el.dataset.run;
-      if (a === "cancel" && !(await ask(`run ${run}을(를) 취소합니까?`, "run 취소", true))) return;
-      act(a === "cancel" ? "취소" : "재전달", () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, el.dataset.message ? { message_id: el.dataset.message } : {}));
+      if (a === "cancel" && !(await ask(tr("run.cancel_confirm", { run }), tr("run.cancel"), true))) return;
+      act(a === "cancel" ? tr("common.cancel") : tr("run.redeliver"), () => api("/api/runs/" + encodeURIComponent(run) + "/" + a, el.dataset.message ? { message_id: el.dataset.message } : {}));
     }],
     ["[data-fix]", (el) => fix(el.dataset.fix, el.dataset.code, el.dataset.run)],
     ["[data-prov-del]", (el) => { delete providers()[el.dataset.provDel]; render(); }],
     ["[data-secret-save]", (el) => { const name = el.dataset.secretSave, value = ($("#sec-" + name) || {}).value || "";
-      act(`${name} 저장`, async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }],
+      act(tr("actions.save_secret", { name }), async () => { const r = await api("/api/secrets", { name, value }); delete S.secretEdits[name]; return r; }); }],
     ["[data-secret-del]", async (el) => { const name = el.dataset.secretDel;
-      if (await ask(`${name}의 저장된 값을 삭제합니까?`, "삭제", true)) act(`${name} 삭제`, () => api("/api/secrets", { name, delete: true })); }],
+      if (await ask(tr("secrets.delete_confirm", { name }), tr("common.delete"), true)) act(tr("actions.delete_secret", { name }), () => api("/api/secrets", { name, delete: true })); }],
   ];
   document.addEventListener("click", (ev) => {
     const t = ev.target;
@@ -1141,6 +1247,8 @@
     else if (el.id === "auto") S.auto = el.checked;
     else if (el.id === "type-filter") { S.typeFilter = el.value; render(); }
     else if (el.id === "start-base") S.base = el.value;
+    else if (el.matches("[data-pick]")) { S.picked[el.dataset.pick] = el.checked; render(); }
+    else if (el.id === "app-language") changeLanguage(el.value);
     else if (el.matches("[data-path]") && choice(el)) onField(el);
     else if (el.matches("select[data-prov]")) onProvider(el);
   });
@@ -1158,10 +1266,10 @@
     ev.preventDefault();
     const f = ev.target;
     if (f.id === "open-form") openProject($("#app-project-path").value.trim());
-    else if (f.id === "start-form") act("run 시작", async () => {
+    else if (f.id === "start-form") act(tr("runs.start"), async () => {
       const r = await api("/api/runs", { base_branch: $("#start-base").value, instruction: $("#start-instruction").value });
       delete S.drafts["start-instruction"]; delete S.md["start-instruction"]; S.layer = null; location.hash = "#/runs/" + encodeURIComponent(r.run); return r; });
-    else if (f.id === "answer-form") act("답변", async () => {
+    else if (f.id === "answer-form") act(tr("run.answer"), async () => {
       const r = await api("/api/runs/" + encodeURIComponent(f.dataset.run) + "/answer", { text: $("#answer-text").value, budget_usd: $("#answer-budget").value || null, question_id: f.dataset.question });
       delete S.drafts[f.dataset.draft + "|answer-text"]; delete S.drafts[f.dataset.draft + "|answer-budget"]; delete S.md[f.dataset.draft + "|answer-text"]; return r; });
   });
