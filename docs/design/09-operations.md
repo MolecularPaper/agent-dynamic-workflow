@@ -636,13 +636,16 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - Windows·macOS 빌드와 pywebview 창은 이 변경 뒤에 실행하지 않았다.
   실제 LLM 호출과 Discord 연결도 실행하지 않았다.
 
-### 검증(빌드 타입, Linux x86_64, 2026-12-26)
+### 검증(빌드 타입, 2026-12-26)
 
 - 2026-12-26에 Linux x86_64에서 워크플로의 빌드, 스모크 테스트, 패키징 단계와 같은 명령으로 두 빌드 타입을 빌드했다.
   환경은 Python 3.12.3, PyInstaller 6.22.3, `debugpy` 1.8.23이다.
 - 실행 파일의 크기는 Release 37,578,176 B, Debug 39,687,496 B다.
 - Debug 파일에 디버거 클라이언트로 연결하여 중단점 정지, 변수 조회, 식 계산을 확인했고, Release 파일이 `--debug-port` 옵션을 거부하는 것을 확인했다.
-- VS Code에서의 연결과 Windows, macOS에서의 Debug 빌드는 확인하지 않았다.
+- 작업 브랜치에서 워크플로를 빌드 타입마다 한 번 실행하여 job 4개의 빌드, 스모크 테스트, 아티팩트 업로드가 모두 성공한 것을 확인했다(Release run 51897270972, Debug run 51897279449, 커밋 `65c61f3`, 출처: 해당 run의 job 로그).
+  job 4개는 `windows-latest`, `macos-latest`, `ubuntu-22.04`, `ubuntu-22.04-arm`이다.
+  `/api/app/status`의 `debug` 값이 Release 파일에서 `false`, Debug 파일에서 `true`인 것을 확인했다.
+- VS Code에서의 연결과, Windows·macOS·ARM64의 Debug 파일이 중단점에서 정지하는지는 확인하지 않았다.
 
 ### 검증하지 못한 항목과 제약
 
@@ -654,7 +657,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다.
   빌드 타입은 같은 응답의 `debug` 값으로 확인하며, Debug 파일은 `--debug-port`를 지정하여 실행한다.
   Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다.
-  이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
+  Windows·macOS 파일의 빌드와 스모크 테스트가 성공하는 것은 이 워크플로의 실행 결과로 확인했다(run 51897270972, 2026-12-26).
 - Linux 실행 파일은 x64와 ARM64 두 아키텍처로 빌드한다(사용자 요청, 2026-12-23).
   실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
   이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
@@ -670,7 +673,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
   버전을 올릴 때 `run-name`의 버전도 함께 변경한다(CLAUDE.md '버전 번호').
-  실행 목록에 제목이 이 형식으로 표시되는지는 이 변경 뒤의 첫 실행에서 확인해야 한다.
+  작업 브랜치에서 실행하여 실행 목록에 제목이 `build-feat/desktop-build-type-Release-0.6.0-14`로 표시되는 것을 확인했다(run 51897270972, 2026-12-26).
 - Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다.
   워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`와 `ubuntu-22.04-arm`(두 이미지 모두 glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
   두 아키텍처의 glibc 기준이 같도록 같은 Ubuntu 버전의 이미지를 사용하며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release`가 이를 검사한다.
