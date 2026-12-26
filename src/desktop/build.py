@@ -2,11 +2,20 @@
 
     uv sync --extra desktop --extra build --extra claude-code
     uv run python -m src.desktop.build                # dist/adw-desktop (or adw-desktop.exe)
+    uv sync --extra desktop --extra build --extra claude-code --extra debug
+    uv run python -m src.desktop.build --build-type Debug
 
 The file contains the Python interpreter, ADW and its dependencies (discord.py, aiohttp, the LLM SDKs)
 and, when the ``desktop`` extra is installed, pywebview; the user installs nothing else. PyInstaller
 builds for the operating system it runs on, so a Windows file is built on Windows and a macOS file on
 macOS (a Linux build opens the system browser unless the GTK or Qt Python bindings exist on the machine).
+
+Build types (``--build-type``):
+
+- ``Release`` (default) is the file for users. Its bytecode is optimized (``python -O``: no ``assert`` statements
+  and no ``if __debug__:`` blocks) and it contains no debugger.
+- ``Debug`` is the file for finding a defect. Its bytecode is not optimized, it keeps the console window, and it
+  contains debugpy: ``adw-desktop --debug-port <port>`` lets a debugger attach (``src/desktop/debugger.py``).
 
 Optional providers are frozen only when their package is installed in the build environment: the
 ``claude_code`` provider needs ``claude-agent-sdk`` (the ``claude-code`` extra) and the Gemini provider
@@ -17,8 +26,8 @@ turns the note into a failure (the release workflow requires ``claude_agent_sdk`
 ``claude`` CLI (``claude_agent_sdk/_bundled``, about 230 MB) is not packaged: the provider runs the
 ``claude`` CLI installed on the machine, exactly like a source installation.
 
-Options: ``--windowed`` (Windows/macOS: no console window; default when pywebview is importable),
-``--console`` (keep the console), ``--name``, ``--require``.
+Options: ``--build-type``, ``--windowed`` (Windows/macOS: no console window; default of a Release build when
+pywebview is importable), ``--console`` (keep the console), ``--name``, ``--require``.
 """
 
 from __future__ import annotations
@@ -43,10 +52,24 @@ _ENTRY_SCRIPT = Path(__file__).with_name("__main__.py")
 # imports; the exclusion keeps `--collect-submodules`, which collects this module too, from freezing it.
 _EXCLUDED_MODULES = ("tkinter", "PyInstaller")
 
+RELEASE = "Release"
+DEBUG = "Debug"
+BUILD_TYPES = (RELEASE, DEBUG)
+# PyInstaller's --optimize. Level 2 would also remove the docstrings, which a dependency may read at runtime.
+_OPTIMIZE_LEVEL = {RELEASE: "1", DEBUG: "0"}
+_DEBUGGER = "debugpy"
+# left out of a Release executable: the debugger and the only module that imports it
+_DEBUG_ONLY_MODULES = (_DEBUGGER, f"{_PACKAGE}.desktop.debugger")
+# Standard library modules the debugger imports. PyInstaller does not find them itself: debugpy loads its own copy
+# of pydevd from data files, whose imports are not analysed.
+_DEBUGGER_IMPORTS = ("code", "trace", "xml.dom.minidom", "xmlrpc.server")
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", default="adw-desktop")
+    parser.add_argument("--build-type", choices=BUILD_TYPES, default=RELEASE,
+                        help="Release: optimized, for users (default); Debug: with a debugger and a console window")
     parser.add_argument("--windowed", action="store_true", help="no console window (Windows/macOS)")
     parser.add_argument("--console", action="store_true", help="keep the console window even with pywebview")
     parser.add_argument("--dist", default=str(_ROOT / "dist"))
@@ -58,9 +81,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def plan(args: argparse.Namespace, *, platform: str = sys.platform,
          find_spec: FindSpec = importlib.util.find_spec) -> tuple[list[str], list[str], list[str]]:
     """The PyInstaller command line, the notes about optional packages the executable will not contain, and
-    the required modules among them (``--require``) that are missing."""
+    the required modules (``--require``, and the debugger of a Debug build) that are missing."""
+    debug = args.build_type == DEBUG
     has_webview = installed("webview", find_spec)
-    windowed = (args.windowed or has_webview) and not args.console and platform in ("win32", "darwin")
+    windowed = ((args.windowed or (has_webview and not debug)) and not args.console
+                and platform in ("win32", "darwin"))
     cmd = [
         str(_ENTRY_SCRIPT),
         "--name", args.name, "--onefile", "--noconfirm", "--clean",
@@ -72,11 +97,17 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
         # (resources/*.yaml, dashboard.html, agents/prompts/*.md, locales/*.json)
         "--collect-submodules", _PACKAGE,
         "--collect-data", _PACKAGE,
+        "--optimize", _OPTIMIZE_LEVEL[args.build_type],
     ]
-    for module in _EXCLUDED_MODULES:
+    for module in _EXCLUDED_MODULES if debug else _EXCLUDED_MODULES + _DEBUG_ONLY_MODULES:
         cmd += ["--exclude-module", module]
+    if debug:
+        cmd += ["--collect-all", _DEBUGGER]
+        for module in _DEBUGGER_IMPORTS:
+            cmd += ["--hidden-import", module]
     if has_webview:
         cmd += ["--collect-all", "webview"]
+    required = [*args.require, _DEBUGGER] if debug else args.require
     notes, missing = [], []
     for module, extra, kind in OPTIONAL_SDKS:
         if installed(module, find_spec):
@@ -87,9 +118,9 @@ def plan(args: argparse.Namespace, *, platform: str = sys.platform,
         notes.append(f"note: {module} is not installed, so the executable will not support "
                      f"models.providers.<name>.kind: {kind}; install the '{extra}' extra "
                      f"(uv sync --extra {extra}) to include it")
-        if module in args.require:
+        if module in required:
             missing.append(module)
-    for module in args.require:
+    for module in required:
         if module not in {m for m, _, _ in OPTIONAL_SDKS} and not installed(module, find_spec):
             missing.append(module)
     if windowed:
@@ -103,7 +134,7 @@ def main(argv: list[str] | None = None, *, find_spec: FindSpec = importlib.util.
     for note in notes:
         print(note, file=sys.stderr, flush=True)
     if missing:
-        print(f"required module(s) not installed: {', '.join(missing)} (--require)", file=sys.stderr)
+        print(f"required module(s) not installed: {', '.join(missing)}", file=sys.stderr)
         return 2
 
     try:
