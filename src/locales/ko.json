@@ -51,6 +51,7 @@
       "provider_timeout": "{{seconds}}초 안에 응답하지 않았습니다",
       "preview_text": "미리보기할 내용(text)은 문자열이어야 합니다.",
       "bad_git_ref": "git 참조의 형식이 올바르지 않습니다. 브랜치 이름, 태그 이름 또는 커밋 해시를 입력하세요.",
+      "bad_query_number": "{{name}} 값은 {{minimum}} 이상의 정수로 입력하세요.",
       "no_project": "열려 있는 프로젝트가 없습니다. 프로젝트 폴더를 먼저 여세요.",
       "config_unreadable": "현재 설정 파일을 읽을 수 없습니다. {{reason}}",
       "secret_name_unused": "설정에서 사용하지 않는 변수 이름이어서 저장할 수 없습니다. 저장할 수 있는 이름: {{names}}.",
