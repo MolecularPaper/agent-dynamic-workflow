@@ -295,6 +295,7 @@
   };
   const PAGE_SIZES = [10, 20, 50, 100];  // messages on a page of the message tab
   const TAB_COUNT_MAX = 99;  // from this many messages on, the title of the message tab says 99+
+  const SEARCH_DELAY_MS = 250;  // how long the typing must rest before the messages are searched
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
   const ORIGINAL_CHARS = 600;  // characters of an error's own text shown in a tooltip
@@ -468,6 +469,13 @@
     S.page = page;
     try { await loadMessages(); } catch (e) { S.error = e.message; }
     render();
+  }
+  // One request for a text and not one per character. The run may have been left while the typing rested.
+  let searchTimer = null;
+  function searchMessages(text) {
+    S.search = text; S.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if (S.run) showPage(1); }, SEARCH_DELAY_MS);
   }
   const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
   // The check and the sync describe the runtime that answered them: they go with the screen and with that runtime.
@@ -1306,7 +1314,7 @@
     const el = ev.target;
     if (el.matches(DRAFTABLE)) S.drafts[draftKey(el)] = el.value;
     if (el.matches(".md textarea")) fit(el);
-    if (el.id === "search") { S.search = el.value; showPage(1); }
+    if (el.id === "search") searchMessages(el.value);
     else if (el.id === "settings-search") { S.query = el.value; render(); }
     else if (el.matches("[data-path]") && !choice(el)) onField(el);
     else if (el.matches("input[data-prov]")) onProvider(el);
