@@ -89,7 +89,7 @@ Discord 서버 ──(gateway 수신 / webhook 게시)── ADW Runtime
 | 프로젝트 초기화·비밀값 | `src/project.py`(`init_project`: 데스크톱 프로그램이 프로젝트를 열 때 설정 파일과 레지스트리를 생성), `src/secrets.py`(`$ADW_HOME/secrets.yaml`, 저장한 값을 환경 변수로 내보낸 뒤 설정을 읽는 `load_config`) |
 | 패키지 리소스 | `src/resources/` (`__init__.py`: 패키지에 포함된 파일을 읽는 `packaged_text`와 파일 이름 상수, `adw.example.yaml`, `models.yaml`, `dashboard.html`) |
 | 관리자 대시보드 | `src/dashboard/` (`data.py`: 읽기 모델, `server.py`: 수명주기와 라우트 표, `context.py`: 요청 검사와 라우트 묶음이 공유하는 상태, `guard.py`: 요청 검사, `jsonapi.py`: JSON 본문 파싱과 오류 응답, `run_list.py`: run 목록 캐시, `hidden_runs.py`: 숨긴 run의 목록, 라우트 묶음 `routes_pages.py`(페이지, 문구 파일 제공, 조회, Markdown 미리보기, '새 run' 팝업의 선택 항목)·`routes_models.py`(모델 카탈로그, 모델 배정 점검, 프로바이더 모델 동기화)·`routes_actions.py`(run 조치와 run 목록 관리(숨기기, 숨기기 해제, 삭제))·`routes_settings.py`(설정과 비밀값)·`routes_app.py`(데스크톱 프로그램의 프로젝트 열기, 런타임 조작, 조치 실행, 화면 언어 변경), `settings.py`: 스키마 기반 설정 폼·검증·저장), 페이지 `src/resources/dashboard.html` |
-| 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점(`adw-desktop` 명령과 실행 옵션), `controller.py`: 프로젝트·런타임 제어와 문제 목록, `remedies.py`: 운영자가 선택한 조치의 실행, `system_locale.py`: 화면 언어를 선택한 적이 없을 때 사용하는 컴퓨터의 로케일 조회, `console.py`: Windows에서 하위 프로세스의 콘솔 창 숨김, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
+| 데스크톱 프로그램 | `src/desktop/` (`app.py`: 진입점(`adw-desktop` 명령과 실행 옵션), `controller.py`: 프로젝트·런타임 제어와 문제 목록, `remedies.py`: 운영자가 선택한 조치의 실행, `system_locale.py`: 화면 언어를 선택한 적이 없을 때 사용하는 컴퓨터의 로케일 조회, `console.py`: Windows에서 하위 프로세스의 콘솔 창 숨김, `debugger.py`: `--debug-port`로 지정한 포트에서 디버거 연결 수신, `build.py`: 단일 실행 파일 빌드, `__main__.py`: 실행 파일의 진입 스크립트) |
 | 테스트 | `tests/unit/`, `tests/integration/`, `tests/browser/`(headless Chromium) |
 
 ## 6. 확장 지점
