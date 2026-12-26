@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/desktop-build.yml"
 # GitHub names the arm64 runner of an Ubuntu release after the x64 one: ubuntu-22.04 and ubuntu-22.04-arm
 ARM64_RUNNER_SUFFIX = "-arm"
+# the workflow's expression for the build type of a run
+BUILD_TYPE = "${{ inputs.build_type || 'Release' }}"
 
 
 def _nothing(_name: str) -> None:
@@ -68,6 +70,31 @@ def test_plan_collects_an_installed_sdk_as_modules_only():
     assert "claude_agent_sdk" not in _collected(cmd, "--collect-all") + _collected(cmd, "--collect-data")
     assert len(notes) == 1 and "google.genai" in notes[0]  # only the genuinely absent package
     assert missing == []
+
+
+def test_a_release_build_is_optimized_and_leaves_the_debugger_out():
+    cmd, _, missing = build.plan(build.parse_args([]), platform="win32", find_spec=_everything)
+    assert build.parse_args([]).build_type == build.RELEASE  # the default: a file for users
+    assert _collected(cmd, "--optimize") == ["1"] and "--windowed" in cmd
+    # excluded by name: the debugger may be installed on the build machine (the dev extra has it)
+    assert {"debugpy", "src.desktop.debugger"} <= set(_collected(cmd, "--exclude-module"))
+    assert "debugpy" not in _collected(cmd, "--collect-all")
+    assert missing == []
+
+
+def test_a_debug_build_carries_the_debugger_and_keeps_the_console():
+    args = build.parse_args(["--build-type", build.DEBUG])
+    cmd, _, missing = build.plan(args, platform="win32", find_spec=_everything)
+    assert _collected(cmd, "--optimize") == ["0"] and "--windowed" not in cmd
+    assert "debugpy" in _collected(cmd, "--collect-all")
+    assert not {"debugpy", "src.desktop.debugger"} & set(_collected(cmd, "--exclude-module"))
+    assert {"code", "xmlrpc.server"} <= set(_collected(cmd, "--hidden-import"))
+    assert missing == []
+
+
+def test_a_debug_build_without_the_debugger_fails(capsys):
+    assert build.main(["--build-type", build.DEBUG], find_spec=_nothing) == 2
+    assert "required module(s) not installed: debugpy" in capsys.readouterr().err
 
 
 def test_require_fails_the_build_before_pyinstaller_runs(capsys):
@@ -166,6 +193,22 @@ def test_release_workflow_installs_requires_and_smoke_tests_the_claude_code_sdk(
         assert "||" in failure_branch and "cat app.log" in failure_branch and "exit 1" in failure_branch
 
 
+def test_the_workflow_offers_the_build_types_of_the_build_script():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # YAML 1.1 reads the key `on` as true
+    choice = workflow[True]["workflow_dispatch"]["inputs"]["build_type"]
+    assert choice["type"] == "choice" and tuple(choice["options"]) == build.BUILD_TYPES
+    assert choice["default"] == build.RELEASE
+    job = workflow["jobs"]["build"]
+    assert job["env"]["BUILD_TYPE"] == BUILD_TYPE  # a tag push has no inputs and builds Release
+    assert BUILD_TYPE in workflow["concurrency"]["group"]
+    runs = [step["run"] for step in job["steps"] if isinstance(step.get("run"), str)]
+    assert [run for run in runs if "src.desktop.build --build-type ${{ env.BUILD_TYPE }}" in run]
+    assert [run for run in runs if run.startswith("uv sync") and "'Debug' && '--extra debug'" in run]
+    # the built file itself reports whether it is a Debug build
+    assert [run for run in runs if "/api/app/status" in run and '"debug\\": *$debug' in run]
+
+
 def test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release():
     # the executable carries the interpreter of the build machine, so each architecture needs its own runner;
     # a bundle also links the build machine's glibc, so both must build on the same Ubuntu release or the
@@ -180,16 +223,20 @@ def test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release()
 
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None,
                     reason="the package step is a bash script that calls tar")
-@pytest.mark.parametrize(("runner_os", "runner_arch", "packaged"), [
-    ("Linux", "X64", "adw-desktop-linux.tar.gz"),  # the name the builds before the arm64 leg used
-    ("Linux", "ARM64", "adw-desktop-linux-arm64.tar.gz"),
-    ("macOS", "ARM64", "adw-desktop-macos.tar.gz"),  # arm64 only: no second file to tell apart
-    ("Windows", "X64", "adw-desktop.exe"),
+@pytest.mark.parametrize(("runner_os", "runner_arch", "build_type", "packaged"), [
+    ("Linux", "X64", "Release", "adw-desktop-linux.tar.gz"),  # the name the builds before the arm64 leg used
+    ("Linux", "ARM64", "Release", "adw-desktop-linux-arm64.tar.gz"),
+    ("macOS", "ARM64", "Release", "adw-desktop-macos.tar.gz"),  # arm64 only: no second file to tell apart
+    ("Windows", "X64", "Release", "adw-desktop.exe"),
+    ("Linux", "X64", "Debug", "adw-desktop-linux-debug.tar.gz"),
+    ("Linux", "ARM64", "Debug", "adw-desktop-linux-arm64-debug.tar.gz"),
+    ("macOS", "ARM64", "Debug", "adw-desktop-macos-debug.tar.gz"),
+    ("Windows", "X64", "Debug", "adw-desktop-debug.exe"),
 ])
-def test_release_workflow_packages_the_linux_arm64_file_under_its_own_name(tmp_path, runner_os, runner_arch,
-                                                                           packaged):
-    """Both Linux legs upload a file from the same step: without the architecture in the name, the arm64 and
-    the x64 downloads would be two different files called adw-desktop-linux.tar.gz."""
+def test_the_workflow_names_a_file_after_its_architecture_and_build_type(tmp_path, runner_os, runner_arch,
+                                                                         build_type, packaged):
+    """Every leg uploads a file from the same step: without the architecture and the build type in the name, two
+    different downloads would be called adw-desktop-linux.tar.gz."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     scripts = [step["run"] for step in workflow["jobs"]["build"]["steps"] if step["name"].startswith("Package")]
     assert len(scripts) == 1
@@ -197,7 +244,7 @@ def test_release_workflow_packages_the_linux_arm64_file_under_its_own_name(tmp_p
     dist.mkdir()
     for built in ("adw-desktop", "adw-desktop.exe"):
         (dist / built).write_bytes(b"executable")
-    env = {**os.environ, "RUNNER_OS": runner_os, "RUNNER_ARCH": runner_arch}
+    env = {**os.environ, "RUNNER_OS": runner_os, "RUNNER_ARCH": runner_arch, "BUILD_TYPE": build_type}
     subprocess.run(["bash", "-c", scripts[0]], cwd=tmp_path, env=env, check=True, capture_output=True)
     assert [path.name for path in (tmp_path / "out").iterdir()] == [packaged]
 
@@ -207,4 +254,5 @@ def test_release_workflow_run_title_carries_the_project_version():
     # version: a version bump that leaves the workflow behind fails here instead of mislabelling the builds
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    assert workflow["run-name"] == f"{workflow['name']} v{version}"
+    assert workflow["run-name"] == ("build-${{ github.ref_name }}-" + BUILD_TYPE
+                                    + f"-{version}-${{{{ github.run_number }}}}")

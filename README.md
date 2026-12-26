@@ -123,3 +123,4 @@ uv run pytest tests/browser
 이미 설치된 Chromium을 쓰려면 `ADW_TEST_CHROMIUM=/path/to/chrome`을 지정한다.
 린트와 테스트를 실행하는 CI 워크플로는 없으므로 위 명령은 로컬에서 실행한다.
 `.github/workflows/desktop-build.yml`이 Windows·macOS·Linux(x64, ARM64) 실행 파일을 빌드한다(수동 실행 또는 `v*` 태그).
+수동으로 실행할 때는 빌드 타입을 사용자 배포용인 Release와 디버거를 포함하는 Debug 중에서 선택한다([운영 문서 8절](docs/design/09-operations.md)).

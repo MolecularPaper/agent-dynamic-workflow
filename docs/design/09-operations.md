@@ -25,6 +25,7 @@ uv sync --extra <name>       # 아래 표의 extra가 필요할 때
 | `claude-code` | `claude-agent-sdk` | Claude Code 로그인(구독)으로 Management를 실행할 때 필요하다(08 문서 5절). 단일 실행 파일에서 쓰려면 빌드 환경에도 설치해야 한다(8절). |
 | `desktop` | `pywebview` | 데스크톱 프로그램(`adw-desktop`)을 창으로 띄울 때 필요하다(없으면 시스템 브라우저를 사용한다). |
 | `build` | `pyinstaller` | 단일 실행 파일을 빌드할 때 필요하다(8절). |
+| `debug` | `debugpy` | 디버거를 연결하는 `--debug-port` 옵션과 Debug 빌드를 사용할 때 필요하다(8절). |
 | `dev` | pytest, ruff, pyright | 개발과 테스트에 필요하다. |
 | `browser` | playwright | 대시보드 페이지의 브라우저 테스트(`tests/browser`, 개발 전용)를 실행할 때 필요하다. |
 
@@ -484,7 +485,8 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 앱 컨트롤러 | `src/desktop/controller.py` | 프로젝트 선택(`git` 저장소 루트 검증, `.adw/config.yaml`·레지스트리가 없으면 `src/project.py::init_project`로 생성), 런타임 시작·중지·재시작(프로세스 안에서 `build_runtime`), 폴더 탐색, 상태 보고. 시작 전 점검과 로그인 점검에서 찾은 문제를 상태의 `runtime.problems`로 보고하고(시작을 막는 문제는 `blocking: true`), 운영자가 선택한 조치를 `Remedies`에 전달한다(`fix`). 마지막 프로젝트와 실행 방식은 `$ADW_HOME/desktop.json`에 남겨 다음 실행 때 자동으로 시작한다. 운영자가 선택한 화면 언어도 같은 파일에 저장하고(`change_language`), 선택한 언어가 없으면 컴퓨터의 로케일에서 선택한다(`src/desktop/system_locale.py`) |
 | 문제 점검과 조치 | `src/preflight.py`, `src/desktop/remedies.py`, `dashboard/routes_app.py`의 `/api/app/fix` | 런타임 시작을 막는 문제의 수집, Claude Code 로그인 점검, 운영자가 선택한 조치의 실행(`claude update`, Discord 봇의 Message Content Intent 켜기, 첫 커밋, 재전달, 안내 페이지 열기). 동작과 미검증 항목은 7절의 '문제 진단과 조치'에 있다 |
 | 열기 화면·상단 막대·설정 화면 | `src/resources/dashboard.html`, `dashboard/routes_app.py`의 `/api/app/*`, `dashboard/routes_settings.py`의 `/api/settings`, `/api/secrets` | 프로젝트를 열기 전의 열기 화면(프로젝트 폴더), 상단 막대(프로젝트 이름, 실행 방식, 시작/중지/재시작, 런타임 상태와 오류)와 설정 화면(설정 폼, API 키·토큰, 언어 선택). 런타임이 없는 동안 run·조직·모델 API는 409를 돌려주고 페이지는 이 세 화면을 메뉴에서 숨긴다 |
-| 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`, `locales/*.json`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 pywebview가 있으면 콘솔 창 없이(`--windowed`) 만든다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
+| 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`, `locales/*.json`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 `pywebview`가 있으면 Release 빌드만 콘솔 창 없이(`--windowed`) 빌드한다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
+| 디버거 | `src/desktop/debugger.py` | `--debug-port`로 지정한 포트에서 디버거 클라이언트(VS Code 등)의 연결을 받는다(`debugpy` 사용, `debug` extra 필요). 디버그 어댑터를 프로그램과 같은 프로세스에서 실행하는데, `debugpy`의 기본 방식은 `sys.executable`로 별도의 Python 프로세스를 실행하지만 실행 파일에서는 `sys.executable`이 `adw-desktop` 자신이기 때문이다. Release 빌드는 이 모듈과 `debugpy`를 제외한다. |
 | 하위 프로세스의 콘솔 창 | `src/desktop/console.py`의 `hide_child_consoles`(`app.py`의 `main`이 시작할 때 호출) | Windows에서 콘솔이 없는 프로그램이 콘솔 프로그램을 실행하면 그 프로그램의 콘솔 창이 새로 생기고 프로그램이 끝나면 닫힌다(출처: [subprocess, Hiding the window of a child process on Windows](https://docs.python.org/3/library/subprocess.html#subprocess-hide-window)). `--windowed`로 빌드한 실행 파일은 콘솔이 없어 `git`, `claude` CLI, `docker`, Worker의 명령을 실행할 때마다 창이 표시되므로, 시작할 때 `subprocess.Popen`의 `creationflags` 기본값에 `CREATE_NO_WINDOW`를 추가한다. 실행 지점마다 플래그를 전달하지 않는 이유는 `claude-agent-sdk`가 `claude` CLI를 직접 실행하고(`anyio.open_process`) 호출자의 플래그를 받지 않기 때문이다. asyncio와 anyio도 `subprocess.Popen`의 하위 클래스(`asyncio.windows_utils.Popen`)로 프로세스를 생성하므로 기본값 하나가 모든 실행 지점에 적용된다. Windows가 아닌 운영체제에서는 아무것도 변경하지 않는다 |
 
 ### 실행 방식
@@ -503,10 +505,54 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `--browser` | 창 대신 시스템 브라우저를 연다 |
 | `--no-open` | 브라우저를 열지 않고 주소만 출력한다. 창을 사용하지 않을 때(`--browser` 또는 창을 열 수 없는 환경) 적용된다 |
 | `--verbose`, `-v` | 표준 오류의 로그 수준을 WARNING에서 INFO로 낮춘다 |
+| `--debug-port <번호>` | 디버거의 연결을 받을 루프백 포트이며 0은 빈 포트다. 지정하지 않으면 디버거를 시작하지 않는다. Release 실행 파일에는 이 옵션이 없다. |
 
 첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 ID·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 상단 막대에서 런타임 시작(에이전트 실행 또는 관찰 전용).
 이후 실행부터는 마지막 프로젝트로 자동 시작한다.
 포트 8765가 사용 중이면 빈 포트를 고른다.
+
+### 빌드 타입
+
+실행 파일의 빌드 타입은 Release와 Debug 두 가지다(사용자 요청, 2026-12-26).
+빌드 스크립트에서는 `--build-type` 옵션으로 지정하고, 지정하지 않으면 Release로 빌드한다.
+워크플로를 수동으로 실행할 때는 실행 화면의 'Build type'에서 선택하며, `v*` 태그로 실행되는 워크플로는 Release로 빌드한다.
+
+| 구분 | Release | Debug |
+|---|---|---|
+| 용도 | 사용자에게 배포 | 버그 수정(중단점 추적, 변수 확인) |
+| 바이트코드 최적화(PyInstaller의 `--optimize`) | 수준 1(`assert` 문과 `if __debug__:` 블록 제거) | 수준 0(최적화 없음) |
+| 디버거(`debugpy`) | 제외 | 포함(빌드 환경에 `debug` extra 설치 필요) |
+| Windows와 macOS의 콘솔 창 | 없음 | 있음(로그와 오류 표시) |
+| `/api/app/status`의 `debug` | `false` | `true` |
+| 워크플로가 올리는 파일과 아티팩트의 이름 | 빌드 타입 표시 없음(예 `adw-desktop.exe`) | 끝에 `-debug` 추가(예 `adw-desktop-debug.exe`) |
+
+수준 1은 Python의 `-O` 옵션과 같은 최적화다(출처: [Python 명령줄 문서](https://docs.python.org/3/using/cmdline.html#cmdoption-O)).
+이 최적화는 기계어를 생성하지 않으며, 실행 속도의 차이는 측정하지 않았다.
+수준 2는 docstring도 제거한다.
+실행 중에 docstring을 읽는 라이브러리가 있을 수 있으므로 수준 2는 사용하지 않는다.
+
+### 디버거 연결
+
+1. 빌드한 커밋을 체크아웃한 저장소의 루트에서 `adw-desktop --debug-port 5678`을 실행한다.
+2. VS Code에서 그 저장소를 열고, 아래 설정을 `.vscode/launch.json`의 `configurations`에 추가한 뒤 디버깅을 시작한다(출처: [VS Code Python 디버깅 문서](https://code.visualstudio.com/docs/python/debugging)).
+
+   ```json
+   {
+     "name": "adw-desktop",
+     "type": "debugpy",
+     "request": "attach",
+     "connect": { "host": "127.0.0.1", "port": 5678 }
+   }
+   ```
+
+3. 소스 파일에 중단점을 지정하면 프로그램이 그 행에서 정지하고, 변수의 값을 확인할 수 있다.
+
+- 실행 파일의 코드에는 소스 파일의 경로가 저장소 루트 기준의 상대 경로로 기록되어 있다.
+  다른 폴더에서 실행하면 중단점에서 정지하지 않으며, 프로그램이 콘솔에 경고를 출력한다.
+- 디버거에 연결한 클라이언트는 프로그램 안에서 임의의 코드를 실행할 수 있으므로 `127.0.0.1`에서만 연결을 받는다.
+- 지정한 포트를 사용할 수 없으면 오류를 출력하고 종료 코드 2로 끝난다.
+- git, `claude` CLI, Worker의 명령 같은 하위 프로세스는 디버깅 대상이 아니다.
+- 소스 설치에서도 `uv sync --extra desktop --extra debug`로 설치하면 `uv run adw-desktop --debug-port 5678`로 같은 디버거를 사용할 수 있다.
 
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
 
@@ -590,6 +636,17 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - Windows·macOS 빌드와 pywebview 창은 이 변경 뒤에 실행하지 않았다.
   실제 LLM 호출과 Discord 연결도 실행하지 않았다.
 
+### 검증(빌드 타입, 2026-12-26)
+
+- 2026-12-26에 Linux x86_64에서 워크플로의 빌드, 스모크 테스트, 패키징 단계와 같은 명령으로 두 빌드 타입을 빌드했다.
+  환경은 Python 3.12.3, PyInstaller 6.22.3, `debugpy` 1.8.23이다.
+- 실행 파일의 크기는 Release 37,578,176 B, Debug 39,687,496 B다.
+- Debug 파일에 디버거 클라이언트로 연결하여 중단점 정지, 변수 조회, 식 계산을 확인했고, Release 파일이 `--debug-port` 옵션을 거부하는 것을 확인했다.
+- 작업 브랜치에서 워크플로를 빌드 타입마다 한 번 실행하여 job 4개의 빌드, 스모크 테스트, 아티팩트 업로드가 모두 성공한 것을 확인했다(Release run 51897270972, Debug run 51897279449, 커밋 `65c61f3`, 출처: 해당 run의 job 로그).
+  job 4개는 `windows-latest`, `macos-latest`, `ubuntu-22.04`, `ubuntu-22.04-arm`이다.
+  `/api/app/status`의 `debug` 값이 Release 파일에서 `false`, Debug 파일에서 `true`인 것을 확인했다.
+- VS Code에서의 연결과, Windows·macOS·ARM64의 Debug 파일이 중단점에서 정지하는지는 확인하지 않았다.
+
 ### 검증하지 못한 항목과 제약
 
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다.
@@ -598,8 +655,9 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   이 조건이 충족되지 않는 경우의 동작은 모른다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push).
   빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다.
+  빌드 타입은 같은 응답의 `debug` 값으로 확인하며, Debug 파일은 `--debug-port`를 지정하여 실행한다.
   Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다.
-  이 환경에서는 Linux 빌드만 직접 실행했고 Windows·macOS 빌드는 이 워크플로의 첫 실행 결과로 확인해야 한다.
+  Windows·macOS 파일의 빌드와 스모크 테스트가 성공하는 것은 이 워크플로의 실행 결과로 확인했다(run 51897270972, 2026-12-26).
 - Linux 실행 파일은 x64와 ARM64 두 아키텍처로 빌드한다(사용자 요청, 2026-12-23).
   실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
   이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
@@ -608,11 +666,14 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   ARM64 job의 빌드 환경은 Python 3.12.16, PyInstaller 6.22.3, `Linux-6.8.0-1077-azure-aarch64-with-glibc2.35`이고, `adw-desktop-linux-arm64.tar.gz`는 46,303,149 B이며 job 소요 시간은 59초다.
   같은 run의 x64 job은 `adw-desktop-linux.tar.gz`(47,467,260 B)를 77초에 생성했다.
   ARM64 실행 파일을 러너가 아닌 ARM64 기기에서 실행하지는 않았다.
-- 워크플로의 실행 제목은 `run-name`에 따라 `Desktop build v<버전>` 형식으로 표시된다.
+- 워크플로의 실행 제목은 `run-name`에 따라 `build-<브랜치>-<빌드 타입>-<버전>-<빌드 번호>` 형식으로 표시된다(사용자 요청, 2026-12-26).
+  `dev` 브랜치의 Release 빌드를 예로 들면 `build-dev-Release-0.6.0-14`다.
+  태그로 실행하면 브랜치 자리에 태그 이름을 표시한다.
+  빌드 번호는 워크플로의 실행 번호(`github.run_number`)이며, 같은 실행을 다시 실행해도 바뀌지 않는다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   `run-name`은 job이 시작되기 전에 계산되고 `github`, `inputs`, `vars` 컨텍스트만 참조하므로 `pyproject.toml`의 버전을 읽을 수 없다(출처: [GitHub Actions Contexts 문서](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
   그래서 버전을 `desktop-build.yml`에 직접 적으며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_run_title_carries_the_project_version`이 `pyproject.toml`의 `version`과 같은지 검사한다(사용자 결정, 2026-12-16).
   버전을 올릴 때 `run-name`의 버전도 함께 변경한다(CLAUDE.md '버전 번호').
-  실행 목록에 제목이 이 형식으로 표시되는지는 이 변경 뒤의 첫 실행에서 확인해야 한다.
+  작업 브랜치에서 실행하여 실행 목록에 제목이 `build-feat/desktop-build-type-Release-0.6.0-14`로 표시되는 것을 확인했다(run 51897270972, 2026-12-26).
 - Linux 실행 파일은 빌드 기기의 glibc에 링크되므로 그 glibc 이상에서만 실행된다.
   워크플로는 GitHub가 제공하는 가장 오래된 이미지 `ubuntu-22.04`와 `ubuntu-22.04-arm`(두 이미지 모두 glibc 2.35)에서 빌드하며, 더 오래된 배포판에서는 소스 설치(1절)를 쓴다.
   두 아키텍처의 glibc 기준이 같도록 같은 Ubuntu 버전의 이미지를 사용하며, `tests/unit/test_desktop_build.py`의 `test_release_workflow_builds_linux_for_x64_and_arm64_on_one_ubuntu_release`가 이를 검사한다.
