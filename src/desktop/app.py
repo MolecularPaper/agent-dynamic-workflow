@@ -137,6 +137,22 @@ def _port(text: str) -> int:
     return port
 
 
+def _start_debugger(port: int) -> bool:
+    """Accept a debugger client on ``port``; False (with the reason on stderr) when that is not possible."""
+    from src.desktop import debugger  # absent from a Release executable
+
+    try:
+        listening = debugger.listen(port)
+    except debugger.DebuggerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    print(f"debugger listening on {debugger.HOST}:{listening}", flush=True)
+    if not debugger.sources_found():
+        print("warning: breakpoints do not stop the program: start it in the root of the checkout it was built from",
+              file=sys.stderr)
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adw-desktop", description="ADW dashboard as a desktop application")
     parser.add_argument("--project", type=Path, help="git repository to open (default: the last one used)")
@@ -145,7 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="open the system browser instead of a window")
     parser.add_argument("--no-open", action="store_true", help="print the URL only (with --browser)")
     parser.add_argument("--verbose", "-v", action="store_true")
+    if __debug__:  # a Release executable has no debugger (src/desktop/build.py)
+        parser.add_argument("--debug-port", type=_port, metavar="PORT",
+                            help="loopback port a debugger (e.g. VS Code) attaches to (0 = any free port)")
     args = parser.parse_args(argv)
+    if __debug__:
+        if args.debug_port is not None and not _start_debugger(args.debug_port):
+            return 2
     configure_stderr(args.verbose)
     hide_child_consoles()  # Windows: git, the claude CLI and a Worker's commands open no console window
 
