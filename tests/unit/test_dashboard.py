@@ -217,6 +217,40 @@ async def test_org_and_models_endpoints(repo):
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
 
 
+def _teams(org: dict) -> list[str]:
+    return [t["id"] for d in org["divisions"] for p in d["departments"] for t in p["teams"]]
+
+
+async def test_the_organization_of_a_run_is_answered_before_its_branch_is_merged(repo):
+    async with _Server(repo) as s:
+        for run in ("r1", "r2"):
+            await s.messenger.post(_directive(run))
+        changed = default_registry()
+        changed.add_team("develop", "core", "Core", "core features")
+        await s.rt.git.create_branch("adw/r1/_base", "main")  # as another process that runs the agents leaves it
+        await s.rt.git.commit_file("adw/r1/_base", REGISTRY_PATH, changed.to_yaml(), "registry")
+
+        org = (await s.client.get("/api/org", params={"run": "r1"})).json()
+        assert _teams(org) == ["core"] and org["from_registry"] is True
+        assert (org["run"], org["ref"]) == ("r1", "adw/r1/_base")
+        project = (await s.client.get("/api/org")).json()  # without a run: the project's, as before
+        assert _teams(project) == [] and (project["run"], project["ref"]) == (None, "HEAD")
+
+        ctx = await s.rt.context("r1")  # the process that runs the agents: a change is answered as soon as it is applied
+        await s.rt.apply_org(ctx, lambda o: o.add_team("qa", "e2e", "E2E", "end to end tests"), "team qa/e2e created")
+        assert _teams((await s.client.get("/api/org", params={"run": "r1"})).json()) == ["core", "e2e"]
+
+
+async def test_a_run_without_a_registry_is_answered_with_the_organization_of_the_project(repo):
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        org = (await s.client.get("/api/org", params={"run": "r1"})).json()
+        assert org == {**(await s.client.get("/api/org")).json(), "run": "r1"}
+        assert (await s.client.get("/api/org", params={"run": "r9"})).status_code == 404
+        assert (await s.client.get("/api/org", params={"run": "--output=x"})).status_code == 400
+        assert (await s.client.get("/api/org", params={"run": "r1", "ref": "-p"})).status_code == 400
+
+
 async def test_model_check_reports_the_assignments_and_why_an_organization_cannot_be_staffed(repo):
     async with _Server(repo) as s:
         check = (await s.client.get("/api/models/check")).json()
