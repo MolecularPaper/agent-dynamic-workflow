@@ -857,6 +857,21 @@
       "check_commands": "Final verification commands",
       "delivery_failed": "Delivery failed:"
     },
+    "progress": {
+      "title": "Progress",
+      "report": "Final checks and report",
+      "current": "Current work",
+      "activities": {
+        "analyze": "Analyzing",
+        "organize": "Staffing",
+        "dispatch": "Dispatching",
+        "plan": "Planning",
+        "work": "Working",
+        "review": "Reviewing",
+        "revise": "Revising",
+        "report": "Final checks"
+      }
+    },
     "items": {
       "owner": "Owner",
       "branch_tip": "Branch {{branch}}\nUpdated {{time}}",

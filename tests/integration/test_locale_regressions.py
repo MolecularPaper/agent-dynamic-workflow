@@ -12,6 +12,7 @@ from src import problems
 from src.config import AdwConfig
 from src.dashboard.settings import form_sections
 from src.i18n import texts
+from src.orchestration.progress import ACTIVITIES
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
@@ -21,10 +22,10 @@ _QUOTED = re.compile(r"\"([a-z_]+(?:\.[a-z_0-9]+)+)\"")  # a key the page keeps 
 _STATES = re.compile(r"const STATE_MARK = \{(.*?)\};", re.S)
 _ROLES = re.compile(r"agent\([^,()]+, \"(\w+)\"\)")
 # Keys built from data: the paths of the settings form, the codes of the problems and the ids of their remedies,
-# the states of a run and the roles of the organization.
-_FIELDS, _RULES, _ACTIONS, _STATE, _ROLE = ("settings.fields.", "diagnosis.rules.", "diagnosis.actions.", "states.",
-                                            "org.roles.")
-_BUILT = (_FIELDS, _RULES, _ACTIONS, _STATE, _ROLE)
+# the states of a run, the roles of the organization and the activities of the agents.
+_FIELDS, _RULES, _ACTIONS, _STATE, _ROLE, _ACTIVITY = (
+    "settings.fields.", "diagnosis.rules.", "diagnosis.actions.", "states.", "org.roles.", "run.progress.activities.")
+_BUILT = (_FIELDS, _RULES, _ACTIONS, _STATE, _ROLE, _ACTIVITY)
 
 
 def _modules() -> Iterator[tuple[Path, ast.Module]]:
@@ -104,6 +105,7 @@ def test_the_keys_built_from_data_are_the_ones_the_catalogs_hold():
     assert states is not None and held(_STATE) == set(re.findall(r"(\w+): \"", states.group(1)))
     assert {key.removeprefix(_ROLE) for key in known if key.startswith(_ROLE)} == {
         role.lower() for role in _ROLES.findall(page)}
+    assert {key.removeprefix(_ACTIVITY) for key in known if key.startswith(_ACTIVITY)} == ACTIVITIES
 
 
 def test_the_catalogs_hold_no_text_that_nothing_shows():
