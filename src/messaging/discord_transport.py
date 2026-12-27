@@ -305,7 +305,7 @@ class DiscordMessenger(Messenger):
         @group.command(name="status", description=t("discord.commands.status"))
         async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:
             await interaction.response.defer(thinking=True)
-            for text in reply_messages(await self._require_commands().status(run)):
+            for text in _reply_messages(await self._require_commands().status(run)):
                 # the reply quotes what agents and the directive say: none of it may notify anyone
                 await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
 
@@ -561,7 +561,7 @@ class DiscordMessenger(Messenger):
         return hook
 
 
-def reply_messages(sections: list[str]) -> list[str]:
+def _reply_messages(sections: list[str]) -> list[str]:
     """The messages that carry a reply: one for all its sections when they fit, else one for each, so that a
     long section takes no room from the others."""
     whole = "\n\n".join(sections)
