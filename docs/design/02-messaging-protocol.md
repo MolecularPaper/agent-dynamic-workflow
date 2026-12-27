@@ -105,6 +105,9 @@ calc.py 구현
   채널의 `parent_id`는 카테고리의 ID이고, 스레드의 `parent_id`는 스레드를 만든 채널의 ID다(출처: [Discord Channel 문서](https://docs.discord.com/developers/resources/channel), 2026-12-21 확인).
   봉투의 형식은 변경하지 않았으며, 봉투에 프로젝트 식별자를 두지 않는다.
 - 명령: 프로젝트 카테고리 안의 채널과 스레드에서 입력한 slash command `/adw run base instruction`, `/adw answer text [run] [budget_usd]`, `/adw cancel run`, `/adw status [run]`, `/adw resume run`을 받는다(인자는 이름으로 지정한다).
+  `/adw status`의 답장은 진행도 요약과 상태 문서로 구성된다.
+  두 내용의 합이 1,990자를 초과하면 각각 하나의 메시지로 나누어 보내고, 메시지마다 1,990자까지만 보낸다.
+  에이전트가 작성한 제목이 답장에 포함되므로 답장의 멘션은 알림을 보내지 않도록 설정한다(`allowed_mentions`).
   명령을 입력할 채널로 `#adw-control`을 카테고리에 만든다.
   slash command에는 privileged intent가 필요 없다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055)).
 - 화자 표시: 채널 webhook의 `username`/`avatar_url` 오버라이드로 에이전트별 이름을 표시한다(출처: 비공식 자료 [discord-webhook.com](https://discord-webhook.com/en/blog/discord-webhook-username-avatar/)).
