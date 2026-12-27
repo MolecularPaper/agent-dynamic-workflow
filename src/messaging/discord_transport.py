@@ -57,7 +57,7 @@ _KIND_ORG = "org"  # Destination.kind
 _KIND_RUN = "run"
 _KIND_DEPT = "dept"
 _READY_TIMEOUT = 60  # seconds start() waits for the gateway
-_REPLY_LIMIT = 1990  # characters of a slash-command reply that are sent
+_REPLY_LIMIT = 1990  # characters of a slash-command reply that are sent in one message
 _USERNAME_LIMIT = 80  # characters of the sender's display name used as the webhook username
 _AUTO_ARCHIVE_MINUTES = 10080  # 7 days
 
@@ -305,8 +305,9 @@ class DiscordMessenger(Messenger):
         @group.command(name="status", description=t("discord.commands.status"))
         async def status_cmd(interaction: discord.Interaction, run: str | None = None) -> None:
             await interaction.response.defer(thinking=True)
-            text = await self._require_commands().status(run)
-            await interaction.followup.send(text[:_REPLY_LIMIT])
+            for text in reply_messages(await self._require_commands().status(run)):
+                # the reply quotes what agents and the directive say: none of it may notify anyone
+                await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
 
         self.tree.add_command(group)
 
@@ -558,6 +559,13 @@ class DiscordMessenger(Messenger):
         self._webhooks[channel.id] = hook
         self._trusted_webhooks.add(hook.id)
         return hook
+
+
+def reply_messages(sections: list[str]) -> list[str]:
+    """The messages that carry a reply: one for all its sections when they fit, else one for each, so that a
+    long section takes no room from the others."""
+    whole = "\n\n".join(sections)
+    return [whole] if len(whole) <= _REPLY_LIMIT else [section[:_REPLY_LIMIT] for section in sections]
 
 
 async def report_command_error(interaction: Any, error: Exception) -> None:

@@ -520,23 +520,31 @@ def test_permissions_that_cannot_be_resolved_leave_the_answer_to_the_deletion():
 
 
 # ---------------------------------------------------------------------- discord: limits
-async def test_a_long_status_reply_is_cut_below_the_discord_content_limit():
+@pytest.mark.parametrize(("sections", "messages"), [
+    (["progress", "document"], ["progress\n\ndocument"]),
+    (["p" * 988, "d" * 1000], ["p" * 988 + "\n\n" + "d" * 1000]),  # 1990 characters: the last that fit in one
+    (["p" * 989, "d" * 1000], ["p" * 989, "d" * 1000]),
+    (["progress", "d" * 3000], ["progress", "d" * 1990]),  # the document keeps the room it had on its own
+    (["d" * 3000], ["d" * 1990]),
+])
+async def test_a_status_reply_is_split_by_its_sections_below_the_discord_content_limit(sections, messages):
     class Sink:
         async def status(self, run):
-            return "x" * 3000
+            return sections
 
     sent: list[str] = []
 
     async def defer(thinking: bool = False) -> None:
         return None
 
-    async def send(text: str) -> None:
+    async def send(text: str, *, allowed_mentions: discord.AllowedMentions) -> None:
+        assert allowed_mentions.to_dict() == {"parse": []}  # a text an agent wrote notifies nobody
         sent.append(text)
 
     m = DiscordMessenger(DiscordConfig(guild_id=1), Sink(), category="demo")
     interaction = SimpleNamespace(response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
     await m.tree.get_command("adw").get_command("status").callback(interaction)
-    assert sent == ["x" * 1990]
+    assert sent == messages
 
 
 async def test_discord_start_gives_up_when_the_gateway_is_not_ready_in_time(monkeypatch):
