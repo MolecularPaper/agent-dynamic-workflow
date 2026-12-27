@@ -7,6 +7,7 @@ Nothing here talks to the network or keeps state; the route handlers (``routes_p
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from src.config import AdwConfig
@@ -33,7 +34,9 @@ from src.problems import REPO_WITHOUT_COMMIT
 SUMMARY_CHARS = 500  # characters of a summary or a run's title shown in a row
 _PERSONA_CHARS = 200  # characters of an agent's persona shown in the organization tree
 _STATUS_NOTES = 20  # newest STATUS records listed on a run's page
-_MESSAGE_LIMIT = 200  # newest envelopes listed on a run's page unless the caller asks for another number
+MESSAGE_LIMIT = 200  # newest messages in a run's detail, unless the request asks for fewer
+MESSAGE_PAGE_SIZE = 20  # messages on a page of the message list, unless the request names a size
+MESSAGE_PAGE_MAX = 100  # largest size of that page
 _ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
 
 # Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
@@ -206,7 +209,7 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
                paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = USAGE_LIMIT_PAUSE,
-               message_limit: int = _MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
+               message_limit: int = MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
     problems, undiagnosed = _dead_letters(view)
     detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
@@ -231,12 +234,34 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
         "final_report": ({k: report.payload.get(k) for k in ("title", "summary", "details", "risks", "checks",
                                                               "checks_passed", "unresolved_work_orders",
                                                               "pr_url", "delivery_error")} if report else None),
-        "messages": [envelope_row(e) for e in view.envelopes[-message_limit:]],
+        "message_count": len(view.envelopes),
+        "messages": [envelope_row(e) for e in view.envelopes[-message_limit:]] if message_limit else [],
         "branches": branches,
         "status_markdown": render_status(view),
         "org_summary": org_summary,
     })
     return detail
+
+
+def _mentions(env: Envelope, needle: str) -> bool:
+    """Whether a message contains ``needle`` (lowercase) in what its row shows."""
+    return any(needle in part.lower() for part in (env.summary[:SUMMARY_CHARS], env.sender, env.to, env.work_item or ""))
+
+
+def message_page(view: RunView, *, page: int = 1, size: int = MESSAGE_PAGE_SIZE, kind: str = "",
+                 text: str = "") -> dict[str, Any]:
+    """One page of a run's messages, newest first. ``kind`` (a message type) and ``text`` narrow the list:
+    ``matched`` counts the messages left, ``total`` all of them. A page past the last one is the last one."""
+    needle = text.lower()
+    found = [e for e in view.envelopes if (not kind or e.type.value == kind) and (not needle or _mentions(e, needle))]
+    pages = max(1, math.ceil(len(found) / size))
+    page = min(page, pages)
+    end = len(found) - (page - 1) * size
+    return {
+        "total": len(view.envelopes), "matched": len(found), "page": page, "pages": pages, "size": size,
+        "types": sorted({e.type.value for e in view.envelopes}),
+        "messages": [envelope_row(e) for e in reversed(found[max(0, end - size):end])],
+    }
 
 
 def new_run(branches: list[str], current: str | None, *, has_commits: bool) -> dict[str, Any]:

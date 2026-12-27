@@ -1,6 +1,6 @@
 """Read side of the dashboard's API: the page itself, the texts it shows, and the JSON its screens are drawn
-from (the overview of all runs, one run, the dialog of a new run, the organization, the preview of a Markdown
-text).
+from (the overview of all runs, one run, its messages, the dialog of a new run, the organization, the preview of
+a Markdown text).
 
 Nothing here changes a run. Every answer is derived on request from the messenger transcript, git and the
 runtime's health; ``data.py`` builds the views. The one thing kept between requests is the overview row of a
@@ -19,7 +19,7 @@ from src.clock import utc_now
 from src.dashboard import data
 from src.dashboard.context import DashboardContext
 from src.dashboard.hidden_runs import HiddenRuns
-from src.dashboard.jsonapi import json_object
+from src.dashboard.jsonapi import json_object, query_int
 from src.dashboard.run_list import RunList
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
@@ -137,6 +137,7 @@ class PageRoutes:
         })
 
     async def run(self, request: web.Request) -> web.Response:
+        limit = min(query_int(request, "message_limit", data.MESSAGE_LIMIT, minimum=0), data.MESSAGE_LIMIT)
         run = await self._run_list.existing(request)
         view = await self._context.rt.loaded_view(run)
         git = self._context.rt.git
@@ -148,8 +149,16 @@ class PageRoutes:
         provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
         detail = data.run_detail(run, view, branches=branches, org_summary=org.summary() if org else None,
                                  paused_for_limit=run in paused, paused_provider=provider or None, paused_kind=kind,
-                                 paused_until=(health.get("paused_until") or {}).get(run))
+                                 paused_until=(health.get("paused_until") or {}).get(run), message_limit=limit)
         return web.json_response({**detail, "hidden": run in self._hidden.ids()})
+
+    async def messages(self, request: web.Request) -> web.Response:
+        """One page of a run's messages, narrowed by ``type`` and ``search``."""
+        page = query_int(request, "page", 1, minimum=1)
+        size = min(query_int(request, "size", data.MESSAGE_PAGE_SIZE, minimum=1), data.MESSAGE_PAGE_MAX)
+        view = await self._context.rt.loaded_view(await self._run_list.existing(request))
+        return web.json_response(data.message_page(view, page=page, size=size, kind=request.query.get("type", ""),
+                                                   text=request.query.get("search", "")))
 
     async def new_run(self, request: web.Request) -> web.Response:
         """The branches a new run can start from and, for a repository without a commit, the problem that keeps

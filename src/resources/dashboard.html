@@ -140,6 +140,7 @@
   .panel { border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; }
   .panel > h2 { margin-bottom: 10px; }
   .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .pager { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; justify-content: center; margin: 12px 0; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
@@ -293,11 +294,16 @@
     // not a state of its own: a run whose stopped messages all have a diagnosed cause (action_needed) is shown with it
     action_needed: "mandatory", stalled: "abnormal", finished: "neutral", cancelled: "off", unknown: "off",
   };
+  const PAGE_SIZES = [10, 20, 50, 100];  // messages on a page of the message tab
+  const TAB_COUNT_MAX = 99;  // from this many messages on, the title of the message tab says 99+
+  const SEARCH_DELAY_MS = 250;  // how long the typing must rest before the messages are searched
   const NOTICE_MS = 5000;  // how long a notice stays on screen
   const STOPPED_SHOWN = 3;  // messages a problem of a run names beside its title; the rest are in a tooltip
   const ORIGINAL_CHARS = 600;  // characters of an error's own text shown in a tooltip
   const S = { route: null, run: null, overview: null, detail: null, org: null, models: null, error: null,
               notice: null, typeFilter: "", search: "", drafts: {}, tab: null,
+              // message tab: the page and the page size asked for, and the last answer with the run it is of
+              page: 1, pageSize: 20, messages: null,
               md: {},  // Markdown input boxes on their preview tab: draft key -> { text, html } (html null until rendered)
               // desktop app, settings form and secrets (edits survive re-renders until saved or cancelled)
               app: null, settings: null, secrets: null, edits: {}, provEdits: null, secretEdits: {}, fieldErrors: {},
@@ -379,6 +385,7 @@
     S.route = ROUTES.some(([r]) => r === parts[0]) ? parts[0] : null;  // null: the screen the state calls for
     let run = null;
     if (S.route === "runs" && parts[1]) { try { run = decodeURIComponent(parts[1]); } catch (e) { run = null; location.hash = "#/runs"; } }
+    if (run !== S.run) S.page = 1;
     S.run = run;
     S.group = S.route === "settings" && parts[1] ? parts[1] : null;
     if (S.route !== "settings") S.query = "";
@@ -430,7 +437,12 @@
         }
         // Keep the run the request was for: a slow detail response (first load fetches the history)
         // must not overwrite the run the operator has moved on to, or the answer form posts elsewhere.
-        if (live && route === "runs" && S.run) { const run = S.run; const detail = await api("/api/runs/" + encodeURIComponent(run)); if (S.run === run) S.detail = detail; }
+        // The detail comes without messages (message_limit=0): the message tab asks for the page it shows.
+        if (live && route === "runs" && S.run) {
+          const run = S.run;
+          const [detail] = await Promise.all([api("/api/runs/" + encodeURIComponent(run) + "?message_limit=0"), S.tab === "messages" ? loadMessages() : null]);
+          if (S.run === run) S.detail = detail;
+        }
         if (live && route === "org") { const run = orgRun(); S.org = await api("/api/org" + (run ? "?run=" + encodeURIComponent(run) : "")); }
         if (live && route === "models") S.models = await api("/api/models");
         if (route === "settings") {
@@ -444,13 +456,38 @@
     } catch (e) { S.error = e.message; }
     render();
   }
+  // Read the page of the message tab. The last request wins: an answer that arrives after a newer request was
+  // sent, or after the operator moved on to another run, is dropped.
+  let messageRequest = 0;
+  async function loadMessages() {
+    const run = S.run, request = ++messageRequest;
+    const query = new URLSearchParams({ page: S.page, size: S.pageSize, type: S.typeFilter, search: S.search });
+    const answer = await api("/api/runs/" + encodeURIComponent(run) + "/messages?" + query);
+    if (request !== messageRequest || S.run !== run) return;
+    S.messages = { run, ...answer };
+    S.page = answer.page;  // the last page when fewer are left than the one asked for
+  }
+  async function showPage(page) {
+    S.page = page;
+    try { await loadMessages(); } catch (e) { S.error = e.message; }
+    render();
+  }
+  // One request for a text and not one per character. The run may have been left while the typing rested.
+  let searchTimer = null;
+  function searchMessages(text) {
+    S.search = text; S.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if (S.run) showPage(1); }, SEARCH_DELAY_MS);
+  }
   const dropEdits = () => { S.edits = {}; S.provEdits = null; S.fieldErrors = {}; };
   // The check and the sync describe the runtime that answered them: they go with the screen and with that runtime.
   const dropModelResults = () => { S.modelCheck = null; S.modelSync = null; if (S.layer && S.layer.kind === "models") S.layer = null; };
 
+  // A field in use holds the refresh back. The message search does not: its text and its caret survive a redraw,
+  // and the messages must keep coming in while it has the focus.
   function editing() {
     const el = document.activeElement;
-    return el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && el.id !== "auto";
+    return el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && !["auto", "search"].includes(el.id);
   }
 
   // A region that has not changed keeps its elements: an open popup does not replay its entrance, and the
@@ -666,7 +703,7 @@
       d.dead_letter_rows.map((m) => `<tr><td${tip(tr("run.attempts_tip", { item: m.work_item || "-", attempts: m.attempts || 0 }))}>${when(m.ts)}</td><td><span class="chip">${esc(m.type)}</span></td><td><code>${esc(m.to)}</code></td>
         <td>${esc((m.error || "").slice(0, 300))}</td><td><button data-action="redeliver" data-run="${esc(d.run)}" data-message="${esc(m.id)}">${tx("run.redeliver")}</button></td></tr>`).join("") + "</tbody></table></section>" : "";
     const records = (d.escalations || []).length + (d.arbitration_rows || []).length + (d.error_rows || []).length + (d.status_notes || []).length;
-    const tabs = [["report", tr("run.tabs.report"), d.final_report ? "" : null], ["items", tr("run.tabs.items"), d.work_item_rows.length], ["messages", tr("run.tabs.messages"), d.messages.length],
+    const tabs = [["report", tr("run.tabs.report"), d.final_report ? "" : null], ["items", tr("run.tabs.items"), d.work_item_rows.length], ["messages", tr("run.tabs.messages"), d.message_count < TAB_COUNT_MAX ? d.message_count : TAB_COUNT_MAX + "+"],
                   ["usage", tr("run.tabs.usage"), d.usage_by_agent.length || null], ["records", tr("run.tabs.records"), records || null], ["instruction", tr("run.tabs.instruction"), ""], ["docs", tr("run.tabs.docs"), ""]].filter(([, , n]) => n !== null);
     const tab = tabs.some(([k]) => k === S.tab) ? S.tab : tabs[0][0];
     const bar = `<div class="tabs">${tabs.map(([k, l, n]) => `<button data-tab="${k}" class="${tab === k ? "active" : ""}">${l}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>`;
@@ -690,16 +727,34 @@
     const branches = d.branches.length ? `<h3>${tx("run.items.branches")}</h3><div class=\"agents\">` + d.branches.map((b) => `<span class="agent"><code>${esc(b.branch)}</code>${b.worktree ? "<i>worktree</i>" : ""}</span>`).join("") + "</div>" : "";
     return items + branches;
   }
+  // The page numbers offered: the first, the last and the ones around the page on display. A gap is null, or the
+  // number itself where only one is left out.
+  function pageNumbers(page, pages) {
+    const shown = [...new Set([1, page - 1, page, page + 1, pages])].filter((n) => n >= 1 && n <= pages);
+    return shown.flatMap((n, i) => {
+      const left = i ? n - shown[i - 1] - 1 : 0;
+      return left ? [left === 1 ? n - 1 : null, n] : [n];
+    });
+  }
+  function pager(list, place) {  // place: "top" or "bottom", part of the ids that keep the focus on a clicked button
+    if (list.pages < 2) return "";
+    const button = (name, page, label) => {
+      const state = page === list.page ? ' class="small primary" aria-current="page"' : ` class="small"${page < 1 || page > list.pages ? " disabled" : ""}`;
+      return `<button id="page-${place}-${name}" data-page="${page}"${state}>${label}</button>`;
+    };
+    const numbers = pageNumbers(list.page, list.pages).map((n) => n ? button(n, n, n) : `<span class="muted">…</span>`).join("");
+    return `<nav class="pager">${button("previous", list.page - 1, tx("run.messages.previous"))}${numbers}${button("next", list.page + 1, tx("run.messages.next"))}</nav>`;
+  }
   function tabMessages(d) {
-    const types = [...new Set(d.messages.map((m) => m.type))].sort();
-    const msgs = d.messages.filter((m) => (!S.typeFilter || m.type === S.typeFilter) &&
-      (!S.search || (m.summary + m.sender + m.to + (m.work_item || "")).toLowerCase().includes(S.search.toLowerCase()))).slice().reverse();
-    return `<div class="toolbar"><select id="type-filter"><option value="">${tx("run.messages.all_types")}</option>${types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-      <input id="search" placeholder="${tx("common.search")}" value="${esc(S.search)}"><span class="muted tip"${tip(tr("run.messages.recent_tip", { count: d.messages.length }))}>${msgs.length}/${d.messages.length}</span></div>
-      <table><thead><tr><th>${tx("common.time")}</th><th>${tx("common.type")}</th><th>${tx("run.messages.route")}</th><th>${tx("run.messages.summary")}</th></tr></thead><tbody>` +
-      msgs.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " fault" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
+    const list = S.messages; if (!list || list.run !== d.run) return "";  // never another run's messages
+    const matched = S.typeFilter || S.search ? tr("run.messages.matched_tip", { count: num(list.matched) }) : "";
+    return `<div class="toolbar"><select id="page-size">${PAGE_SIZES.map((n) => `<option value="${n}" ${S.pageSize === n ? "selected" : ""}>${tx("run.messages.page_size", { count: n })}</option>`).join("")}</select>
+      <select id="type-filter"><option value="">${tx("run.messages.all_types")}</option>${list.types.map((t) => `<option ${S.typeFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <input id="search" placeholder="${tx("common.search")}" value="${esc(S.search)}"><span id="message-total" class="muted${matched ? " tip" : ""}"${tip(matched)}>${tx("run.messages.total", { count: num(list.total) })}</span></div>
+      ${pager(list, "top")}<table><thead><tr><th>${tx("common.time")}</th><th>${tx("common.type")}</th><th>${tx("run.messages.route")}</th><th>${tx("run.messages.summary")}</th></tr></thead><tbody>` +
+      list.messages.map((m) => `<tr><td${tip(when(m.ts))}>${clock(m.ts)}</td><td><span class="chip${m.type === "ERROR" ? " fault" : ""}">${esc(m.type)}</span>${m.verdict ? ` <span class="chip ${verdictMark(m.verdict)}">${esc(m.verdict)}</span>` : ""}</td>
         <td><code>${esc(m.sender)}</code> → <code>${esc(m.to)}</code></td>
-        <td${tip([m.work_item ? tr("run.messages.item_tip", { item: m.work_item }) : "", m.usage ? tr("run.messages.cost_tip", { cost: usd(m.usage.usd) }) : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>";
+        <td${tip([m.work_item ? tr("run.messages.item_tip", { item: m.work_item }) : "", m.usage ? tr("run.messages.cost_tip", { cost: usd(m.usage.usd) }) : ""].filter(Boolean).join(" · "))}>${esc(m.summary)}</td></tr>`).join("") + "</tbody></table>" + pager(list, "bottom");
   }
   function tabUsage(d) {
     return `<table><thead><tr><th>${tx("run.usage.agent")}</th><th>${tx("common.model")}</th><th class="num">${tx("common.cost")}</th></tr></thead><tbody>` +
@@ -1228,7 +1283,8 @@
     ["[data-dismiss]", (el) => { S[el.dataset.dismiss] = null; paint($("#toast"), renderToast()); }],
     [".menu a", (el) => { S.query = ""; if (location.hash === el.getAttribute("href")) render(); }],  // a menu entry leaves the search
     ["[data-browse]", (el) => browse(el.dataset.browse)],
-    ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); }],
+    ["[data-tab]", (el) => { S.tab = el.dataset.tab; render(); if (S.tab === "messages") showPage(S.page); }],
+    ["[data-page]", (el) => showPage(Number(el.dataset.page))],
     ["[data-md-tab]", (el) => mdTab(el.closest(".md"), el.dataset.mdTab)],
     ["[data-refresh]", () => { S.refresh = true; load(); }],
     ["[data-list]", (el) => { S.listTab = el.dataset.list; S.picked = {}; render(); }],
@@ -1263,7 +1319,9 @@
     const el = ev.target;
     if (el.id === "rt-mode") S.modeChoice = el.value;
     else if (el.id === "auto") S.auto = el.checked;
-    else if (el.id === "type-filter") { S.typeFilter = el.value; render(); }
+    // the focus is given up because the refresh waits for a field in use
+    else if (el.id === "page-size") { S.pageSize = Number(el.value); el.blur(); showPage(1); }
+    else if (el.id === "type-filter") { S.typeFilter = el.value; el.blur(); showPage(1); }
     else if (el.id === "start-base") S.base = el.value;
     // the focus is given up because the refresh waits for a field in use; a load under way asked for the previous one
     else if (el.id === "org-source") { S.orgPick = el.value; el.blur(); render(); Promise.resolve(inflight).then(load); }
@@ -1276,7 +1334,7 @@
     const el = ev.target;
     if (el.matches(DRAFTABLE)) S.drafts[draftKey(el)] = el.value;
     if (el.matches(".md textarea")) fit(el);
-    if (el.id === "search") { S.search = el.value; render(); }
+    if (el.id === "search") searchMessages(el.value);
     else if (el.id === "settings-search") { S.query = el.value; render(); }
     else if (el.matches("[data-path]") && !choice(el)) onField(el);
     else if (el.matches("input[data-prov]")) onProvider(el);
