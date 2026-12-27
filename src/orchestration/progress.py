@@ -65,13 +65,17 @@ class _Items:
     """The items of a run in plan order, read in one pass over its messages."""
 
     def __init__(self, view: RunView) -> None:
-        self.titles: dict[str, str] = {}
+        self._texts: dict[str, str] = {}  # item -> the text whose first line is its title
         self.issued: set[str] = set()
         self.approved: set[str] = set()
         self._planned: dict[str, list[str]] = {_RUN: []}  # parent -> its children by the latest plan
         self._given_out: dict[str, list[str]] = {}  # parent -> its children issued since its last REJECT
         for env in view.envelopes:
             self._read(view, env)
+
+    def title(self, item: str) -> str:
+        """The title of ``item``, parsed on request: most items of a run are never shown."""
+        return title_of(self._texts.get(item, ""))[:_TITLE_CHARS]
 
     def children(self, item: str) -> list[str]:
         return list(dict.fromkeys([*self._given_out.get(item, []), *self._planned.get(item, [])]))
@@ -88,7 +92,7 @@ class _Items:
         for name, text in entries:
             item = child_item(parent, name) if parent else name
             names.append(item)
-            self.titles[item] = title_of(text)[:_TITLE_CHARS]
+            self._texts[item] = text
         self._planned[parent] = [*self._planned.get(parent, []), *names] if more else names
 
     def _read(self, view: RunView, env: Envelope) -> None:
@@ -108,7 +112,7 @@ class _Items:
             return
         if env.type in (MsgType.WORK_ORDER, MsgType.TASK) and item not in self.issued:
             self.issued.add(item)
-            self.titles.setdefault(item, title_of(env.summary)[:_TITLE_CHARS])
+            self._texts.setdefault(item, env.summary)
             self._given_out.setdefault(_RUN if is_root_item(item) else parent_item(item), []).append(item)
         if env.verdict == Verdict.APPROVE:
             self.approved.add(item)
@@ -129,10 +133,11 @@ def _percent(share: float) -> int:
 def _todo(view: RunView, items: _Items) -> list[dict[str, Any]]:
     """The Director's work orders. Under one that is in progress, its departments when there are several: a
     single department has the objective of the work order itself."""
+    active = set() if view.cancelled else items.issued
+
     def entry(item: str, depth: int) -> dict[str, Any]:
-        issued = item in items.issued and not view.cancelled
-        state = _DONE if item in items.approved else _ACTIVE if issued else _PLANNED
-        return {"id": item, "title": items.titles.get(item, ""), "depth": depth, "state": state,
+        state = _DONE if item in items.approved else _ACTIVE if item in active else _PLANNED
+        return {"id": item, "title": items.title(item), "depth": depth, "state": state,
                 "percent": _percent(items.share(item))}
 
     rows = []
@@ -155,7 +160,7 @@ def _current(view: RunView, items: _Items, reporting: bool) -> list[dict[str, An
         if reporting and env.to == DIRECTOR:
             activity = _REPORT
         rows[env.to] = {"agent": env.to, "activity": activity, "work_item": env.work_item,
-                        "title": items.titles.get(env.work_item or "", ""), "since": env.ts}
+                        "title": items.title(env.work_item or _RUN), "since": env.ts}
     return list(rows.values())
 
 

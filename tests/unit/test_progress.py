@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from src.domain.envelope import Envelope, MsgType, StoredMessage
 from src.domain.work import RunView
 from src.i18n import t
+from src.orchestration import progress
 from src.orchestration.progress import render_progress, run_progress
 from src.orchestration.run_state import STATE_IN_PROGRESS
 
@@ -221,6 +224,16 @@ def test_a_ledger_without_plans_lists_the_items_that_were_issued():
     ledger.review("APPROVE", "W1/develop")
     entry = run_progress(ledger.view)["todo"]
     assert entry == [{"id": "W1", "title": "Issued W1", "depth": 1, "state": "active", "percent": 90}]
+
+
+def test_only_the_titles_that_are_shown_are_parsed(monkeypatch: pytest.MonkeyPatch):
+    """A run has far more tasks than the entries shown, and the dashboard asks for the progress every 5 seconds."""
+    ledger = Ledger()
+    _to_tasks(ledger)
+    parsed: list[str] = []
+    monkeypatch.setattr(progress, "title_of", lambda text: parsed.append(text) or text)
+    found = run_progress(ledger.view)
+    assert parsed == [entry["title"] for entry in (*found["todo"], *found["current"])] == ["Goal of W1", "Goal of W2"]
 
 
 def test_the_reply_of_a_command_shows_the_same_progress_as_text():
