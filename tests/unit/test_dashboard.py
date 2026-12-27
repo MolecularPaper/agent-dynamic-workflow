@@ -81,6 +81,63 @@ def test_run_summary_and_usage_per_agent():
     assert data.run_summary("r2", _view())["loaded"] is False
 
 
+def _notes(count: int, run: str = "r1", **fields) -> list[Envelope]:
+    """``count`` messages whose summaries say their order, from ``note 0`` on."""
+    note = {"type": MsgType.STATUS, "sender": "runtime", "to": "log", **fields}
+    return [Envelope(run=run, summary=f"note {i}", **note) for i in range(count)]
+
+
+def test_the_detail_of_a_run_counts_every_message_and_lists_the_newest():
+    """The list is what a client of the previous version reads: the newest 200 messages, the oldest of them first."""
+    view = _view(_directive(), *_notes(249))
+    detail = data.run_detail("r1", view, branches=[], org_summary=None)
+    assert detail["message_count"] == 250
+    assert detail["messages"] == [data.envelope_row(e) for e in view.envelopes[50:]]
+    fewer = data.run_detail("r1", view, branches=[], org_summary=None, message_limit=3)
+    assert [m["summary"] for m in fewer["messages"]] == ["note 246", "note 247", "note 248"]
+    none = data.run_detail("r1", view, branches=[], org_summary=None, message_limit=0)
+    assert none["messages"] == [] and none["message_count"] == 250
+
+
+@pytest.mark.parametrize(("page", "shown", "first", "last"), [
+    (1, 1, "note 44", "note 25"), (2, 2, "note 24", "note 5"), (3, 3, "note 4", "note 0"),
+    (4, 3, "note 4", "note 0"),  # past the end: the last page
+])
+def test_a_page_of_messages_is_newest_first(page, shown, first, last):
+    found = data.message_page(_view(*_notes(45)), page=page, size=20)
+    assert (found["page"], found["pages"], found["size"]) == (shown, 3, 20)
+    assert (found["total"], found["matched"]) == (45, 45)
+    assert (found["messages"][0]["summary"], found["messages"][-1]["summary"]) == (first, last)
+
+
+def test_the_pages_of_messages_end_with_a_full_page_and_an_empty_run_has_one():
+    full = data.message_page(_view(*_notes(40)), page=2, size=20)
+    assert full["pages"] == 2 and len(full["messages"]) == 20
+    empty = data.message_page(_view())
+    assert (empty["page"], empty["pages"], empty["total"], empty["messages"], empty["types"]) == (1, 1, 0, [], [])
+
+
+def test_a_type_and_a_search_text_narrow_all_messages_and_not_only_one_page():
+    order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1/api",
+                     summary="Build the LOGIN page")
+    far = Envelope(run="r1", type=MsgType.STATUS, sender="runtime", to="log",
+                   summary="x" * data.SUMMARY_CHARS + "not shown")
+    view = _view(order, far, *_notes(300))  # the first message is on the last page
+
+    def found(**narrow) -> list[str]:
+        page = data.message_page(view, size=10, **narrow)
+        assert page["total"] == 302 and page["types"] == ["STATUS", "WORK_ORDER"]  # of the run, not of what matched
+        assert page["matched"] == len(page["messages"])
+        return [m["id"] for m in page["messages"]]
+
+    assert found(kind="WORK_ORDER") == [order.id]
+    for text in ("login", "DIRECTOR", "div:eng", "w1/API"):  # the summary, the sender, the recipient, the work item
+        assert found(text=text) == [order.id]
+    assert found(kind="STATUS", text="login") == [] == found(kind="NO_SUCH_TYPE")
+    assert found(text="not shown") == []  # only what the row shows is searched
+    assert data.message_page(view, kind="STATUS", size=10)["pages"] == 31
+
+
 def test_run_summary_names_the_cost_the_budget_leaves_out():
     """What was spent on a subscription login is part of the cost shown, and is named apart."""
     login = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
@@ -215,6 +272,40 @@ async def test_org_and_models_endpoints(repo):
         models = (await s.client.get("/api/models")).json()
         assert models["management_model"] == "claude-opus-5-5"
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
+
+
+def _teams(org: dict) -> list[str]:
+    return [t["id"] for d in org["divisions"] for p in d["departments"] for t in p["teams"]]
+
+
+async def test_the_organization_of_a_run_is_answered_before_its_branch_is_merged(repo):
+    async with _Server(repo) as s:
+        for run in ("r1", "r2"):
+            await s.messenger.post(_directive(run))
+        changed = default_registry()
+        changed.add_team("develop", "core", "Core", "core features")
+        await s.rt.git.create_branch("adw/r1/_base", "main")  # as another process that runs the agents leaves it
+        await s.rt.git.commit_file("adw/r1/_base", REGISTRY_PATH, changed.to_yaml(), "registry")
+
+        org = (await s.client.get("/api/org", params={"run": "r1"})).json()
+        assert _teams(org) == ["core"] and org["from_registry"] is True
+        assert (org["run"], org["ref"]) == ("r1", "adw/r1/_base")
+        project = (await s.client.get("/api/org")).json()  # without a run: the project's, as before
+        assert _teams(project) == [] and (project["run"], project["ref"]) == (None, "HEAD")
+
+        ctx = await s.rt.context("r1")  # the process that runs the agents: a change is answered as soon as it is applied
+        await s.rt.apply_org(ctx, lambda o: o.add_team("qa", "e2e", "E2E", "end to end tests"), "team qa/e2e created")
+        assert _teams((await s.client.get("/api/org", params={"run": "r1"})).json()) == ["core", "e2e"]
+
+
+async def test_a_run_without_a_registry_is_answered_with_the_organization_of_the_project(repo):
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        org = (await s.client.get("/api/org", params={"run": "r1"})).json()
+        assert org == {**(await s.client.get("/api/org")).json(), "run": "r1"}
+        assert (await s.client.get("/api/org", params={"run": "r9"})).status_code == 404
+        assert (await s.client.get("/api/org", params={"run": "--output=x"})).status_code == 400
+        assert (await s.client.get("/api/org", params={"run": "r1", "ref": "-p"})).status_code == 400
 
 
 async def test_model_check_reports_the_assignments_and_why_an_organization_cannot_be_staffed(repo):
@@ -473,6 +564,38 @@ async def test_unknown_or_malformed_run_ids_never_trigger_a_history_fetch(repo, 
         assert scans == 0  # unknown ids never force a rescan either (the cache is younger than its TTL)
         await s.messenger.post(_directive("r20260926-000001"))  # e.g. started on Discord meanwhile
         assert (await s.client.get("/api/runs/r20260926-000001")).status_code == 200  # known from its history
+
+
+async def test_the_messages_of_a_run_are_read_page_by_page(repo):
+    async with _Server(repo) as s:
+        for message in (_directive("r1"), *_notes(204)):
+            await s.messenger.post(message)
+        page = (await s.client.get("/api/runs/r1/messages")).json()
+        assert (page["total"], page["page"], page["pages"], page["size"], len(page["messages"])) == (205, 1, 11, 20, 20)
+        assert page["messages"][0]["summary"] == "note 203"
+        asked = {"page": 2, "size": 10, "type": "STATUS", "search": "NOTE 1"}  # 1, 10 to 19 and 100 to 199
+        page = (await s.client.get("/api/runs/r1/messages", params=asked)).json()
+        assert (page["matched"], page["pages"], page["messages"][0]["summary"]) == (111, 12, "note 189")
+        page = (await s.client.get("/api/runs/r1/messages", params={"size": 1000})).json()
+        assert (page["size"], len(page["messages"])) == (100, 100)  # the largest page there is
+        assert (await s.client.get("/api/runs/r20260926-999999/messages")).status_code == 404
+
+        detail = (await s.client.get("/api/runs/r1")).json()
+        assert detail["message_count"] == 205 and len(detail["messages"]) == 200  # as before without the parameter
+        assert len((await s.client.get("/api/runs/r1?message_limit=1000")).json()["messages"]) == 200
+        assert (await s.client.get("/api/runs/r1?message_limit=0")).json() == {**detail, "messages": []}
+
+
+@pytest.mark.parametrize(("path", "name", "minimum"), [
+    ("/messages?page=0", "page", 1), ("/messages?page=two", "page", 1), ("/messages?size=0", "size", 1),
+    ("/messages?size=1.5", "size", 1), ("/messages?size=", "size", 1), ("?message_limit=-1", "message_limit", 0),
+])
+async def test_a_number_that_is_not_one_is_refused_with_a_sentence(repo, path, name, minimum):
+    async with _Server(repo) as s:
+        await s.messenger.post(_directive("r1"))
+        res = await s.client.get("/api/runs/r1" + path)
+        assert res.status_code == 400
+        assert res.json() == {"error": f"{name} 값은 {minimum} 이상의 정수로 입력하세요."}
 
 
 async def test_the_run_list_is_cached_between_polls(repo, monkeypatch):

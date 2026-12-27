@@ -1,6 +1,6 @@
 [project]
 name = "agent-dynamic-workflow"
-version = "0.7.0"
+version = "0.8.0"
 description = "Dynamic hierarchical multi-agent workflow (Director/Division/HR → Department → Team) that communicates only through a messenger (Discord)."
 readme = "README.md"
 requires-python = ">=3.11"

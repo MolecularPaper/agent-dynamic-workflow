@@ -51,6 +51,7 @@
       "provider_timeout": "It did not answer within {{seconds}} seconds",
       "preview_text": "The content to preview (text) must be a string.",
       "bad_git_ref": "The git reference is not in the right form. Enter a branch name, a tag name or a commit hash.",
+      "bad_query_number": "Enter {{name}} as a whole number of {{minimum}} or more.",
       "no_project": "No project is open. Open a project folder first.",
       "config_unreadable": "The current configuration file cannot be read. {{reason}}",
       "secret_name_unused": "The variable name is not used by the settings, so it cannot be saved. Names that can be saved: {{names}}.",
@@ -863,11 +864,15 @@
     },
     "messages": {
       "all_types": "All types",
-      "recent_tip": "Only the latest {{count}} messages are shown.",
       "route": "From → To",
       "summary": "Summary",
       "item_tip": "Work item {{item}}",
-      "cost_tip": "Cost {{cost}}"
+      "cost_tip": "Cost {{cost}}",
+      "page_size": "{{count}} per page",
+      "total": "{{count}} total",
+      "matched_tip": "{{count}} messages match.",
+      "previous": "Previous",
+      "next": "Next"
     },
     "usage": {
       "agent": "Agent",
@@ -886,6 +891,10 @@
     "cancel_confirm": "Cancel run {{run}}?"
   },
   "org": {
+    "source": {
+      "project": "Project",
+      "tip": "Choose the project or the run whose organization is shown."
+    },
     "agents": "{{count}} agents",
     "roles": {
       "division": "Sets the work of each department and reviews the results.",

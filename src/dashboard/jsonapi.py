@@ -39,6 +39,19 @@ async def json_object(request: web.Request) -> dict[str, Any]:
     return body
 
 
+def query_int(request: web.Request, name: str, default: int, *, minimum: int) -> int:
+    """The whole number in the query parameter ``name``, or ``default`` without the parameter. Anything that is
+    not a whole number of at least ``minimum`` is a 400."""
+    try:
+        value = int(request.query.get(name, default))
+    except ValueError:
+        value = None
+    if value is None or value < minimum:
+        raise web.HTTPBadRequest(text=error_text(t("errors.api.bad_query_number", name=name, minimum=minimum)),
+                                 content_type="application/json")
+    return value
+
+
 @web.middleware
 async def errors_as_json(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
     """Answer what a handler raises: an ``HTTPException`` passes through, a configuration that fails validation
