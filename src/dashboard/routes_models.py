@@ -23,7 +23,7 @@ from src.i18n import t
 from src.llm.catalog import add_unscored_models
 from src.secrets import redact
 
-_CHECKED_REF = "HEAD"  # the registry the check staffs: the one the organization screen shows by default
+_CHECKED_REF = "HEAD"  # the registry the check staffs: the project's, not the one of a run
 _LIST_MODELS_TIMEOUT = 30.0  # seconds a provider has to answer its model listing
 _RUNTIME_CHANGED = "errors.api.runtime_changed"
 

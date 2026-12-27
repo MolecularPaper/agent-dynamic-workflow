@@ -30,6 +30,7 @@ from src.markdown import render_html
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
+_PROJECT_REF = "HEAD"  # the revision the project's own organization is read from
 # What an overview row is derived from: message count, last message id, the provider the run waits for and its
 # pause kind (if any), the time the pause ends (if any), acknowledged messages.
 _SummaryKey = tuple[int, str, tuple[str, str] | None, str | None, int]
@@ -142,10 +143,7 @@ class PageRoutes:
         git = self._context.rt.git
         with_worktree = set(await git.worktrees_snapshot())  # read-only: never waits for a checkout in progress
         branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
-        org = self._context.rt.org_of(run)
-        if org is None and view.directive is not None:
-            text = await git.read_file(naming.base_branch(run), REGISTRY_PATH) if branches else None
-            org = OrgRegistry.from_yaml(text) if text else None
+        org = await self._run_org(run) if view.directive is not None else None
         health = self._health()
         paused = self._paused_providers(health)
         provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
@@ -170,11 +168,28 @@ class PageRoutes:
         branches = await git.list_branches("") if has_commits else []
         return web.json_response(data.new_run(branches, await git.current_branch(), has_commits=has_commits))
 
+    async def _run_org(self, run: str) -> OrgRegistry | None:
+        """The organization ``run`` works with: the one this process holds, else the registry on its run branch.
+        None while there is neither (the branch is not created yet, or is on another machine)."""
+        org = self._context.rt.org_of(run)
+        if org is None:
+            text = await self._context.rt.git.read_file(naming.base_branch(run), REGISTRY_PATH)
+            org = OrgRegistry.from_yaml(text) if text else None
+        return org
+
     async def org(self, request: web.Request) -> web.Response:
-        ref = request.query.get("ref", "HEAD")
+        """The organization at ``ref`` (the project's HEAD unless given) or, with ``run``, the one of that run,
+        whose changes reach HEAD only when its branch is merged. A run without a registry of its own is answered
+        with the one at ``ref``."""
+        ref, run = request.query.get("ref", _PROJECT_REF), request.query.get("run")
         if not _GIT_REF.fullmatch(ref):
             return web.json_response({"error": t("errors.api.bad_git_ref")}, status=400)
+        if run is not None:
+            org = await self._run_org(await self._run_list.require(run))
+            if org is not None:
+                return web.json_response({"run": run, "ref": naming.base_branch(run), "from_registry": True,
+                                         **data.org_tree(org, self._context.rt.catalog)})
         text = await self._context.rt.git.read_file(ref, REGISTRY_PATH)
         org = OrgRegistry.from_yaml(text) if text else default_registry()
-        return web.json_response({"ref": ref, "from_registry": text is not None,
+        return web.json_response({"run": run, "ref": ref, "from_registry": text is not None,
                                  **data.org_tree(org, self._context.rt.catalog)})

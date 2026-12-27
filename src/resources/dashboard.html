@@ -186,6 +186,7 @@
   .d2 td:first-child { padding-left: 24px; } .d3 td:first-child { padding-left: 40px; }
 
   /* organization: division > department > team */
+  #org-source { max-width: 360px; text-overflow: ellipsis; }
   .org { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); align-items: start; }
   .division { display: flex; flex-direction: column; gap: 10px; }
   .division > header { display: flex; gap: 8px; align-items: center; padding-bottom: 6px; border-bottom: 3px solid var(--p1); }
@@ -316,6 +317,7 @@
               listTab: "shown", picking: false, picked: {}, bulk: null,
               afterStart: false,  // a start requested on this page: the run screen opens once it is running
               auto: true,  // reload every 5 seconds
+              orgPick: null,  // org screen: whose organization the operator chose, a run id or "" for the project
               fix: null,  // the remedy being carried out ({id, code, run}): its button shows the progress, the others wait
               failure: null,  // why the last remedy did not work; stays until it is dismissed or another remedy starts
               newRun: null, base: null,  // new-run popup: what it offers (/api/new-run) and the base branch chosen in it
@@ -441,7 +443,7 @@
           const [detail] = await Promise.all([api("/api/runs/" + encodeURIComponent(run) + "?message_limit=0"), S.tab === "messages" ? loadMessages() : null]);
           if (S.run === run) S.detail = detail;
         }
-        if (live && route === "org") S.org = await api("/api/org");
+        if (live && route === "org") { const run = orgRun(); S.org = await api("/api/org" + (run ? "?run=" + encodeURIComponent(run) : "")); }
         if (live && route === "models") S.models = await api("/api/models");
         if (route === "settings") {
           const st = await api("/api/settings");
@@ -778,13 +780,29 @@
     !a.model ? tr("org.unassigned") : a.score == null ? tr("org.model", { model: a.model })
       : tr("org.model_scored", { model: a.model, score: a.score })].join("\n");
   const agent = (a, role) => a ? `<span class="agent${a.model ? "" : " none"}"${tip(agentTip(a, role))}><i>${role}</i>${esc(a.name)}</span>` : "";
+  // A run changes the organization on its own branch, and the project has the changes once that branch is merged. The
+  // screen therefore follows the newest run that is not cancelled, until the operator picks another run or the project.
+  // A run whose history is not loaded (Discord, after a restart) has the state "unknown" and counts as not cancelled.
+  const orgRuns = () => (S.overview ? S.overview.runs : []).filter((r) => !r.hidden).sort((a, b) => a.run < b.run ? 1 : -1);  // ids start with the time
+  function orgRun() {  // the run whose organization is on display; "" for the project's
+    const runs = orgRuns();
+    if (S.orgPick === "" || runs.some((r) => r.run === S.orgPick)) return S.orgPick;
+    const newest = runs.find((r) => r.state !== "cancelled");
+    return newest ? newest.run : "";
+  }
+  function orgPicker() {  // nothing to choose from until there is a run
+    const shown = orgRun(), runs = orgRuns(); if (!runs.length) return "";
+    return `<select id="org-source"${tip(tr("org.source.tip"))}><option value="">${tx("org.source.project")}</option>` +
+      runs.map((r) => `<option value="${esc(r.run)}" ${shown === r.run ? "selected" : ""}>${r.loaded ? `${short(r.started_at)} ${esc(r.title || r.run)}` : esc(r.run)}</option>`).join("") + "</select>";
+  }
   function renderOrg() {
     const o = S.org; if (!o) return "";
+    if ((o.run || "") !== orgRun()) return `<div class="toolbar">${orgPicker()}</div>`;  // never under another one's name
     const meta = o.from_registry ? tr("org.registered", { ref: o.ref }) : tr("org.default");
     const divisions = o.divisions.map((d) => `<section class="division"><header><h2 class="tip"${tip(tr("org.division_tip", { specialty: d.specialty, head: d.head }))}>${esc(d.name)}</h2>${agent(d.agent, "Division")}</header>
       ${d.departments.map((p) => `<div class="dept"><h3 class="tip"${tip(tr("org.department_tip", { id: p.id, specialty: p.specialty }))}>${esc(p.name)}</h3><div class="agents">${agent(p.manager, "Manager")}${agent(p.planner, "Planner")}</div>
         ${p.teams.map((t) => `<div class="team"><span class="tip"${tip(tr("org.team_tip", { id: t.id, specialty: t.specialty }))}>${esc(t.name)}</span>${agent(t.leader, "Leader")}${t.workers.map((w) => agent(w, "Worker")).join("")}</div>`).join("")}</div>`).join("")}</section>`).join("");
-    return `<div class="toolbar"><span class="muted tip"${tip(meta)}>${tx("org.agents", { count: o.agents })}</span><span class="grow"></span><button id="org-history">${tx("org.history")}</button></div><div class="org">${divisions}</div>`;
+    return `<div class="toolbar">${orgPicker()}<span class="muted tip"${tip(meta)}>${tx("org.agents", { count: o.agents })}</span><span class="grow"></span><button id="org-history">${tx("org.history")}</button></div><div class="org">${divisions}</div>`;
   }
 
   // ------------------------------------------------------------------ models: the catalog by provider
@@ -1305,6 +1323,8 @@
     else if (el.id === "page-size") { S.pageSize = Number(el.value); el.blur(); showPage(1); }
     else if (el.id === "type-filter") { S.typeFilter = el.value; el.blur(); showPage(1); }
     else if (el.id === "start-base") S.base = el.value;
+    // the focus is given up because the refresh waits for a field in use; a load under way asked for the previous one
+    else if (el.id === "org-source") { S.orgPick = el.value; el.blur(); render(); Promise.resolve(inflight).then(load); }
     else if (el.matches("[data-pick]")) { S.picked[el.dataset.pick] = el.checked; render(); }
     else if (el.id === "app-language") changeLanguage(el.value);
     else if (el.matches("[data-path]") && choice(el)) onField(el);
