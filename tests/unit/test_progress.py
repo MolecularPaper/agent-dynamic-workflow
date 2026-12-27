@@ -247,5 +247,5 @@ def test_a_long_list_is_cut_in_the_reply_and_says_how_much_is_left():
     for i in range(1, 8):
         ledger.post(MsgType.TASK, LEADER, f"{ALICE}{i}", f"W{i}/develop/backend/K1", pending=True)
     lines = render_progress(ledger.view, STATE_IN_PROGRESS).splitlines()
-    assert lines[12].startswith("- [ ] `W12`") and lines[13] == t("run.more_messages", count=3)
-    assert len(lines) == 1 + 12 + 1 + 1 + 1 + 5 + 1 and lines[-1] == t("run.more_messages", count=2)
+    assert lines[12].startswith("- [ ] `W12`") and lines[13] == f"- {t('run.more_messages', count=3)}"
+    assert len(lines) == 1 + 12 + 1 + 1 + 1 + 5 + 1 and lines[-1] == f"- {t('run.more_messages', count=2)}"

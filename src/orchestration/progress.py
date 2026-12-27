@@ -174,9 +174,9 @@ def run_progress(view: RunView) -> dict[str, Any]:
 
 
 def _limited(rows: list[str], count: int) -> list[str]:
-    """The first ``count`` rows and, in place of the others, how many they are."""
+    """The first ``count`` rows and, in place of the others, how many they are, as an item of the same list."""
     left = len(rows) - count
-    return rows if left <= 0 else [*rows[:count], t("run.more_messages", count=left)]
+    return rows if left <= 0 else [*rows[:count], f"- {t('run.more_messages', count=left)}"]
 
 
 def _todo_row(entry: dict[str, Any]) -> str:
