@@ -15,19 +15,19 @@ from src.diagnosis import AT_NEW_RUN, Diagnosis, describe_record
 from src.domain.address import USER
 from src.domain.envelope import Envelope, MsgType, Verdict
 from src.domain.org import AgentSpec, OrgRegistry
-from src.domain.work import (
-    BUDGET_QUESTION,
-    CLARIFICATION_QUESTION,
-    RETRY_PAUSE,
-    USAGE_LIMIT_PAUSE,
-    RunView,
-    depth,
-)
+from src.domain.work import CLARIFICATION_QUESTION, RunView, depth
 from src.gitops import naming
 from src.i18n import t
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter, NoEligibleModel
 from src.markdown import render_html, title_of
+from src.orchestration.run_state import (
+    PROVIDER_PAUSE_STATES,
+    STATE_BLOCKED,
+    STATE_IN_PROGRESS,
+    STATE_UNKNOWN,
+    run_state,
+)
 from src.orchestration.status import render_status
 from src.problems import REPO_WITHOUT_COMMIT
 
@@ -39,51 +39,13 @@ MESSAGE_PAGE_SIZE = 20  # messages on a page of the message list, unless the req
 MESSAGE_PAGE_MAX = 100  # largest size of that page
 _ORG_CHANGES = 30  # newest entries of the organization's change history shown with the tree
 
-# Values of a run's ``state``; the page (``dashboard.html``) reads the same strings.
-_STATE_CANCELLED = "cancelled"
-STATE_FINISHED = "finished"
-_STATE_WAITING_ANSWER = "waiting_answer"
-_STATE_PAUSED_BUDGET = "paused_budget"
-_STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
-_STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
-_STATE_STALLED = "stalled"
-_STATE_BLOCKED = "blocked"
-STATE_IN_PROGRESS = "in_progress"
-_STATE_UNKNOWN = "unknown"  # a run this process has not loaded
-_PROVIDER_PAUSE_STATES = (_STATE_PAUSED_USAGE_LIMIT, _STATE_PAUSED_PROVIDER_RETRY)
-# The states of a run that waits for the operator or for a provider.
-WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *_PROVIDER_PAUSE_STATES)
 # The states in which stopped work is what the operator attends to first (a question or a pause outranks it).
-_ACTION_STATES = (_STATE_BLOCKED, STATE_IN_PROGRESS)
+_ACTION_STATES = (STATE_BLOCKED, STATE_IN_PROGRESS)
 _FAILURE_KEYS = ("attempts", "error")  # of a failure, shown with its dead letter
 
 
 def open_questions(view: RunView) -> list[Envelope]:
     return view.open_questions()
-
-
-def run_state(view: RunView, paused_for_limit: bool = False) -> str:
-    """cancelled | finished | waiting_answer | paused_budget | paused_usage_limit | blocked | stalled |
-    in_progress.
-
-    ``blocked``: the only messages left are dead letters (every attempt failed; the operator redelivers them).
-    ``stalled``: the run is not finished and has no unprocessed message at all, so nothing can happen any
-    more. A handler posts what follows from a message before that message is acked, so a live run always has
-    one pending; this state is a lost message, never a quiet moment."""
-    if view.cancelled:
-        return _STATE_CANCELLED
-    if view.finished:
-        return STATE_FINISHED
-    questions = open_questions(view)
-    if questions:
-        return _STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else _STATE_WAITING_ANSWER
-    if paused_for_limit:
-        return _STATE_PAUSED_USAGE_LIMIT
-    if not view.unacked_actionable():
-        return _STATE_STALLED
-    if not view.pending():
-        return _STATE_BLOCKED
-    return STATE_IN_PROGRESS
 
 
 def envelope_row(env: Envelope) -> dict[str, Any]:
@@ -156,34 +118,31 @@ def _instruction(view: RunView) -> str:
     return str(directive.payload.get("instruction", "")) if directive is not None else ""
 
 
-def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paused_provider: str | None = None,
-                paused_kind: str = USAGE_LIMIT_PAUSE, items: list[dict[str, Any]] | None = None,
-                paused_until: str | None = None,
+def run_summary(run: str, view: RunView, *, pause: tuple[str, str] | None = None, paused_until: str | None = None,
+                items: list[dict[str, Any]] | None = None,
                 dead: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     """One row of the runs table. A run this process has not loaded has only ``loaded: false``.
 
-    ``paused_for_limit`` says the run only waits for a provider: a plan's usage limit (``paused_usage_limit``)
-    or, with ``paused_kind="retry"``, the cooldown after a provider kept failing (``paused_provider_retry``).
+    ``pause`` is the (provider, pause kind) of a run that only waits for a provider (``provider_pauses``).
     ``action_needed`` says that every stopped message of the run stopped for a diagnosed problem, so the run
     waits for a remedy the operator chooses and not for the repair of an unknown fault."""
     directive = view.directive
     if directive is None:
-        return {"run": run, "loaded": False, "state": _STATE_UNKNOWN, "messages": len(view.envelopes)}
+        return {"run": run, "loaded": False, "state": STATE_UNKNOWN, "messages": len(view.envelopes)}
     usage = view.total_usage()
     items = work_items(view) if items is None else items
     report = view.last(MsgType.FINAL_REPORT)
     questions = open_questions(view)
-    state = run_state(view, paused_for_limit)
-    if state == _STATE_PAUSED_USAGE_LIMIT and paused_kind == RETRY_PAUSE:
-        state = _STATE_PAUSED_PROVIDER_RETRY
+    paused_provider, pause_kind = pause or (None, None)
+    state = run_state(view, pause_kind)
     problems, undiagnosed = _dead_letters(view) if dead is None else dead
     return {
         "run": run, "loaded": True, "state": state,
         "action_needed": state in _ACTION_STATES and bool(problems) and not undiagnosed,
         # named only while the pause is what the run waits for (an open question outranks it in run_state)
-        "paused_provider": paused_provider if state in _PROVIDER_PAUSE_STATES else None,
+        "paused_provider": (paused_provider or None) if state in PROVIDER_PAUSE_STATES else None,
         # when the provider the run waits for comes back (ISO, UTC): what an operator or a watchdog plans by
-        "paused_until": paused_until if state in _PROVIDER_PAUSE_STATES else None,
+        "paused_until": paused_until if state in PROVIDER_PAUSE_STATES else None,
         "dead_letters": len(view.dead_letters()), "pending_messages": len(view.pending()),
         "title": title_of(_instruction(view))[:SUMMARY_CHARS],
         "base_branch": directive.payload.get("base_branch"),
@@ -208,12 +167,11 @@ def run_summary(run: str, view: RunView, *, paused_for_limit: bool = False, paus
 
 
 def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_summary: str | None,
-               paused_for_limit: bool = False, paused_provider: str | None = None, paused_kind: str = USAGE_LIMIT_PAUSE,
-               message_limit: int = MESSAGE_LIMIT, paused_until: str | None = None) -> dict[str, Any]:
+               pause: tuple[str, str] | None = None, paused_until: str | None = None,
+               message_limit: int = MESSAGE_LIMIT) -> dict[str, Any]:
     items = work_items(view) if view.directive is not None else []
     problems, undiagnosed = _dead_letters(view)
-    detail = run_summary(run, view, paused_for_limit=paused_for_limit, paused_provider=paused_provider,
-                         paused_kind=paused_kind, items=items, paused_until=paused_until, dead=(problems, undiagnosed))
+    detail = run_summary(run, view, pause=pause, paused_until=paused_until, items=items, dead=(problems, undiagnosed))
     if not detail["loaded"]:
         return detail
     report = view.last(MsgType.FINAL_REPORT)
