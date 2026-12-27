@@ -21,6 +21,7 @@ from src.i18n import t
 from src.llm.catalog import ModelCatalog
 from src.llm.router import ModelRouter, NoEligibleModel
 from src.markdown import render_html, title_of
+from src.orchestration.progress import run_progress
 from src.orchestration.run_state import (
     PROVIDER_PAUSE_STATES,
     STATE_BLOCKED,
@@ -178,6 +179,7 @@ def run_detail(run: str, view: RunView, *, branches: list[dict[str, Any]], org_s
     answered = {q.id: bool(view.replies_to(q.id)) for q in view.of_type(MsgType.QUESTION)}
     detail.update({
         "instruction_html": render_html(_instruction(view)),
+        "progress": run_progress(view),
         "work_item_rows": items,
         "usage_by_agent": usage_by_agent(view),
         "questions": [{**envelope_row(q), "answered": answered[q.id], "kind": q.payload.get("kind", CLARIFICATION_QUESTION)}

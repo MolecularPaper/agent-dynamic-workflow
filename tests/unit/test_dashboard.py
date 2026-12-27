@@ -80,6 +80,19 @@ def test_a_summary_names_the_provider_a_run_waits_for(pause, state, provider):
     assert row["paused_until"] == ("2026-12-27T04:00:00+00:00" if pause else None)
 
 
+def test_the_detail_of_a_run_adds_the_progress_to_what_a_client_of_the_previous_version_reads():
+    order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     summary="do W1")
+    done = Envelope(run="r1", type=MsgType.REVIEW, sender="director", to="div:engineering", work_item="W1",
+                    payload={"verdict": "APPROVE"})
+    detail = data.run_detail("r1", _view(_directive(), order, done), branches=[], org_summary=None)
+    assert detail["progress"]["percent"] == 90 and [e["id"] for e in detail["progress"]["todo"]] == ["W1"]
+    assert detail["work_items"] == {"total": 1, "approved": 1}
+    assert [r["id"] for r in detail["work_item_rows"]] == ["W1"]
+    assert detail["status_markdown"].startswith("# ADW run `r1`")  # the progress is not part of the document
+    assert "progress" not in data.run_detail("r2", _view(), branches=[], org_summary=None)  # a run not loaded
+
+
 def _notes(count: int, run: str = "r1", **fields) -> list[Envelope]:
     """``count`` messages whose summaries say their order, from ``note 0`` on."""
     note = {"type": MsgType.STATUS, "sender": "runtime", "to": "log", **fields}
