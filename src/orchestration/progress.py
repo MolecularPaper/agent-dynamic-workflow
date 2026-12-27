@@ -37,28 +37,28 @@ _REPLY_TODO_ROWS = 12  # entries of the todo list in the reply
 _REPLY_CURRENT_ROWS = 5  # entries of the current work in the reply
 
 # States of an entry of the todo list.
-DONE = "done"  # approved
-ACTIVE = "active"  # issued and not approved
-PLANNED = "planned"  # not issued yet, or left behind by a cancelled run
-_BOXES = {DONE: "[x]", ACTIVE: "[~]", PLANNED: "[ ]"}
+_DONE = "done"  # approved
+_ACTIVE = "active"  # issued and not approved
+_PLANNED = "planned"  # not issued yet, or left behind by a cancelled run
+_BOXES = {_DONE: "[x]", _ACTIVE: "[~]", _PLANNED: "[ ]"}
 
 # What an agent does with a message it has not finished: the names of the texts in ``run.progress.activities``.
-ANALYZE = "analyze"
-ORGANIZE = "organize"
-DISPATCH = "dispatch"
-PLAN = "plan"
-WORK = "work"
-REVIEW = "review"
-REVISE = "revise"
-REPORT = "report"
+_ANALYZE = "analyze"
+_ORGANIZE = "organize"
+_DISPATCH = "dispatch"
+_PLAN = "plan"
+_WORK = "work"
+_REVIEW = "review"
+_REVISE = "revise"
+_REPORT = "report"
 _ACTIVITY_OF = {
-    MsgType.DIRECTIVE: ANALYZE, MsgType.ANSWER: ANALYZE,
-    MsgType.ORG_ASSESS_REQUEST: ORGANIZE, MsgType.ORG_PROPOSAL: ORGANIZE,
-    MsgType.TEAM_PROPOSAL: ORGANIZE, MsgType.WORKER_PROPOSAL: ORGANIZE,
-    MsgType.ORG_ASSESSMENT: DISPATCH, MsgType.WORK_ORDER: PLAN, MsgType.PLAN_REQUEST: PLAN, MsgType.PLAN: PLAN,
-    MsgType.TASK: WORK, MsgType.SUBMISSION: REVIEW, MsgType.REVIEW: REVISE,
+    MsgType.DIRECTIVE: _ANALYZE, MsgType.ANSWER: _ANALYZE,
+    MsgType.ORG_ASSESS_REQUEST: _ORGANIZE, MsgType.ORG_PROPOSAL: _ORGANIZE,
+    MsgType.TEAM_PROPOSAL: _ORGANIZE, MsgType.WORKER_PROPOSAL: _ORGANIZE,
+    MsgType.ORG_ASSESSMENT: _DISPATCH, MsgType.WORK_ORDER: _PLAN, MsgType.PLAN_REQUEST: _PLAN, MsgType.PLAN: _PLAN,
+    MsgType.TASK: _WORK, MsgType.SUBMISSION: _REVIEW, MsgType.REVIEW: _REVISE,
 }
-ACTIVITIES = frozenset({*_ACTIVITY_OF.values(), REPORT})
+ACTIVITIES = frozenset({*_ACTIVITY_OF.values(), _REPORT})
 
 
 class _Items:
@@ -130,7 +130,8 @@ def _todo(view: RunView, items: _Items) -> list[dict[str, Any]]:
     """The Director's work orders. Under one that is in progress, its departments when there are several: a
     single department has the objective of the work order itself."""
     def entry(item: str, depth: int) -> dict[str, Any]:
-        state = DONE if item in items.approved else ACTIVE if item in items.issued and not view.cancelled else PLANNED
+        issued = item in items.issued and not view.cancelled
+        state = _DONE if item in items.approved else _ACTIVE if issued else _PLANNED
         return {"id": item, "title": items.titles.get(item, ""), "depth": depth, "state": state,
                 "percent": _percent(items.share(item))}
 
@@ -138,7 +139,7 @@ def _todo(view: RunView, items: _Items) -> list[dict[str, Any]]:
     for order in items.children(_RUN):
         rows.append(entry(order, 1))
         departments = items.children(order)
-        if rows[-1]["state"] == ACTIVE and len(departments) > 1:
+        if rows[-1]["state"] == _ACTIVE and len(departments) > 1:
             rows += [entry(department, 2) for department in departments]
     return rows
 
@@ -152,7 +153,7 @@ def _current(view: RunView, items: _Items, reporting: bool) -> list[dict[str, An
         if activity is None or env.to in rows or (env.type == MsgType.REVIEW and env.verdict == Verdict.APPROVE):
             continue
         if reporting and env.to == DIRECTOR:
-            activity = REPORT
+            activity = _REPORT
         rows[env.to] = {"agent": env.to, "activity": activity, "work_item": env.work_item,
                         "title": items.titles.get(env.work_item or "", ""), "since": env.ts}
     return list(rows.values())
@@ -167,7 +168,7 @@ def run_progress(view: RunView) -> dict[str, Any]:
     return {
         "percent": 100 if view.finished else _percent(items.share(_RUN)),
         "todo": _todo(view, items),
-        "report": DONE if view.finished else ACTIVE if reporting else PLANNED,
+        "report": _DONE if view.finished else _ACTIVE if reporting else _PLANNED,
         "current": [] if view.finished or view.cancelled else _current(view, items, reporting),
     }
 
