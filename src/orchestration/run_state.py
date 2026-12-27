@@ -12,20 +12,20 @@ from src.domain.work import BUDGET_QUESTION, RETRY_PAUSE, USAGE_LIMIT_PAUSE, Run
 
 # Values of a run's ``state``; the page (``dashboard.html``) reads the same strings, and the text of each is in
 # the catalogs under ``states``.
-STATE_CANCELLED = "cancelled"
+_STATE_CANCELLED = "cancelled"
 STATE_FINISHED = "finished"
-STATE_WAITING_ANSWER = "waiting_answer"
-STATE_PAUSED_BUDGET = "paused_budget"
-STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
-STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
-STATE_STALLED = "stalled"
+_STATE_WAITING_ANSWER = "waiting_answer"
+_STATE_PAUSED_BUDGET = "paused_budget"
+_STATE_PAUSED_USAGE_LIMIT = "paused_usage_limit"
+_STATE_PAUSED_PROVIDER_RETRY = "paused_provider_retry"
+_STATE_STALLED = "stalled"
 STATE_BLOCKED = "blocked"
 STATE_IN_PROGRESS = "in_progress"
 STATE_UNKNOWN = "unknown"  # a run this process has not loaded
-_STATE_OF_PAUSE = {USAGE_LIMIT_PAUSE: STATE_PAUSED_USAGE_LIMIT, RETRY_PAUSE: STATE_PAUSED_PROVIDER_RETRY}
+_STATE_OF_PAUSE = {USAGE_LIMIT_PAUSE: _STATE_PAUSED_USAGE_LIMIT, RETRY_PAUSE: _STATE_PAUSED_PROVIDER_RETRY}
 PROVIDER_PAUSE_STATES = tuple(_STATE_OF_PAUSE.values())
 # The states of a run that waits for the operator or for a provider.
-WAITING_STATES = (STATE_WAITING_ANSWER, STATE_PAUSED_BUDGET, *PROVIDER_PAUSE_STATES)
+WAITING_STATES = (_STATE_WAITING_ANSWER, _STATE_PAUSED_BUDGET, *PROVIDER_PAUSE_STATES)
 
 
 def provider_pauses(health: dict[str, Any]) -> dict[str, tuple[str, str]]:
@@ -51,16 +51,16 @@ def run_state(view: RunView, pause_kind: str | None = None) -> str:
     more. A handler posts what follows from a message before that message is acked, so a live run always has
     one pending; this state is a lost message, never a quiet moment."""
     if view.cancelled:
-        return STATE_CANCELLED
+        return _STATE_CANCELLED
     if view.finished:
         return STATE_FINISHED
     questions = view.open_questions()
     if questions:
-        return STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else STATE_WAITING_ANSWER
+        return _STATE_PAUSED_BUDGET if questions[-1].payload.get("kind") == BUDGET_QUESTION else _STATE_WAITING_ANSWER
     if pause_kind is not None:
         return _STATE_OF_PAUSE[pause_kind]
     if not view.unacked_actionable():
-        return STATE_STALLED
+        return _STATE_STALLED
     if not view.pending():
         return STATE_BLOCKED
     return STATE_IN_PROGRESS
