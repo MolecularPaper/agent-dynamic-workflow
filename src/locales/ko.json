@@ -859,6 +859,7 @@
     },
     "progress": {
       "title": "진행도",
+      "tip": "전체 작업에서 승인된 작업의 비율입니다.",
       "report": "최종 검증과 보고서 작성",
       "current": "현재 작업",
       "activities": {

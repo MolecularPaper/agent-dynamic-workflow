@@ -859,6 +859,7 @@
     },
     "progress": {
       "title": "Progress",
+      "tip": "The share of the work that is approved.",
       "report": "Final checks and report",
       "current": "Current work",
       "activities": {

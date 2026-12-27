@@ -335,6 +335,34 @@ async def test_the_runtime_mark_follows_the_health_on_every_screen(page, live):
         await live.rt.stop()
 
 
+async def test_the_work_item_tab_starts_with_the_progress_and_follows_the_run(page, live):
+    """The first entry of the tab is the percent, the todo list and the current work. A title an agent wrote is
+    text on the page, and the next poll shows an approval."""
+    async def post(type_: MsgType, to: str, item: str | None = None, sender: str = "director", **payload) -> None:
+        await live.messenger.post(Envelope(run=A, type=type_, sender=sender, to=to, work_item=item, payload=payload))
+
+    login, docs = 'Build the login <img src="/missing.png" onerror="window.tagRan = true">', "Write the guide"
+    await post(MsgType.DISPATCH_PLAN, "log", work_orders=[
+        {"id": "W1", "division": "engineering", "objective": login},
+        {"id": "W2", "division": "governance", "objective": docs}])
+    await post(MsgType.WORK_ORDER, "div:engineering", "W1")
+    await page.goto(f"{live.url}#/runs/{A}")
+    await page.click(".detail [data-tab='items']")
+    await page.wait_for_selector(".progress .todo")
+    assert await page.evaluate("document.querySelector('.tabbody').firstElementChild.className") == "progress"
+    shown = """() => [document.querySelector('.progress .total b').innerText,
+        ...[...document.querySelector('.progress .todo').querySelectorAll('.what')].map((el) =>
+            [el.className.replace('what ', ''), el.innerText.trim(), el.nextElementSibling.nextElementSibling.innerText])]"""
+    report = ["planned", "최종 검증과 보고서 작성", ""]
+    assert await page.evaluate(shown) == ["0%", ["active", login, "0%"], ["planned", docs, "0%"], report]
+    current = page.locator(".progress .todo").nth(1)
+    assert (await current.inner_text()).split("\n") == ["지시 분석", "director", "계획 수립", login, "W1", "div:engineering"]
+    assert await page.evaluate("window.tagRan") is None and await page.locator(".progress img").count() == 0
+    await post(MsgType.REVIEW, "div:engineering", "W1", verdict="APPROVE")
+    await page.wait_for_selector(".progress .what.done", timeout=20000)
+    assert await page.evaluate(shown) == ["45%", ["done", login, "100%"], ["planned", docs, "0%"], report]
+
+
 async def test_an_error_message_is_marked_red_in_the_message_tab(page, live):
     """An ERROR message is a fault in the colors of IEC 60073: its chip in the message tab is filled red."""
     await live.messenger.post(Envelope(run=A, type=MsgType.ERROR, sender="runtime", to="user", summary="boom"))
