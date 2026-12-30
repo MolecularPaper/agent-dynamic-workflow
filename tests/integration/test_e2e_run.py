@@ -301,7 +301,8 @@ async def test_slash_commands_load_history_after_a_restart(repo):
     run = await rt.start_run("main", "Build a calculator")
     await rt.send(run, MsgType.QUESTION, "director", "user", summary="Budget reached", payload={"kind": "budget"})
     assert await rt.answer(None, "go on", budget_usd=5) == t("commands.answer_recorded", run=run)
-    assert "Build a calculator" in await rt.status(run)
+    progress, document = await rt.status(run)
+    assert progress.startswith(f"## {t('run.progress.title')} 0% · ") and "Build a calculator" in document
     view = RunView(await messenger.history(run))
     assert view.approved_budget_increase() == 5
 

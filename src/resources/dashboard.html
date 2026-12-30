@@ -184,6 +184,22 @@
   .tabbody h3:first-child { margin-top: 0; }
   .tabbody ul { margin: 0; padding-left: 18px; }
   .d2 td:first-child { padding-left: 24px; } .d3 td:first-child { padding-left: 40px; }
+  /* progress: the share of the run that is done, its todo list and the current work */
+  .progress { display: grid; gap: 8px; margin-bottom: 20px; }
+  .progress .total { display: flex; gap: 12px; align-items: center; }
+  .progress .total b { font-size: 20px; line-height: 1; font-variant-numeric: tabular-nums; }
+  .progress .bar { flex: 1; height: 8px; background: var(--code); }
+  .progress .bar i { display: block; height: 100%; background: var(--p1); transition: width .3s; }
+  .todo { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; font-size: 13px; }
+  .todo .what { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .todo .what.sub { padding-left: 22px; }
+  .todo .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .todo .what.done, .todo .num.done { color: var(--muted); }
+  /* the box of an entry: a tick when it is done, a dash while it is in progress, empty before it starts */
+  .todo .box { flex: none; width: 14px; height: 14px; border: 1px solid var(--edge); }
+  .todo .done > .box { background: var(--neutral); border-color: var(--neutral); }
+  .todo .done > .box::after { content: ""; display: block; height: 100%; background: #fff; clip-path: polygon(14% 50%, 26% 38%, 42% 56%, 76% 20%, 88% 32%, 42% 80%); }
+  .todo .active > .box { border-color: var(--green); background: linear-gradient(#fff, #fff) center / 8px 2px no-repeat var(--green); }
 
   /* organization: division > department > team */
   #org-source { max-width: 360px; text-overflow: ellipsis; }
@@ -720,12 +736,23 @@
       ${(r.checks || []).length ? `<h3>${tx("run.report.check_commands")}</h3><pre>` + esc(JSON.stringify(r.checks, null, 1)) + "</pre>" : ""}
       ${r.delivery_error ? `<div class="msg err">${tx("run.report.delivery_failed")} ${esc(r.delivery_error)}</div>` : ""}`;
   }
+  // The first entry of the work item tab: how far the run is, its todo list and what its agents work on now.
+  function progress(p) {
+    const title = (text) => `<span class="ttl"${tip(text)}>${esc(text)}</span>`;
+    const code = (text) => `<span>${text ? `<code>${esc(text)}</code>` : ""}</span>`;
+    const todo = [...p.todo, { state: p.report, title: tr("run.progress.report"), depth: 1 }].map((e) =>
+      `<span class="what ${e.state}${e.depth > 1 ? " sub" : ""}"><i class="box"></i>${title(e.title || e.id)}</span>${code(e.id)}<span class="num ${e.state}">${e.id ? e.percent + "%" : ""}</span>`).join("");
+    const current = p.current.map((c) =>
+      `<span class="what"><span class="chip normal">${tx("run.progress.activities." + c.activity)}</span>${title(c.title)}</span>${code(c.work_item)}${code(c.agent)}`).join("");
+    return `<section class="progress"><div class="total"><b class="tip"${tip(tr("run.progress.tip"))}>${p.percent}%</b><div class="bar"><i style="width:${p.percent}%"></i></div></div>
+      <div class="todo">${todo}</div>${current ? `<h3>${tx("run.progress.current")}</h3><div class="todo">${current}</div>` : ""}</section>`;
+  }
   function tabItems(d) {
     const items = d.work_item_rows.length ? `<table><thead><tr><th>${tx("run.tabs.items")}</th><th>${tx("run.items.owner")}</th><th>${tx("common.state")}</th></tr></thead><tbody>` +
       d.work_item_rows.map((w) => `<tr class="d${Math.min(w.depth, 3)}"><td${tip(tr("run.items.branch_tip", { branch: w.branch || "-", time: when(w.updated_at) }))}><code>${esc(w.id)}</code></td><td><code>${esc(w.owner)}</code></td>
         <td><span class="chip ${w.approved ? "normal" : verdictMark(w.verdict)}">${esc(w.state || "?")}${w.verdict ? " " + esc(w.verdict) : ""}</span></td></tr>`).join("") + "</tbody></table>" : `<p class="muted">${tx("common.none")}</p>`;
     const branches = d.branches.length ? `<h3>${tx("run.items.branches")}</h3><div class=\"agents\">` + d.branches.map((b) => `<span class="agent"><code>${esc(b.branch)}</code>${b.worktree ? "<i>worktree</i>" : ""}</span>`).join("") + "</div>" : "";
-    return items + branches;
+    return progress(d.progress) + items + branches;
   }
   // The page numbers offered: the first, the last and the ones around the page on display. A gap is null, or the
   // number itself where only one is left out.

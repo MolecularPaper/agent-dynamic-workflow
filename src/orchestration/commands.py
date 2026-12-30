@@ -16,6 +16,8 @@ from src.domain.work import BUDGET_QUESTION
 from src.gitops.service import GitError
 from src.i18n import t
 from src.orchestration.context import new_run_id, resume_wait_reason
+from src.orchestration.progress import render_progress
+from src.orchestration.run_state import provider_pauses, run_state
 from src.orchestration.status import render_status
 
 if TYPE_CHECKING:
@@ -90,11 +92,16 @@ class UserCommands:
         await self.rt.send(run, MsgType.CANCEL, USER, DIRECTOR, summary="cancelled by user")
         return t("commands.cancelled", run=run)
 
-    async def status(self, run: str | None) -> str:
+    async def status(self, run: str | None) -> list[str]:
+        """The sections of the reply: how far the run is, then the status document."""
         runs = [run] if run else (await self.rt.messenger.list_runs())[-1:]
         if not runs:
-            return t("commands.no_runs")
-        return render_status(await self.rt.loaded_view(runs[0]))
+            return [t("commands.no_runs")]
+        view = await self.rt.loaded_view(runs[0])
+        if view.directive is None:
+            return [render_status(view)]
+        _, pause_kind = provider_pauses(self.rt.health()).get(runs[0], (None, None))
+        return [render_progress(view, run_state(view, pause_kind)), render_status(view)]
 
     async def resume_command(self, run: str, *, lift_limit: bool = False) -> str:
         count = await self.rt.resume(run, lift_limit=lift_limit)

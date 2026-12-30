@@ -857,6 +857,22 @@
       "check_commands": "최종 검증 명령",
       "delivery_failed": "전달 실패:"
     },
+    "progress": {
+      "title": "진행도",
+      "tip": "전체 작업에서 승인된 작업의 비율입니다.",
+      "report": "최종 검증과 보고서 작성",
+      "current": "현재 작업",
+      "activities": {
+        "analyze": "지시 분석",
+        "organize": "조직 구성",
+        "dispatch": "작업 배정",
+        "plan": "계획 수립",
+        "work": "작업 수행",
+        "review": "결과 검토",
+        "revise": "내용 수정",
+        "report": "최종 검증"
+      }
+    },
     "items": {
       "owner": "담당",
       "branch_tip": "브랜치 {{branch}}\n갱신 {{time}}",

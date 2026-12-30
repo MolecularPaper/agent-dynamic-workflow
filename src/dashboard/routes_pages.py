@@ -23,10 +23,10 @@ from src.dashboard.jsonapi import json_object, query_int
 from src.dashboard.run_list import RunList
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
-from src.domain.work import USAGE_LIMIT_PAUSE
 from src.gitops import naming
 from src.i18n import catalog_text, t
 from src.markdown import render_html
+from src.orchestration.run_state import STATE_FINISHED, STATE_IN_PROGRESS, WAITING_STATES, provider_pauses
 from src.resources import DASHBOARD_PAGE, packaged_text
 
 _GIT_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}")  # never starts with '-': no git option injection
@@ -39,9 +39,9 @@ _SummaryKey = tuple[int, str, tuple[str, str] | None, str | None, int]
 def _totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The counts and the cost shown above a tab of the run list, over the rows of that tab."""
     return {"runs": len(rows), "cost_usd": round(sum(r.get("cost_usd", 0) for r in rows), 6),
-            "in_progress": sum(1 for r in rows if r["state"] == data.STATE_IN_PROGRESS),
-            "waiting": sum(1 for r in rows if r["state"] in data.WAITING_STATES),
-            "finished": sum(1 for r in rows if r["state"] == data.STATE_FINISHED)}
+            "in_progress": sum(1 for r in rows if r["state"] == STATE_IN_PROGRESS),
+            "waiting": sum(1 for r in rows if r["state"] in WAITING_STATES),
+            "finished": sum(1 for r in rows if r["state"] == STATE_FINISHED)}
 
 
 class PageRoutes:
@@ -84,23 +84,9 @@ class PageRoutes:
     def _health(self) -> dict[str, Any]:
         return self._context.rt.health() if self._context.live else {"live": False}
 
-    @staticmethod
-    def _paused_providers(health: dict[str, Any]) -> dict[str, tuple[str, str]]:
-        """run -> (provider, pause kind) it waits for (the first pause listing it), for runs with nothing else
-        active."""
-        paused = set(health.get("paused_runs", []))
-        found: dict[str, tuple[str, str]] = {}
-        for pause in health.get("pauses", []):
-            for run in pause.get("runs", []):
-                if run in paused:
-                    found.setdefault(run, (pause["provider"], pause["kind"]))
-        for run in paused:
-            found.setdefault(run, ("", USAGE_LIMIT_PAUSE))
-        return found
-
     async def overview(self, request: web.Request) -> web.Response:
         health = self._health()
-        paused = self._paused_providers(health)
+        paused = provider_pauses(health)
         runs = []
         listed = await self._run_list.run_ids()
         hidden = self._hidden.ids()
@@ -116,10 +102,7 @@ class PageRoutes:
                                 paused.get(run), until, sum(1 for m in view.messages if m.acked))
             cached = self._summaries.get(run)
             if cached is None or cached[0] != key:
-                provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
-                cached = (key, data.run_summary(run, view, paused_for_limit=run in paused,
-                                                paused_provider=provider or None, paused_kind=kind,
-                                                paused_until=until))
+                cached = (key, data.run_summary(run, view, pause=paused.get(run), paused_until=until))
                 self._summaries[run] = cached
             runs.append({**cached[1], "hidden": run in hidden})
         runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
@@ -145,10 +128,8 @@ class PageRoutes:
         branches = [{"branch": b, "worktree": b in with_worktree} for b in await git.list_branches(naming.run_prefix(run))]
         org = await self._run_org(run) if view.directive is not None else None
         health = self._health()
-        paused = self._paused_providers(health)
-        provider, kind = paused.get(run, ("", USAGE_LIMIT_PAUSE))
         detail = data.run_detail(run, view, branches=branches, org_summary=org.summary() if org else None,
-                                 paused_for_limit=run in paused, paused_provider=provider or None, paused_kind=kind,
+                                 pause=provider_pauses(health).get(run),
                                  paused_until=(health.get("paused_until") or {}).get(run), message_limit=limit)
         return web.json_response({**detail, "hidden": run in self._hidden.ids()})
 

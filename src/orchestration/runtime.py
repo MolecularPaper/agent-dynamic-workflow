@@ -643,7 +643,7 @@ class Runtime:
     async def cancel(self, run: str) -> str:
         return await self._commands.cancel(run)
 
-    async def status(self, run: str | None) -> str:
+    async def status(self, run: str | None) -> list[str]:
         return await self._commands.status(run)
 
     # ------------------------------------------------------------------ deleting a run

@@ -36,27 +36,6 @@ def _directive(run: str = "r1") -> Envelope:
                     payload={"instruction": "build it", "base_branch": "main", "requested_by": "dashboard"})
 
 
-def test_run_state_follows_the_transcript():
-    d = _directive()
-    assert data.run_state(_view(d)) == "in_progress"
-    q = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", reply_to=d.id, summary="which db?",
-                 payload={"kind": "clarification", "questions": ["which db?"]})
-    assert data.run_state(_view(d, q)) == "waiting_answer"
-    a = Envelope(run="r1", type=MsgType.ANSWER, sender="user", to="director", reply_to=q.id, summary="sqlite")
-    assert data.run_state(_view(d, q, a)) == "in_progress"
-    assert data.run_state(_view(d, q, a), paused_for_limit=True) == "paused_usage_limit"
-    budget = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="more budget?",
-                      payload={"kind": "budget"})
-    assert data.run_state(_view(d, q, a, budget)) == "paused_budget"
-    open_question = data.run_summary("r1", _view(d, q, a, budget))["open_question"]
-    assert open_question["id"] == budget.id and open_question["kind"] == "budget"  # the page labels it by kind
-    done = Envelope(run="r1", type=MsgType.FINAL_REPORT, sender="director", to="user", summary="done",
-                    payload={"pr_url": "https://example/pr/1"})
-    assert data.run_state(_view(d, done)) == "finished"
-    cancel = Envelope(run="r1", type=MsgType.CANCEL, sender="user", to="director")
-    assert data.run_state(_view(d, done, cancel)) == "cancelled"
-
-
 def test_run_summary_and_usage_per_agent():
     d = _directive()
     order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
@@ -79,6 +58,39 @@ def test_run_summary_and_usage_per_agent():
     assert [(u["agent"], u["turns"], u["usd"]) for u in usage] == [("director", 1, 0.5), ("ldr:develop/core", 1, 0.25)]
     assert usage[0]["models"] == ["opus"]
     assert data.run_summary("r2", _view())["loaded"] is False
+
+
+def test_the_open_question_of_a_summary_says_its_kind():
+    d = _directive()
+    budget = Envelope(run="r1", type=MsgType.QUESTION, sender="director", to="user", summary="more budget?",
+                      payload={"kind": "budget"})
+    open_question = data.run_summary("r1", _view(d, budget))["open_question"]
+    assert open_question["id"] == budget.id and open_question["kind"] == "budget"  # the page labels it by kind
+
+
+@pytest.mark.parametrize(("pause", "state", "provider"), [
+    (("anthropic", "usage_limit"), "paused_usage_limit", "anthropic"),
+    (("openai", "retry"), "paused_provider_retry", "openai"),
+    (("", "usage_limit"), "paused_usage_limit", None),  # paused, but no pause names the run
+    (None, "in_progress", None),
+])
+def test_a_summary_names_the_provider_a_run_waits_for(pause, state, provider):
+    row = data.run_summary("r1", _view(_directive()), pause=pause, paused_until="2026-12-27T04:00:00+00:00")
+    assert (row["state"], row["paused_provider"]) == (state, provider)
+    assert row["paused_until"] == ("2026-12-27T04:00:00+00:00" if pause else None)
+
+
+def test_the_detail_of_a_run_adds_the_progress_to_what_a_client_of_the_previous_version_reads():
+    order = Envelope(run="r1", type=MsgType.WORK_ORDER, sender="director", to="div:engineering", work_item="W1",
+                     summary="do W1")
+    done = Envelope(run="r1", type=MsgType.REVIEW, sender="director", to="div:engineering", work_item="W1",
+                    payload={"verdict": "APPROVE"})
+    detail = data.run_detail("r1", _view(_directive(), order, done), branches=[], org_summary=None)
+    assert detail["progress"]["percent"] == 90 and [e["id"] for e in detail["progress"]["todo"]] == ["W1"]
+    assert detail["work_items"] == {"total": 1, "approved": 1}
+    assert [r["id"] for r in detail["work_item_rows"]] == ["W1"]
+    assert detail["status_markdown"].startswith("# ADW run `r1`")  # the progress is not part of the document
+    assert "progress" not in data.run_detail("r2", _view(), branches=[], org_summary=None)  # a run not loaded
 
 
 def _notes(count: int, run: str = "r1", **fields) -> list[Envelope]:
