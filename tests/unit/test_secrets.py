@@ -142,10 +142,15 @@ def test_status_names_only_the_variables_the_configuration_uses_and_never_values
     assert "ANTIGRAVITY_API_KEY" not in names
     assert names["DEEPSEEK_API_KEY"] == ["프로바이더 deepseek"]
     assert names["DISCORD_BOT_TOKEN"] == ["Discord 봇"]
-    assert (names["GITHUB_TOKEN"], names["GITLAB_TOKEN"]) == (["PR 생성(GitHub)"], ["MR 생성(GitLab)"])
+    # the update of the program reads the builds with a token of its own, or with the GitHub token
+    assert (names["GITHUB_TOKEN"], names["GITLAB_TOKEN"]) == (["PR 생성(GitHub)", "프로그램 업데이트"], ["MR 생성(GitLab)"])
+    assert names["ADW_UPDATE_TOKEN"] == ["프로그램 업데이트"]
     assert set(names) >= {"GITHUB_TOKEN", "GITLAB_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"}
     cfg.git.hosting = "github"
     assert "GITLAB_TOKEN" not in secret_names(cfg)
+    cfg.git.create_pr = False  # no pull requests: the GitHub token is not offered, the update token still is
+    assert "GITHUB_TOKEN" not in secret_names(cfg) and "ADW_UPDATE_TOKEN" in secret_names(cfg)
+    cfg.git.create_pr = True
 
     store = SecretStore(tmp_path / "s.yaml")
     env = {"OPENAI_API_KEY": "sk-openai-0123456789", "GITHUB_TOKEN": "short"}

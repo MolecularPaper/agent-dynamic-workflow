@@ -1024,7 +1024,8 @@
       "provider": "Provider {{name}}",
       "discord": "Discord bot",
       "github": "PR creation (GitHub)",
-      "gitlab": "MR creation (GitLab)"
+      "gitlab": "MR creation (GitLab)",
+      "update": "Program update"
     }
   },
   "markdown": {

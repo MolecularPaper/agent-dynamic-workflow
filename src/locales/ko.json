@@ -1024,7 +1024,8 @@
       "provider": "프로바이더 {{name}}",
       "discord": "Discord 봇",
       "github": "PR 생성(GitHub)",
-      "gitlab": "MR 생성(GitLab)"
+      "gitlab": "MR 생성(GitLab)",
+      "update": "프로그램 업데이트"
     }
   },
   "markdown": {

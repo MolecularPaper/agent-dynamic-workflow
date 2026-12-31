@@ -32,6 +32,7 @@ from src.config import (
     GITHUB_TOKEN_ENV,
     GITLAB_TOKEN_ENV,
     MESSENGER_DISCORD,
+    UPDATE_TOKEN_ENV,
     AdwConfig,
 )
 from src.errors import SetupError
@@ -82,6 +83,7 @@ _USED_BY_PROVIDER = "secrets.used_by.provider"
 _USED_BY_DISCORD = "secrets.used_by.discord"
 _USED_BY_GITHUB = "secrets.used_by.github"
 _USED_BY_GITLAB = "secrets.used_by.gitlab"
+_USED_BY_UPDATE = "secrets.used_by.update"
 
 
 def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
@@ -100,6 +102,10 @@ def secret_names(cfg: AdwConfig) -> dict[str, list[str]]:
             uses.setdefault(GITHUB_TOKEN_ENV, []).append(t(_USED_BY_GITHUB))
         if cfg.git.hosting in ("auto", "gitlab"):
             uses.setdefault(GITLAB_TOKEN_ENV, []).append(t(_USED_BY_GITLAB))
+    # The update of the program reads the builds with its own token, or with the GitHub token when that is set.
+    uses.setdefault(UPDATE_TOKEN_ENV, []).append(t(_USED_BY_UPDATE))
+    if GITHUB_TOKEN_ENV in uses:
+        uses[GITHUB_TOKEN_ENV].append(t(_USED_BY_UPDATE))
     return uses
 
 
