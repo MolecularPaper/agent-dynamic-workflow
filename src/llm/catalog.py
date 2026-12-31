@@ -1,13 +1,14 @@
-"""Model catalog: pricing, capabilities and the operator-maintained performance score."""
+"""Model catalog: pricing, capabilities, the operator-maintained performance score and the scores by area."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from src.errors import SetupError
 from src.explain import explain_read_failure
@@ -22,6 +23,10 @@ _CACHE_READ_FACTOR = 0.1  # price of a cache read relative to ``price_in`` when 
 _PRICE_UNIT = 1_000_000  # prices are USD per this many tokens
 _USD_DECIMALS = 6  # a cost is rounded to this many decimals
 _MODELS_KEY = "models"  # top-level key of a catalog file
+_MAX_SCORE = 100.0  # scores run from 0 to this
+Area = Literal["coding", "writing", "creativity", "speed"]  # an area of work a model has a score in
+# The area that rates a model for the work of a domain; the other domains have none.
+_AREA_OF_DOMAIN: Mapping[str, Area] = {"code": "coding", "test": "coding", "docs": "writing"}
 _SHAPE = "errors.catalog.shape"  # what a catalog file must look like
 
 
@@ -31,7 +36,9 @@ class ModelInfo(BaseModel):
     context: int = 128_000
     price_in: float = 0.0
     price_out: float = 0.0
-    performance_score: float | None = None
+    performance_score: float | None = None  # the overall score: it alone decides the tier a model may serve
+    # by area of work; an area left out has no score
+    scores: dict[Area, Annotated[float, Field(ge=0, le=_MAX_SCORE)]] = Field(default_factory=dict)
     supports_effort: bool = False
     server_fallbacks: bool = False
     tool_calling: bool = True
@@ -40,6 +47,20 @@ class ModelInfo(BaseModel):
 
     price_cache_write: float | None = None  # default: _CACHE_WRITE_FACTOR x price_in
     price_cache_read: float | None = None  # default: _CACHE_READ_FACTOR x price_in
+
+    @field_validator("scores", mode="before")
+    @classmethod
+    def _without_empty_areas(cls, value: object) -> object:
+        """``scores:`` with nothing below it and an area with no value both mean no score."""
+        if value is None:
+            return {}
+        return {area: score for area, score in value.items() if score is not None} if isinstance(value, dict) else value
+
+    def score_for(self, domain: str) -> float:
+        """The score that ranks the model for work of ``domain``: that of the domain's area where the model has
+        one, the overall score otherwise."""
+        score = self.scores.get(_AREA_OF_DOMAIN.get(domain))
+        return score if score is not None else self.performance_score or 0.0
 
     def cost(self, input_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
              cache_read_tokens: int = 0) -> float:
@@ -59,7 +80,7 @@ class ModelCatalog:
         text = packaged_text(MODEL_CATALOG)
         models = [ModelInfo.model_validate(m) for m in (yaml.safe_load(text) or {}).get(_MODELS_KEY, [])]
         catalog = cls(models)
-        if extra_path and extra_path.exists():  # operator-edited (see ``add_unscored_models``)
+        if extra_path and extra_path.exists():  # operator-edited (see ``add_discovered_models``)
             try:
                 extra = yaml.safe_load(extra_path.read_text(encoding="utf-8")) or {}
                 if not isinstance(extra, dict) or not isinstance(extra.get(_MODELS_KEY) or [], list):
@@ -69,9 +90,7 @@ class ModelCatalog:
                         raise SetupError(t(_SHAPE, path=extra_path, key=_MODELS_KEY))
                     existing = catalog._models.get(str(m.get("id", "")))
                     if existing is not None:
-                        # an operator's entry (e.g. only a performance_score) refines the packaged one: the fields
-                        # left out keep their prices, context window and capabilities
-                        m = {**existing.model_dump(), **m}
+                        m = _refined(existing, m)
                     info = ModelInfo.model_validate(m)
                     if existing is None and info.price_in == 0 and info.price_out == 0 and info.performance_score is not None:
                         log.warning("%s: model %s has a performance_score but no prices: its turns will cost $0 "
@@ -103,26 +122,58 @@ class ModelCatalog:
         return yaml.safe_dump({_MODELS_KEY: [m.model_dump() for m in self.all()]}, sort_keys=False)
 
 
-def add_unscored_models(path: Path, discovered: Mapping[str, Iterable[str]]) -> list[dict[str, str]]:
-    """Add the model ids ``discovered`` (by provider name) that neither the packaged catalog nor the operator's
-    catalog file ``path`` lists to that file, without a ``performance_score``: the router passes such a model
-    over until the operator scores it. Returns the added ``{"id", "provider"}`` entries. With none the file is
-    left as it is; a file that is written is dumped from its parsed content, so its comments are not kept."""
-    known = {m.id for m in ModelCatalog.load(path).all()}  # raises SetupError for a file the catalog cannot load
-    added: list[dict[str, str]] = []
-    for provider, ids in discovered.items():
-        for model_id in ids:
-            if model_id not in known:
-                known.add(model_id)
-                added.append({"id": model_id, "provider": provider})
-    if not added:
-        return added
+def _refined(packaged: ModelInfo, entry: dict[str, Any]) -> dict[str, Any]:
+    """The operator's ``entry`` laid over the packaged model of its id: an entry (e.g. only a price) refines the
+    packaged one, so the fields it leaves out keep their prices, context window, capabilities and scores. Two
+    packaged values do not carry over:
+    - ``tool_calling`` to an entry of another provider: it tells what the API of the packaged provider can do.
+    - ``scores`` to an entry with a ``performance_score``: the operator's score ranks the model for every
+      domain, as it did before the catalog had scores by area.
+    The areas an entry names replace the packaged ones one by one."""
+    base = packaged.model_dump()
+    if entry.get("provider", packaged.provider) != packaged.provider:
+        del base["tool_calling"]
+    if "performance_score" in entry:
+        del base["scores"]
+    merged = {**base, **entry}
+    if isinstance(entry.get("scores"), dict) and "scores" in base:
+        merged["scores"] = {**base["scores"], **entry["scores"]}
+    return merged
+
+
+def add_discovered_models(path: Path, discovered: Mapping[str, Iterable[str]],
+                          serving: Collection[str]) -> list[dict[str, str]]:
+    """Add the model ids ``discovered`` (by provider name) that the catalog cannot route to yet to the operator's
+    catalog file ``path``. ``serving`` names the providers of the runtime.
+    - An id neither the packaged catalog nor the file lists is added without a ``performance_score``: the router
+      passes such a model over until the operator scores it.
+    - An id the packaged catalog lists for a provider that is not serving, and the file does not list, is added
+      for the provider that listed it and nothing else: the entry keeps the packaged prices and scores (see
+      ``_refined``), so a login provider runs the models packaged for the API provider of the same vendor.
+    Returns the added ``{"id", "provider"}`` entries. With none the file is left as it is; a file that is written
+    is dumped from its parsed content, so its comments are not kept."""
+    catalog = ModelCatalog.load(path)  # raises SetupError for a file the catalog cannot load
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
     data = data if isinstance(data, dict) else {}  # an empty file
-    # ``or []``: the operator may have emptied the list or dropped the key
-    data[_MODELS_KEY] = [*(data.get(_MODELS_KEY) or []), *({**entry, "performance_score": None} for entry in added)]
+    entries = data.get(_MODELS_KEY) or []  # ``or []``: the operator may have emptied the list or dropped the key
+    taken = {str(m.get("id", "")) for m in entries}  # an id of the file is the operator's: never written again
+    added: list[dict[str, Any]] = []
+    for provider, ids in discovered.items():
+        for model_id in ids:
+            if model_id in taken:
+                continue
+            entry: dict[str, Any] = {"id": model_id, "provider": provider}
+            if not catalog.has(model_id):
+                entry["performance_score"] = None
+            elif catalog.get(model_id).provider in {provider, *serving}:
+                continue  # the packaged entry is routed to as it is
+            taken.add(model_id)
+            added.append(entry)
+    if not added:
+        return []
+    data[_MODELS_KEY] = [*entries, *added]
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
     tmp.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     tmp.replace(path)
-    return added
+    return [{"id": entry["id"], "provider": entry["provider"]} for entry in added]

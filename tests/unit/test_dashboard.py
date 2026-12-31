@@ -366,7 +366,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
     monkeypatch.setattr(routes_models, "_LIST_MODELS_TIMEOUT", 0.05)
 
     async def listed():
-        return ["claude-opus-5-5", "new-a", "new-b"]  # the first one is in the packaged catalog
+        return ["claude-opus-5-5", "new-a", "new-b"]  # the first one is in the packaged catalog, for this provider
 
     async def refused():
         raise LLMError("401 for key sk-must-not-appear")
@@ -376,7 +376,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
 
     path = repo / ".adw" / "models.yaml"
     async with _Server(repo) as s:
-        s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed),
+        s.rt.executor.providers = {"anthropic": SimpleNamespace(list_models=listed),
                                    "local": SimpleNamespace(list_models=refused),
                                    "slow": SimpleNamespace(list_models=silent),
                                    "code": ClaudeCodeProvider(sdk=SimpleNamespace())}
@@ -384,7 +384,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         res = await s.client.post("/api/models/sync", json={})
         body = res.json()
         assert res.status_code == 200 and body["path"] == str(path) and body["restart_required"] is True
-        assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
+        assert body["added"] == [{"id": "new-a", "provider": "anthropic"}, {"id": "new-b", "provider": "anthropic"}]
         assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
         assert body["result"] == t("results.models_added", count=2, path=path)

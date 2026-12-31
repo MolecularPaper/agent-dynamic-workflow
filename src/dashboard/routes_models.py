@@ -20,7 +20,7 @@ from src.dashboard.context import DashboardContext
 from src.domain.org import REGISTRY_PATH, OrgRegistry
 from src.domain.seed import default_registry
 from src.i18n import t
-from src.llm.catalog import add_unscored_models
+from src.llm.catalog import add_discovered_models
 from src.secrets import redact
 
 _CHECKED_REF = "HEAD"  # the registry the check staffs: the project's, not the one of a run
@@ -52,10 +52,11 @@ class ModelRoutes:
         return list(await asyncio.wait_for(provider.list_models(), _LIST_MODELS_TIMEOUT))
 
     async def sync(self, request: web.Request) -> web.Response:
-        """Ask every provider of the runtime for its model ids and add the unknown ones, unscored, to the
-        operator's catalog file. A provider that cannot list its models is reported in ``errors`` and does not
-        stop the others. The answers belong to the runtime that was attached when the request arrived: when
-        another one is attached by the time they are in, or none, nothing is written (409)."""
+        """Ask every provider of the runtime for its model ids and add the ones the catalog cannot route to
+        yet to the operator's catalog file (``add_discovered_models``). A provider that cannot list its models is
+        reported in ``errors`` and does not stop the others. The answers belong to the runtime that was attached
+        when the request arrived: when another one is attached by the time they are in, or none, nothing is
+        written (409)."""
         rt = self._context.rt
         providers = rt.executor.providers
         answers = await asyncio.gather(*(self._listed(p) for p in providers.values()), return_exceptions=True)
@@ -74,7 +75,7 @@ class ModelRoutes:
                 discovered[name] = answer
         root = Path(rt.git.repo)
         path = catalog_file(AdwConfig.load(root), root)  # the file the next start reads, not the running one's
-        added = add_unscored_models(path, discovered)
+        added = add_discovered_models(path, discovered, set(providers))
         result = t("results.models_added" if added else "results.no_models_added", count=len(added), path=path)
         return web.json_response({"result": result, "path": str(path),
                                  "added": added, "errors": errors, "restart_required": bool(added)})
