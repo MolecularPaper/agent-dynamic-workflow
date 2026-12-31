@@ -126,14 +126,17 @@ def _refined(packaged: ModelInfo, entry: dict[str, Any]) -> dict[str, Any]:
     """The operator's ``entry`` laid over the packaged model of its id: an entry (e.g. only a price) refines the
     packaged one, so the fields it leaves out keep their prices, context window, capabilities and scores. Two
     packaged values do not carry over:
-    - ``tool_calling`` to an entry of another provider: it tells what the API of the packaged provider can do.
     - ``scores`` to an entry with a ``performance_score``: the operator's score ranks the model for every
       domain, as it did before the catalog had scores by area.
+    - ``tool_calling`` to such an entry or to an entry of another provider. It tells what the API of the
+      packaged provider can do, and a model the operator scored was routed to before the packaged catalog
+      listed its id: an entry that leaves the flag out had the default, true.
     The areas an entry names replace the packaged ones one by one."""
     base = packaged.model_dump()
-    if entry.get("provider", packaged.provider) != packaged.provider:
+    scored = "performance_score" in entry  # the operator rated the model themselves
+    if scored or entry.get("provider", packaged.provider) != packaged.provider:
         del base["tool_calling"]
-    if "performance_score" in entry:
+    if scored:
         del base["scores"]
     merged = {**base, **entry}
     if isinstance(entry.get("scores"), dict) and "scores" in base:

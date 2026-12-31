@@ -144,9 +144,29 @@ def test_an_unscored_entry_of_an_earlier_sync_stays_unscored_when_the_packaged_c
     assert add_discovered_models(path, {"codex": ["gpt-6.2-sol"]}, {"anthropic", "codex"}) == []  # the operator's
 
 
+def test_a_model_the_operator_scored_keeps_calling_tools_when_the_packaged_catalog_gains_its_id(tmp_path):
+    """Before the packaged catalog listed gpt-6.1-terra and gpt-6-luna, an operator scored the entries the sync
+    wrote for ``openai`` and the router assigned the two: an entry without ``tool_calling`` had the default,
+    true. The packaged ``tool_calling: false`` of the ids does not take such a file's models out of the routing."""
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "gpt-6.1-terra", "provider": "openai", "performance_score": 90, "price_in": 1.0, "price_out": 5.0},
+        {"id": "gpt-6-luna", "provider": "openai", "performance_score": 80, "price_in": 0.1, "price_out": 0.5},
+    ]}), encoding="utf-8")
+    catalog = ModelCatalog.load(path)
+    assert catalog.get("gpt-6.1-terra").tool_calling and catalog.get("gpt-6-luna").tool_calling
+    assert not ModelCatalog.load().get("gpt-6.1-terra").tool_calling  # without the file the packaged flag stands
+    router = ModelRouter(catalog, {"anthropic", "openai"}, "claude-opus-5-5", "quality_first")
+    for domain in ("general", "code", "docs"):  # the selections the earlier version made of the file
+        assert router.select(ModelRequirement(domain=domain), 91, above=89).candidates == ["gpt-6.1-terra"]
+        assert router.select(ModelRequirement(domain=domain), 81, above=79).candidates == ["gpt-6-luna",
+                                                                                           "claude-sonnet-4-6"]
+
+
 def test_an_entry_of_another_provider_keeps_calling_tools_with_a_model_the_packaged_provider_cannot(tmp_path):
     """An entry that leaves ``tool_calling`` out had the default, true. The packaged ``tool_calling: false`` of
-    the same id describes the API of the packaged provider, so only an entry of that provider inherits it."""
+    the same id describes the API of the packaged provider, so an entry of another provider does not inherit
+    it; an entry of that provider that only refines the packaged one does."""
     path = tmp_path / "models.yaml"
     path.write_text(yaml.safe_dump({"models": [
         {"id": "gpt-6.1-terra", "provider": "codex", "performance_score": 90, "price_in": 1.0, "price_out": 5.0},
