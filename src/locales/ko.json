@@ -1064,7 +1064,9 @@
     "runs": "실행",
     "org": "조직",
     "models": "모델",
-    "settings": "설정"
+    "settings": "설정",
+    "update": "업데이트",
+    "project": "프로젝트"
   },
   "states": {
     "in_progress": {
@@ -1137,6 +1139,41 @@
     "delete_secret": "{{name}} 삭제"
   },
   "update": {
+    "current": "현재 빌드: {{build}}",
+    "build_tip": {
+      "branch": "브랜치: {{branch}}",
+      "commit": "커밋: {{commit}}",
+      "type": "빌드 타입: {{type}}",
+      "built": "빌드 시각: {{time}}"
+    },
+    "check": "지금 확인",
+    "check_tip": "새 빌드가 있는지 확인합니다.",
+    "checked_tip": "{{time}}에 마지막으로 확인했습니다.",
+    "unsupported_tip": "GitHub 빌드로 만든 프로그램 파일만 업데이트할 수 있습니다.",
+    "auto": "자동 확인",
+    "auto_tip": "{{minutes}}분마다 새 빌드가 있는지 확인합니다.",
+    "new": "새 빌드",
+    "new_build": "새 빌드: {{build}}",
+    "after": "{{version}} 이후",
+    "start": "업데이트",
+    "start_tip": "프로그램을 켜 둔 채로 이 빌드로 업데이트합니다.",
+    "switch": "지금 전환",
+    "switch_tip": "진행 중인 턴을 중단하고 새 빌드로 전환합니다.\n새 빌드가 중단된 턴을 다시 시작합니다.",
+    "switch_confirm": "진행 중인 턴 {{count}}개를 중단하고 지금 전환합니까?",
+    "turns_left": "{{count}}개 진행 중",
+    "done": "프로그램이 {{build}} 빌드로 업데이트되었습니다.",
+    "phases": {
+      "downloading": "다운로드",
+      "verifying": "검증",
+      "waiting": "턴 대기",
+      "switching": "전환"
+    },
+    "kinds": {
+      "feat": "새 기능",
+      "fix": "버그 수정",
+      "perf": "성능 개선",
+      "other": "기타"
+    },
     "notices": {
       "started": "ADW를 새 {{build}} 빌드로 업데이트하는 중입니다.",
       "finished": "ADW 업데이트가 완료되었습니다. 현재 빌드는 {{build}}입니다.",

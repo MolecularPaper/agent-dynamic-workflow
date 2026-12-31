@@ -1064,7 +1064,9 @@
     "runs": "Runs",
     "org": "Organization",
     "models": "Models",
-    "settings": "Settings"
+    "settings": "Settings",
+    "update": "Update",
+    "project": "Project"
   },
   "states": {
     "in_progress": {
@@ -1137,6 +1139,41 @@
     "delete_secret": "Delete {{name}}"
   },
   "update": {
+    "current": "Current build {{build}}",
+    "build_tip": {
+      "branch": "Branch: {{branch}}",
+      "commit": "Commit: {{commit}}",
+      "type": "Build type: {{type}}",
+      "built": "Built: {{time}}"
+    },
+    "check": "Check now",
+    "check_tip": "Looks for a newer build.",
+    "checked_tip": "Last checked at {{time}}.",
+    "unsupported_tip": "Only the program file made by the GitHub build can be updated.",
+    "auto": "Check automatically",
+    "auto_tip": "Looks for a newer build every {{minutes}} minutes.",
+    "new": "New build",
+    "new_build": "New build {{build}}",
+    "after": "After {{version}}",
+    "start": "Update",
+    "start_tip": "Updates the program to this build while it keeps running.",
+    "switch": "Switch now",
+    "switch_tip": "Stops the turns in progress and switches to the new build.\nThe new build starts the stopped turns again.",
+    "switch_confirm": "Stop the {{count}} turns in progress and switch now?",
+    "turns_left": "{{count}} in progress",
+    "done": "The program was updated. Current build: {{build}}",
+    "phases": {
+      "downloading": "Download",
+      "verifying": "Verify",
+      "waiting": "Wait for turns",
+      "switching": "Switch"
+    },
+    "kinds": {
+      "feat": "New features",
+      "fix": "Bug fixes",
+      "perf": "Performance",
+      "other": "Other"
+    },
     "notices": {
       "started": "ADW is being updated. New build: {{build}}",
       "finished": "The ADW update is finished. Current build: {{build}}",

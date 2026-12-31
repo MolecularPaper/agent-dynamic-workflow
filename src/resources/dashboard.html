@@ -68,6 +68,7 @@
   .chip.fault { background: var(--red); border-color: var(--red); color: #fff; }
   .chip.neutral { background: var(--neutral); border-color: var(--neutral); color: #fff; }
   .chip.off { color: var(--muted); border-color: var(--line); }
+  .chip.note { background: var(--p2); border-color: var(--p2); color: #fff; }  /* not a state: something new to look at */
 
   /* tooltips: the data-tip attribute of the element under the pointer or the keyboard focus, drawn in one box above
      the page (scrolling panels do not cut it off); text that has one is underlined with dots */
@@ -93,6 +94,7 @@
   #nav a { display: flex; align-items: center; padding: 0 14px; color: rgba(255, 255, 255, .68); text-decoration: none; border-bottom: 3px solid transparent; border-top: 3px solid transparent; transition: color .12s, background-color .12s; }
   #nav a:hover { color: #fff; background: rgba(255, 255, 255, .06); }
   #nav a.active { color: #fff; border-bottom-color: var(--p1); font-weight: 600; }
+  #nav a .chip { margin-left: 8px; }
   .rt { margin-left: auto; display: flex; align-items: center; gap: 6px; }
   #top .rt-state { display: flex; align-items: center; gap: 8px; border-color: transparent; }
   .sq { display: inline-block; width: 10px; height: 10px; border: 1px solid rgba(255, 255, 255, .5); }
@@ -109,6 +111,7 @@
   .open { width: min(640px, 100%); padding: 28px; border-top: 4px solid var(--p1); background: var(--surface); box-shadow: var(--lift); }
   .open h1 { margin: 0 0 16px; font-size: 22px; letter-spacing: .06em; }
   #open-form input { flex: 1; min-width: 240px; }
+  .open > .row.end { margin-top: 16px; }
   .split { display: grid; gap: 16px; grid-template-columns: 280px minmax(0, 1fr); align-items: start; }
   .side { position: sticky; top: 64px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 80px); }
   .side input[type=search] { width: 100%; }
@@ -297,8 +300,15 @@
 <div id="tipbox" role="tooltip" hidden></div>
 <script>
 (() => {
-  const ROUTES = [["runs", "nav.runs"], ["org", "nav.org"], ["models", "nav.models"], ["settings", "nav.settings"]];
+  const ROUTES = [["runs", "nav.runs"], ["org", "nav.org"], ["models", "nav.models"], ["settings", "nav.settings"], ["update", "nav.update"]];
   const RUNTIME_ROUTES = ["runs", "org", "models"];  // screens that only have content while a runtime is running
+  const UPDATE_ROUTE = "update";  // the screen of the program's own update: only the desktop application has it
+  const NEW_BUILD = "new";  // the entry of the newer build in the update screen's list of versions
+  // update screen: the kinds of change a version lists, each under a heading, and the phases of an update
+  const KINDS = [["feat", "update.kinds.feat"], ["fix", "update.kinds.fix"], ["perf", "update.kinds.perf"], ["other", "update.kinds.other"]];
+  const PHASES = [["downloading", "update.phases.downloading"], ["verifying", "update.phases.verifying"], ["waiting", "update.phases.waiting"], ["switching", "update.phases.switching"]];
+  const UPDATED_FLAG = "adw-updated";  // sessionStorage: this page reloaded itself because the program was updated
+  const UPDATE_POLL_MS = 1000;  // how often the state is read while an update is in progress
   const RT_LABEL = { stopped: "runtime.states.stopped", starting: "runtime.states.starting", stopping: "runtime.states.stopping", error: "runtime.states.error" };
   const MODE_TIP = "runtime.mode_tip";
   // state -> mark, an IEC 60073 meaning: mandatory (blue), normal (green), abnormal (yellow), fault (red),
@@ -337,6 +347,9 @@
               fix: null,  // the remedy being carried out ({id, code, run}): its button shows the progress, the others wait
               failure: null,  // why the last remedy did not work; stays until it is dismissed or another remedy starts
               newRun: null, base: null,  // new-run popup: what it offers (/api/new-run) and the base branch chosen in it
+              // update screen: the versions and their changes (/api/app/history, with the build number it was read
+              // for), the entry chosen in the list, and the build this page was loaded from
+              history: null, version: null, program: null,
               layer: null, fresh: false };  // the open popup ({kind, ...}) and whether it was opened since the last render
   const $ = (sel) => document.querySelector(sel);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -404,6 +417,8 @@
     if (run !== S.run) S.page = 1;
     S.run = run;
     S.group = S.route === "settings" && parts[1] ? parts[1] : null;
+    S.version = null;
+    if (S.route === UPDATE_ROUTE && parts[1]) { try { S.version = decodeURIComponent(parts[1]); } catch (e) { S.version = null; } }
     if (S.route !== "settings") S.query = "";
     if (S.route !== "models") dropModelResults();
   }
@@ -413,8 +428,12 @@
   const hasProject = () => !!(S.app && (S.app.project || !S.app.desktop));
   const running = () => !!(S.app && S.app.runtime.running);
   // Without a running runtime the run, org and model screens have nothing to show: they are not in the menu.
-  const menu = () => running() ? ROUTES : ROUTES.filter(([r]) => !RUNTIME_ROUTES.includes(r));
+  const updatable = () => !!(S.app && S.app.update);
+  const menu = () => ROUTES.filter(([r]) => r === UPDATE_ROUTE ? updatable() : running() || !RUNTIME_ROUTES.includes(r));
   const screen = () => menu().some(([r]) => r === S.route) ? S.route : (running() ? "runs" : "settings");
+  // The update screen is also there before a project is open: it then has a header of its own.
+  const updateOnly = () => !hasProject() && updatable() && S.route === UPDATE_ROUTE;
+  const updating = () => updatable() && S.app.update.phase !== "idle";
 
   // One load() at a time: the 5 s poll and a hashchange would otherwise run two loads whose responses
   // arrive out of order, and a stale overview/org/settings would overwrite a newer one.
@@ -432,6 +451,15 @@
       // project the settings endpoints do.
       S.app = await api("/api/app/status");
       await loadTexts(S.app.language);
+      // Another build answers: the program was updated under this page. The page is read again, from the new build.
+      const program = JSON.stringify([S.app.version, S.app.build]);
+      if (S.program && S.program !== program) { sessionStorage.setItem(UPDATED_FLAG, "1"); location.reload(); return; }
+      S.program = program;
+      if (sessionStorage.getItem(UPDATED_FLAG)) { sessionStorage.removeItem(UPDATED_FLAG); notify(tr("update.done", { build: buildLabel(S.app) })); }
+      if (updatable() && (S.route === UPDATE_ROUTE)) {
+        const c = S.app.update.candidate, key = c ? String(c.number) : "";
+        if (!S.history || S.history.key !== key) S.history = { key, ...(await api("/api/app/history")) };
+      }
       const live = S.app.runtime.running;
       if (S.afterStart && S.app.runtime.state !== "starting") {  // the requested start has ended
         S.afterStart = false;
@@ -469,7 +497,10 @@
           S.settings = st; S.secrets = await api("/api/secrets");
         }
       }
-    } catch (e) { S.error = e.message; }
+    } catch (e) {
+      // While the program hands itself over to its new build no process answers for a moment: not an error.
+      if (!(S.app && S.app.update && S.app.update.phase === "switching")) S.error = e.message;
+    }
     render();
   }
   // Read the page of the message tab. The last request wins: an answer that arrives after a newer request was
@@ -527,13 +558,13 @@
     const active = document.activeElement;
     const focus = active && active.id && active !== document.body
       ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
-    const a = S.app, open = hasProject();
-    document.body.classList.toggle("bare", !!a && !open);
-    paint($("#top"), a && open ? renderTop() : "");
+    const a = S.app, open = hasProject(), only = updateOnly();
+    document.body.classList.toggle("bare", !!a && !open && !only);
+    paint($("#top"), a && (open || only) ? renderTop() : "");
     paint($("#bar"), a && open ? renderBars() : "");
     keepScroll($("#main"), () => {
-      $("#main").innerHTML = !a ? "" : !open ? renderOpen()
-        : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings }[screen()]();
+      $("#main").innerHTML = !a ? "" : only ? renderUpdate() : !open ? renderOpen()
+        : { runs: renderRuns, org: renderOrg, models: renderModels, settings: renderSettings, update: renderUpdate }[screen()]();
     });
     keepScroll($("#layer"), () => paint($("#layer"), renderLayer()));
     paint($("#toast"), renderToast());
@@ -550,12 +581,20 @@
   }
 
   // ------------------------------------------------------------------ header: project, menu, runtime
+  // The mark of the update menu entry: the phase of an update in progress, or that a newer build was found.
+  function updateMark() {
+    const u = S.app.update; if (!u) return "";
+    const phase = PHASES.find(([p]) => p === u.phase);
+    if (phase) return `<span class="chip neutral">${tx(phase[1])}</span>`;
+    return u.candidate ? `<span class="chip note">${tx("update.new")}</span>` : "";
+  }
   function renderTop() {
     const a = S.app, route = screen();
+    if (!hasProject()) return `<span class="brand">ADW</span><nav id="nav"><a href="#/">${tx("nav.project")}</a><a href="#/${UPDATE_ROUTE}" class="active">${tx("nav.update")}${updateMark()}</a></nav>`;
     const name = a.project ? a.project.split(/[\\/]/).filter(Boolean).pop() : (S.overview ? S.overview.project : "");
     const project = a.desktop ? `<button id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</button>`
                               : `<span id="hdr-project" class="proj"${tip(a.project)}>${esc(name)}</span>`;
-    const nav = menu().map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${tx(l)}</a>`).join("");
+    const nav = menu().map(([r, l]) => `<a href="#/${r}" class="${route === r ? "active" : ""}">${tx(l)}${r === UPDATE_ROUTE ? updateMark() : ""}</a>`).join("");
     return `<span class="brand">ADW</span>${project}<nav id="nav">${nav}</nav><div class="rt">${runtimeControls()}</div>`;
   }
 
@@ -617,7 +656,9 @@
 
   // ------------------------------------------------------------------ project picker
   function renderOpen() {
-    return S.app.desktop ? `<section class="open"><h1>ADW</h1>${picker()}</section>` : "";
+    if (!S.app.desktop) return "";
+    const update = updatable() ? `<div class="row end"><button type="button" id="app-update">${tx("nav.update")}${updateMark()}</button></div>` : "";
+    return `<section class="open"><h1>ADW</h1>${picker()}${update}</section>`;
   }
   function picker() {
     const a = S.app, busy = a.runtime.state === "starting" || a.runtime.state === "stopping";
@@ -901,6 +942,49 @@
   const fieldValue = (f) => S.edits[f.path] !== undefined ? S.edits[f.path] : f.value;
   const dirtyCount = () => Object.keys(S.edits).length + (S.provEdits ? 1 : 0);
   const saveLabel = (n) => `${tx("common.save")}${n ? `<span class="n">${n}</span>` : ""}`;
+  // ------------------------------------------------------------------ update: the versions beside their changes
+  const buildLabel = (a) => a.build && a.build.number != null ? `${a.build.version}-${a.build.number}` : (a.version || "");
+  const buildTip = (b) => b ? [tr("update.build_tip.branch", { branch: b.branch }), tr("update.build_tip.commit", { commit: b.commit.slice(0, 7) }),
+                               tr("update.build_tip.type", { type: b.build_type }), tr("update.build_tip.built", { time: when(b.built_at) })].join("\n") : "";
+  const versionKey = (v) => v.released ? v.version : v.version + "+";  // "+": merged after the version was set
+  function changeList(changes) {
+    const kindOf = (c) => KINDS.some(([k]) => k === c.kind) ? c.kind : "other";
+    return KINDS.map(([kind, label]) => [label, changes.filter((c) => kindOf(c) === kind)]).filter(([, rows]) => rows.length)
+      .map(([label, rows]) => `<h3>${tx(label)}</h3><ul>${rows.map((c) => `<li>${esc(c.title)} <span class="muted">#${esc(c.number)}</span></li>`).join("")}</ul>`).join("");
+  }
+  // The newer build: its changes, the button that starts the update and, while one is in progress, its phases.
+  function renderNewBuild(u, c) {
+    const at = PHASES.findIndex(([p]) => p === u.phase);
+    const detail = (p) => p !== u.phase ? "" : p === "downloading" && u.total ? Math.floor(u.received * 100 / u.total) + "%"
+      : p === "waiting" && u.waiting ? tx("update.turns_left", { count: u.waiting }) : "";
+    const steps = at < 0 ? "" : `<div class="todo">${PHASES.map(([p, label], i) =>
+      `<span class="what ${i < at ? "done" : i === at ? "active" : ""}"><i class="box"></i><span class="ttl">${tx(label)}</span></span><span></span><span class="num">${detail(p)}</span>`).join("")}</div>`;
+    const cancel = `<button id="update-cancel">${tx("common.cancel")}</button>`;
+    const acts = at < 0 ? `<button id="update-start" class="primary"${tip(tr("update.start_tip"))}>${tx("update.start")}</button>`
+      : u.phase === "waiting" ? `<button id="update-switch" class="primary"${tip(tr("update.switch_tip"))}>${tx("update.switch")}</button>${cancel}`
+      : u.phase === "switching" ? "" : cancel;
+    return `<div class="detail"><div class="head"><div class="grow"><h2>${tx("update.new_build", { build: c.label })}</h2>
+        <div class="meta"><span>${when(c.built_at)}</span><code>${esc(c.commit.slice(0, 7))}</code></div></div><div class="acts">${acts}</div></div>
+      ${steps}<div class="tabbody">${changeList(c.changes || [])}</div></div>`;
+  }
+  function renderUpdate() {
+    const a = S.app, u = a.update, h = S.history; if (!u || !h) return "";
+    const c = h.candidate && u.candidate && h.candidate.number === u.candidate.number ? h.candidate : null;
+    const versions = h.versions, chosen = S.version || (c ? NEW_BUILD : versions.length ? versionKey(versions[0]) : "");
+    const item = (key, title, sub) => `<a class="item${chosen === key ? " active" : ""}" href="#/${UPDATE_ROUTE}/${encodeURIComponent(key)}"><span class="ttl">${esc(title)}</span><span class="sub">${sub}</span></a>`;
+    const checkTip = [tr(u.supported ? "update.check_tip" : "update.unsupported_tip"), u.checked_at ? tr("update.checked_tip", { time: when(u.checked_at) }) : ""].filter(Boolean).join("\n");
+    const side = `<aside class="side"><div class="row"><span class="sum grow${a.build ? " tip" : ""}"${tip(buildTip(a.build))}>${tx("update.current", { build: buildLabel(a) })}</span></div>
+      <div class="row"><button id="update-check" class="grow"${u.supported && !updating() ? "" : " disabled"}${tip(checkTip)}>${tx("update.check")}</button></div>
+      <label class="row"${tip(tr("update.auto_tip", { minutes: Math.round(u.interval_seconds / 60) }))}><input type="checkbox" id="update-auto"${u.auto ? " checked" : ""}${u.supported ? "" : " disabled"}> ${tx("update.auto")}</label>
+      <div class="list" data-keep-scroll="versions">${c ? item(NEW_BUILD, tr("update.new_build", { build: c.label }), updateMark()) : ""}${
+        versions.map((v) => item(versionKey(v), v.released ? v.version : tr("update.after", { version: v.version }), `<span>${esc(v.date || "")}</span>`)).join("")}</div></aside>`;
+    const version = versions.find((v) => versionKey(v) === chosen);
+    const body = chosen === NEW_BUILD && c ? renderNewBuild(u, c)
+      : version ? `<div class="detail"><div class="head"><div class="grow"><h2>${esc(version.released ? version.version : tr("update.after", { version: version.version }))}</h2>
+          <div class="meta"><span>${esc(version.date || "")}</span></div></div></div><div class="tabbody">${changeList(version.changes)}</div></div>` : "";
+    return `<div class="split">${side}<div class="pane">${u.error ? `<div class="msg err">${esc(u.error)}</div>` : ""}${body}</div></div>`;
+  }
+
   function renderField(f) {
     const id = "f-" + f.path.replace(/[^A-Za-z0-9_-]/g, "-"), v = fieldValue(f), err = S.fieldErrors[f.path];
     const lab = `<label for="${id}"${f.type === "providers" ? ' class="wide"' : ""}><span${f.help ? ` class="tip"${tip(f.help)}` : ""}>${esc(f.label)}</span></label>`;
@@ -1286,6 +1370,14 @@
     "rt-stop": () => act(tr("actions.stop_runtime"), () => api("/api/app/runtime/stop", {})),
     "rt-restart": () => act(tr("actions.restart_runtime"), () => api("/api/app/runtime/restart", {})),
     "app-pick": pickFolder,
+    "app-update": () => { location.hash = "#/" + UPDATE_ROUTE; },
+    "update-check": () => act(tr("update.check"), () => api("/api/app/update/check", {})),
+    "update-start": () => act(tr("update.start"), () => api("/api/app/update/start", {})),
+    "update-cancel": () => act(tr("update.start"), () => api("/api/app/update/cancel", {})),
+    // the turns that still run are ended: asked first
+    "update-switch": async () => {
+      if (await ask(tr("update.switch_confirm", { count: S.app.update.waiting }), tr("update.switch"), true)) act(tr("update.switch"), () => api("/api/app/update/switch", {}));
+    },
     "browse-up": () => browse(S.browse.parent),
     "browse-choose": () => openProject(S.browse.path),
     // opens on the write tab, with the branches the repository has now
@@ -1354,6 +1446,8 @@
     else if (el.id === "org-source") { S.orgPick = el.value; el.blur(); render(); Promise.resolve(inflight).then(load); }
     else if (el.matches("[data-pick]")) { S.picked[el.dataset.pick] = el.checked; render(); }
     else if (el.id === "app-language") changeLanguage(el.value);
+    // the focus is given up because the refresh waits for a field in use
+    else if (el.id === "update-auto") { el.blur(); act(tr("update.auto"), () => api("/api/app/update/auto", { enabled: el.checked })); }
     else if (el.matches("[data-path]") && choice(el)) onField(el);
     else if (el.matches("select[data-prov]")) onProvider(el);
   });
@@ -1394,6 +1488,7 @@
     if (!(within && S.route === "settings")) load();
   });
   setInterval(() => { if (S.auto && !editing()) load(); }, 5000);
+  setInterval(() => { if (updating() && !editing()) load(); }, UPDATE_POLL_MS);  // the phases of an update follow closely
   parseRoute(); load();
 })();
 </script>
