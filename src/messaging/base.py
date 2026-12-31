@@ -77,6 +77,12 @@ class Messenger(ABC):
         """Delete the run's history for good: the operator deleted the run. Raises ``RunDeletionRefused`` when
         the history cannot be deleted; the run is then still listed, so the deletion can be asked for again."""
 
+    async def notify(self, text: str) -> None:
+        """Tell the operator ``text`` in the place the operator types the commands (Discord: the control
+        channel). It is not a protocol message: no agent receives it and no run's history holds it. A transport
+        without such a place does nothing."""
+        return None
+
     async def close(self) -> None:
         """Release transport resources."""
         return None
