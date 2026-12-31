@@ -6,8 +6,9 @@
 #   agent unless the agent's domain has a score by area.
 # scores: scores by area (0-100), each of them optional. `coding` ranks the candidates of the domains code and
 #   test, `writing` those of docs; `creativity` and `speed` are shown on the dashboard's model page only.
-#   A model with scores but none in the area of the domain is ranked by its performance_score, held at the
-#   area score of the candidates whose performance_score is at least as high.
+#   A model with a coding or a writing score but none in the area of the domain is ranked by its
+#   performance_score, held at the area score of the candidates whose performance_score is at least as high.
+#   A model with neither of the two is ranked by its performance_score as it is.
 # Prices: USD per 1M tokens (input / output). Cache writes default to 1.25x and cache reads to 0.1x
 # of the input price unless price_cache_write / price_cache_read are given.
 # Entries with performance_score: null are ignored by the router until an operator scores them. Models that are
