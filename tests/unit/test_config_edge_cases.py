@@ -24,6 +24,7 @@ from src.config import (
     unknown_keys,
 )
 from src.dashboard.settings import json_safe
+from src.domain.org import ModelRequirement
 from src.errors import SetupError
 from src.llm.base import (
     ANTHROPIC_PROVIDER,
@@ -75,6 +76,134 @@ def test_discovered_models_are_added_unscored_to_the_operator_catalog(tmp_path):
     written = path.read_bytes()
     assert add_discovered_models(path, discovered, serving) == [] and path.read_bytes() == written  # nothing new
     assert not path.with_name("models.yaml.tmp").exists()
+
+
+def test_a_login_provider_takes_the_packaged_models_of_a_provider_that_is_not_serving(tmp_path):
+    """The ids of the Codex login are those of the OpenAI API, which the packaged catalog lists for ``openai``.
+    They were never added, so a runtime without the API provider could not be staffed with them."""
+    path = tmp_path / "models.yaml"
+    discovered = {"codex": ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-9"], "second": ["gpt-6.2-sol", "claude-opus-5-5"]}
+    added = add_discovered_models(path, discovered, {"anthropic", "codex", "second"})
+    assert added == [{"id": "gpt-6.2-sol", "provider": "codex"}, {"id": "gpt-6.1-terra", "provider": "codex"},
+                     {"id": "gpt-9", "provider": "codex"}]  # one provider per id; anthropic serves its own model
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"models": [
+        {"id": "gpt-6.2-sol", "provider": "codex"}, {"id": "gpt-6.1-terra", "provider": "codex"},
+        {"id": "gpt-9", "provider": "codex", "performance_score": None}]}
+    packaged, catalog = ModelCatalog.load(), ModelCatalog.load(path)
+    sol = catalog.get("gpt-6.2-sol")
+    assert sol.provider == "codex" and packaged.get("gpt-6.2-sol").provider == "openai"
+    assert sol.model_dump(exclude={"provider"}) == packaged.get("gpt-6.2-sol").model_dump(exclude={"provider"})
+    assert sol.performance_score and sol.price_in and sol.scores
+    # the packaged entry tells that the API provider cannot call tools with the model; the login provider can
+    assert not packaged.get("gpt-6.1-terra").tool_calling and catalog.get("gpt-6.1-terra").tool_calling
+    assert catalog.get("gpt-9").performance_score is None
+    router = ModelRouter(catalog, {"anthropic", "codex"}, "claude-opus-5-5")
+    assert {m.id for m in router.eligible(ModelRequirement(), 96)} >= {"gpt-6.2-sol", "gpt-6.1-terra"}
+
+    written = path.read_bytes()
+    assert add_discovered_models(path, discovered, {"anthropic", "codex", "second"}) == []
+    assert path.read_bytes() == written  # an id of the file is never written again
+
+    other = tmp_path / "other.yaml"  # the API provider serves: its packaged models stay with it
+    assert add_discovered_models(other, {"codex": ["gpt-6.2-sol"]}, {"openai", "codex"}) == [] and not other.exists()
+
+
+def test_a_catalog_written_before_the_scores_by_area_ranks_its_models_as_it_did(tmp_path):
+    """An operator's ``performance_score`` ranked a model for every domain. The packaged scores by area of the
+    same id do not take that over: the file of an earlier version selects the models it selected."""
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "claude-sonnet-5", "performance_score": 90},  # packaged: coding 79, below claude-sonnet-4-6
+        {"id": "claude-sonnet-4-6", "performance_score": 88, "price_in": 1.0},
+        {"id": "gpt-9", "provider": "openai", "performance_score": 89, "price_in": 2.0, "price_out": 8.0},
+    ]}), encoding="utf-8")
+    catalog = ModelCatalog.load(path)
+    assert catalog.get("claude-sonnet-5").scores == {} and ModelCatalog.load().get("claude-sonnet-5").scores
+    assert catalog.get("claude-sonnet-5").price_in == 2.0  # the other packaged values still carry over
+    for strategy, chain in (("quality_first", ["claude-sonnet-5", "gpt-9", "claude-sonnet-4-6"]),
+                            ("cost_efficient", ["gpt-9", "claude-sonnet-5", "claude-sonnet-4-6"])):
+        router = ModelRouter(catalog, {"anthropic", "openai"}, "claude-opus-5-5", strategy)
+        for domain in ("general", "code", "test", "docs", "analysis"):  # no domain ranked them differently
+            assert router.select(ModelRequirement(domain=domain, quality="high"), 91, above=87).candidates == chain
+
+
+def test_an_unscored_entry_of_an_earlier_sync_stays_unscored_when_the_packaged_catalog_gains_its_id(tmp_path):
+    """The sync of an earlier version wrote ``performance_score: null`` for the ids it found. Such a model was
+    never routed to; the scores the packaged catalog now has for the id do not change that."""
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "gpt-6.2-sol", "provider": "codex", "performance_score": None},
+        {"id": "gemini-helium-high", "provider": "agy", "performance_score": None}]}), encoding="utf-8")
+    catalog = ModelCatalog.load(path)
+    for model_id, provider in (("gpt-6.2-sol", "codex"), ("gemini-helium-high", "agy")):
+        info = catalog.get(model_id)
+        assert (info.provider, info.performance_score, info.scores) == (provider, None, {})
+        assert ModelCatalog.load().get(model_id).performance_score is not None
+    router = ModelRouter(catalog, {"anthropic", "codex", "agy"}, "claude-opus-5-5")
+    assert not {"gpt-6.2-sol", "gemini-helium-high"} & {m.id for m in router.eligible(ModelRequirement(), 96)}
+    assert add_discovered_models(path, {"codex": ["gpt-6.2-sol"]}, {"anthropic", "codex"}) == []  # the operator's
+
+
+def test_an_entry_of_another_provider_keeps_calling_tools_with_a_model_the_packaged_provider_cannot(tmp_path):
+    """An entry that leaves ``tool_calling`` out had the default, true. The packaged ``tool_calling: false`` of
+    the same id describes the API of the packaged provider, so only an entry of that provider inherits it."""
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "gpt-6.1-terra", "provider": "codex", "performance_score": 90, "price_in": 1.0, "price_out": 5.0},
+        {"id": "gpt-6-luna", "price_in": 0.2}]}), encoding="utf-8")
+    catalog = ModelCatalog.load(path)
+    assert catalog.get("gpt-6.1-terra").tool_calling and catalog.get("gpt-6.1-terra").scores == {}
+    assert ModelRouter(catalog, {"anthropic", "codex"}, "claude-opus-5-5").select(
+        ModelRequirement(quality="high"), 96, above=89).model == "gpt-6.1-terra"
+    luna = catalog.get("gpt-6-luna")  # the packaged provider's own entry: refined, the flag included
+    assert (luna.provider, luna.price_in, luna.tool_calling) == ("openai", 0.2, False) and luna.scores
+
+
+def test_scores_by_area_are_checked_and_refine_the_packaged_ones_one_by_one(tmp_path):
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "claude-sonnet-5", "scores": {"coding": 88, "speed": None}},
+        {"id": "gpt-9", "provider": "openai", "performance_score": 80, "price_in": 1.0, "scores": None}]}),
+        encoding="utf-8")
+    catalog, packaged = ModelCatalog.load(path), ModelCatalog.load().get("claude-sonnet-5")
+    sonnet = catalog.get("claude-sonnet-5")
+    assert sonnet.scores == {"coding": 88, "writing": packaged.scores["writing"]}  # an empty area has no score
+    assert (sonnet.score_for("code"), sonnet.score_for("test"), sonnet.score_for("docs")) == (88, 88, 86)
+    assert sonnet.score_for("analysis") == sonnet.score_for("general") == sonnet.performance_score == 85
+    assert catalog.get("gpt-9").scores == {} and catalog.get("gpt-9").score_for("code") == 80
+    for scores, problem in (({"codng": 5}, "coding, writing, creativity, speed"), ({"coding": 101}, "100 이하"),
+                            ({"speed": -1}, "0 이상"), ({"writing": "high"}, "숫자"), ("high", "짝지은")):
+        path.write_text(yaml.safe_dump({"models": [{"id": "m", "provider": "p", "scores": scores}]}), encoding="utf-8")
+        with pytest.raises(SetupError, match=problem):
+            ModelCatalog.load(path)
+
+
+def test_the_packaged_catalog_gives_every_model_what_the_router_and_the_ledger_need():
+    """A packaged model is routed to as soon as its provider serves, without an operator's catalog."""
+    models = ModelCatalog.load().all()
+    by_provider: dict[str, list[str]] = {}
+    for m in models:
+        by_provider.setdefault(m.provider, []).append(m.id)
+        assert m.performance_score is not None and 0 < m.performance_score <= 100, m.id
+        assert m.price_in > 0 and m.price_out > 0 and m.price_out > m.price_in and m.context >= 200_000, m.id
+        assert {"writing", "speed"} <= set(m.scores), m.id  # the two areas every listed model has a value for
+    assert {p: len(ids) for p, ids in by_provider.items()} == {"anthropic": 7, "openai": 4, "gemini": 4,
+                                                                "antigravity": 8}
+    assert set(by_provider["openai"]) == {"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}
+    assert set(by_provider["gemini"]) == {"gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite"}
+    assert set(by_provider["antigravity"]) == {f"{name}-{effort}" for name in ("gemini-helium", "gemini-4-hydrogen")
+                                               for effort in ("low", "medium", "high", "xhigh")}
+    # the API of the packaged provider does not call tools with these two (see the catalog file)
+    assert {m.id for m in models if not m.tool_calling} == {"gpt-6.1-terra", "gpt-6-luna"}
+
+
+def test_the_gemini_models_lead_the_writing_score_of_the_packaged_catalog():
+    """User decision, 2026-12-31: Gemini writes documents best, so its writing scores are raised and the others
+    lowered. The three large Gemini models rank above every model of another vendor."""
+    catalog = ModelCatalog.load()
+    gemini = [catalog.get(model_id).scores["writing"] for model_id in ("gemini-4-carbon", "gemini-4-neon", "gemini-helium")]
+    others = [m.scores["writing"] for m in catalog.all() if not m.id.startswith("gemini")]
+    assert min(gemini) > max(others)
 
 
 def test_model_sync_accepts_an_emptied_catalog_and_keeps_the_operator_text_as_utf8(tmp_path):

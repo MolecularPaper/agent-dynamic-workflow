@@ -403,6 +403,23 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         assert path.read_text(encoding="utf-8") == "models: [unclosed\n"  # an unreadable file is left as it is
 
 
+async def test_model_sync_gives_a_login_provider_the_packaged_models_no_other_provider_serves(repo):
+    """The providers of the runtime decide: a packaged model whose own provider serves is left to it."""
+    async def listed():
+        return ["gpt-6.2-sol", "gemini-helium"]
+
+    async def none():
+        return []
+
+    path = repo / ".adw" / "models.yaml"
+    async with _Server(repo) as s:
+        s.rt.executor.providers = {"codex": SimpleNamespace(list_models=listed),
+                                   "gemini": SimpleNamespace(list_models=none)}
+        body = (await s.client.post("/api/models/sync", json={})).json()
+        assert body["added"] == [{"id": "gpt-6.2-sol", "provider": "codex"}] and body["restart_required"] is True
+        assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"models": [{"id": "gpt-6.2-sol", "provider": "codex"}]}
+
+
 async def test_model_sync_writes_the_catalog_file_the_configuration_names(repo):
     (repo / ".adw").mkdir()
     (repo / ".adw" / "config.yaml").write_text("models:\n  catalog_path: ops/catalog.yaml\n", encoding="utf-8")

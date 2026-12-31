@@ -1,17 +1,52 @@
 # Model catalog.
 #
-# performance_score: operator-maintained ranking (0-100) used ONLY to enforce the
-#   hierarchy rule "Management > Department > Team". It is not a benchmark result.
+# performance_score: the overall score (0-100), a ranking the operator maintains (how the packaged values were
+#   set is described below).
+#   It alone enforces the hierarchy rule "Management > Department > Team", and it ranks the candidates of an
+#   agent unless the agent's domain has a score by area.
+# scores: scores by area (0-100), each of them optional. `coding` ranks the candidates of the domains code and
+#   test, `writing` those of docs; `creativity` and `speed` are shown on the dashboard's model page only.
 # Prices: USD per 1M tokens (input / output). Cache writes default to 1.25x and cache reads to 0.1x
 # of the input price unless price_cache_write / price_cache_read are given.
+# Entries with performance_score: null are ignored by the router until an operator scores them. Models that are
+# not listed are added with the sync button of the dashboard's model page (it reads the IDs each provider lists).
 #
 # Anthropic entries (IDs, prices, context) follow the Claude API model table
 # (claude-api skill, cached 2026-06-24). claude-fable-5-2 follows the pricing page
 # https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21).
-# Entries with performance_score: null are
-# ignored by the router until an operator scores them. Non-Anthropic models are not
-# listed because their current line-up is not verified here; add them with the sync
-# button of the dashboard's model page (discovers IDs from each provider's models API) and score them.
+#
+# OpenAI entries (IDs, prices, context) follow https://developers.openai.com/api/docs/pricing.md and the model
+# pages below https://developers.openai.com/api/docs/models (read 2026-12-31). The prices are the standard ones
+# of a request of up to 272,000 input tokens; a longer request costs more than the catalog records.
+# gpt-6.1-terra and gpt-6-luna carry tool_calling: false, which keeps the router from them: their model pages
+# say "Tool calling requires the Responses API" and "Chat Completions supports function calling only with
+# reasoning_effort set to none", and the openai provider sends its tools over Chat Completions without an
+# effort. No call was made to confirm it. An entry of another provider does not inherit the flag.
+#
+# Gemini entries (IDs, prices, context) follow https://aistudio.google.com/docs/pricing and the model pages
+# below https://aistudio.google.com/docs/models (read 2026-12-31). gemini-4-carbon and gemini-4-neon have no
+# free tier.
+#
+# Antigravity entries are the IDs `agy models` printed on 2026-12-23 (agy 1.6.3): one per reasoning effort.
+# Their prices and context are those of the same model on the Gemini API; a login is not billed by the token.
+#
+# The performance_score of the OpenAI, Gemini and Antigravity entries and the scores by area of every entry
+# are derived from Artificial Analysis (https://artificialanalysis.ai: the model pages, the creator pages and
+# the AA-Briefcase page, copies stored 2026-12-30 and read 2026-12-31), from the variant of the highest
+# reasoning effort unless the ID names an effort:
+#   performance_score: the Intelligence Index v5.1.1 laid on the scores of the Claude entries, rounded down:
+#     96 + (index - 55) * 4 / 7 from 55 up (claude-opus-5-5: 55 -> 96, claude-fable-5-2: 62 -> 100) and
+#     96 - (55 - index) * 11 / 31 below (gpt-6-luna: 24 -> 85, the score of claude-sonnet-5, whose results
+#     in the four evaluations below are close to it). gemini-3.5-flash-lite has no index: the mean of its
+#     coding and writing values before the shift of the writing score.
+#   coding: (15 x FrontierCode-AA 2.0 + 10 x Terminal-Bench 4.1) / 25, the weights of the two in the index,
+#     laid on 70 (claude-haiku-4-5) to 100 (the best of the API models listed here).
+#   writing: the AA-Briefcase v1.1 Elo laid on 70 to 100 the same way, then raised by 3 for the Gemini models
+#     and lowered by 3 for the others (user decision, 2026-12-31: Gemini writes documents best).
+#   creativity: the Imagination index of AA-PersonalityBench: how creative and open-ended the answers are, as a
+#     percentile among the models of that benchmark. It does not grade the quality of what was written.
+#   speed: output tokens per second / 3, at most 100.
+#   An area the pages show no value for is left out.
 models:
   - id: claude-fable-5-2
     provider: anthropic
@@ -20,6 +55,7 @@ models:
     price_out: 40.0
     price_cache_read: 0.20
     performance_score: 100
+    scores: {coding: 99, writing: 97, creativity: 66, speed: 36}
     supports_effort: true
     server_fallbacks: true
     domains: [code, docs, test, analysis, general]
@@ -30,6 +66,7 @@ models:
     price_out: 50.0
     price_cache_read: 0.25
     performance_score: 99
+    scores: {coding: 92, writing: 94, creativity: 82, speed: 28}
     supports_effort: true
     server_fallbacks: true
     domains: [code, docs, test, analysis, general]
@@ -40,6 +77,7 @@ models:
     price_out: 20.0
     price_cache_read: 0.20
     performance_score: 96
+    scores: {coding: 98, writing: 97, creativity: 92, speed: 40}
     supports_effort: true
     server_fallbacks: true
     domains: [code, docs, test, analysis, general]
@@ -49,6 +87,7 @@ models:
     price_in: 5.0
     price_out: 25.0
     performance_score: 95
+    scores: {coding: 91, writing: 93, creativity: 99, speed: 27}
     supports_effort: true
     server_fallbacks: true
     domains: [code, docs, test, analysis, general]
@@ -58,6 +97,7 @@ models:
     price_in: 2.0
     price_out: 10.0
     performance_score: 85
+    scores: {coding: 79, writing: 86, speed: 34}
     supports_effort: true
     server_fallbacks: false
     domains: [code, docs, test, analysis, general]
@@ -67,6 +107,7 @@ models:
     price_in: 3.0
     price_out: 15.0
     performance_score: 80
+    scores: {writing: 78, creativity: 54, speed: 20}
     supports_effort: true
     server_fallbacks: false
     domains: [code, docs, test, analysis, general]
@@ -76,6 +117,153 @@ models:
     price_in: 1.0
     price_out: 5.0
     performance_score: 70
+    scores: {coding: 70, writing: 67, speed: 35}
     supports_effort: false
     server_fallbacks: false
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-6.3-astra
+    provider: openai
+    context: 1050000
+    price_in: 8.0
+    price_out: 40.0
+    price_cache_read: 0.4
+    performance_score: 99
+    scores: {coding: 100, writing: 96, creativity: 93, speed: 17}
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-6.2-sol
+    provider: openai
+    context: 1050000
+    price_in: 2.0
+    price_out: 10.0
+    price_cache_read: 0.1
+    performance_score: 95
+    scores: {coding: 97, writing: 92, creativity: 54, speed: 27}
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-6.1-terra
+    provider: openai
+    context: 1050000
+    price_in: 1.0
+    price_out: 5.0
+    price_cache_read: 0.05
+    performance_score: 93
+    scores: {coding: 96, writing: 87, creativity: 34, speed: 25}
+    tool_calling: false
+    domains: [code, docs, test, analysis, general]
+  - id: gpt-6-luna
+    provider: openai
+    context: 1050000
+    price_in: 0.1
+    price_out: 0.5
+    price_cache_read: 0.01
+    performance_score: 85
+    scores: {coding: 81, writing: 85, creativity: 17, speed: 47}
+    tool_calling: false
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-neon
+    provider: gemini
+    context: 1048576
+    price_in: 3.0
+    price_out: 15.0
+    price_cache_read: 0.15
+    performance_score: 98
+    scores: {coding: 98, writing: 100, creativity: 78, speed: 35}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-carbon
+    provider: gemini
+    context: 1048576
+    price_in: 4.0
+    price_out: 20.0
+    price_cache_read: 0.2
+    performance_score: 96
+    scores: {coding: 98, writing: 98, creativity: 52, speed: 22}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-helium
+    provider: gemini
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 96
+    scores: {coding: 96, writing: 100, creativity: 75, speed: 71}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-3.5-flash-lite
+    provider: gemini
+    context: 1048576
+    price_in: 0.3
+    price_out: 2.5
+    price_cache_read: 0.03
+    performance_score: 71
+    scores: {coding: 72, writing: 74, speed: 100}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-helium-xhigh
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 96
+    scores: {coding: 96, writing: 100, creativity: 75, speed: 71}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-helium-high
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 94
+    scores: {writing: 100, speed: 70}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-helium-medium
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 90
+    scores: {writing: 96, speed: 70}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-helium-low
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 85
+    scores: {writing: 88, speed: 64}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-hydrogen-xhigh
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 94
+    scores: {coding: 95, writing: 97, creativity: 56, speed: 61}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-hydrogen-high
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 93
+    scores: {writing: 95, speed: 63}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-hydrogen-medium
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 89
+    scores: {writing: 90, speed: 58}
+    domains: [code, docs, test, analysis, general]
+  - id: gemini-4-hydrogen-low
+    provider: antigravity
+    context: 1048576
+    price_in: 1.5
+    price_out: 7.5
+    price_cache_read: 0.075
+    performance_score: 84
+    scores: {writing: 81, speed: 59}
     domains: [code, docs, test, analysis, general]
