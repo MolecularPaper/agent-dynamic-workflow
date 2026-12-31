@@ -158,6 +158,8 @@ class WorkflowConfig(BaseModel):
 
 
 GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # environment variable that holds the token for the GitHub API
+# environment variable for a token that only reads the builds of the program (src/desktop/update_source.py)
+UPDATE_TOKEN_ENV = "ADW_UPDATE_TOKEN"
 GITLAB_TOKEN_ENV = "GITLAB_TOKEN"  # environment variable that holds the token for the GitLab API
 
 
