@@ -46,15 +46,16 @@ class NoEligibleModel(ValueError):
 
 def _ranking_scores(models: list[ModelInfo], domain: str) -> dict[str, float]:
     """The score, by model id, that ranks each of ``models`` for work of ``domain`` (``ModelInfo.score_for``).
-    A model that has scores by area but none in the area of the domain falls back on its overall score, which is
-    on another scale. It is held at the area score of every model that scores at least as high overall, so a
-    value the catalog lacks does not put it ahead of a model that is rated higher. A model without scores by
-    area keeps its overall score: it is the operator's rating for every domain."""
+    A model that is rated in the area of another domain but not in that of this one falls back on its overall
+    score, which is on another scale. It is held at the area score of every model that scores at least as high
+    overall, so a value the catalog lacks does not put it ahead of a model that is rated higher. A model that is
+    rated in no such area keeps its overall score, the operator's rating for every domain; the scores of the
+    areas that are only shown (``ModelInfo.rated_by_area``) do not change that."""
     rated = [(m.performance_score or 0.0, score) for m in models if (score := m.area_score(domain)) is not None]
     scores = {}
     for m in models:
         own = m.score_for(domain)
-        if m.scores and m.area_score(domain) is None:
+        if m.rated_by_area and m.area_score(domain) is None:
             own = min([own, *(score for overall, score in rated if overall >= own)])
         scores[m.id] = own
     return scores

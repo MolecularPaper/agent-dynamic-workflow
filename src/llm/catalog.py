@@ -27,6 +27,7 @@ _MAX_SCORE = 100.0  # scores run from 0 to this
 Area = Literal["coding", "writing", "creativity", "speed"]  # an area of work a model has a score in
 # The area that rates a model for the work of a domain; the other domains have none.
 _AREA_OF_DOMAIN: Mapping[str, Area] = {"code": "coding", "test": "coding", "docs": "writing"}
+_RANKING_AREAS = frozenset(_AREA_OF_DOMAIN.values())  # a score of another area is shown and ranks nothing
 _SHAPE = "errors.catalog.shape"  # what a catalog file must look like
 
 
@@ -55,6 +56,11 @@ class ModelInfo(BaseModel):
         if value is None:
             return {}
         return {area: score for area, score in value.items() if score is not None} if isinstance(value, dict) else value
+
+    @property
+    def rated_by_area(self) -> bool:
+        """Whether the model has a score in an area that rates the work of some domain."""
+        return not _RANKING_AREAS.isdisjoint(self.scores)
 
     def area_score(self, domain: str) -> float | None:
         """The model's score in the area that rates work of ``domain``; None where it has none."""

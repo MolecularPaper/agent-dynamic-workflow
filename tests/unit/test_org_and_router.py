@@ -180,6 +180,29 @@ def test_a_model_without_the_score_of_the_required_area_does_not_pass_one_that_s
     assert chain("quality_first", extra=(rated,)) == ["rated", "newer", "older"]
 
 
+def test_a_score_of_an_area_that_ranks_no_domain_leaves_the_ranking_as_it_is():
+    """``creativity`` and ``speed`` are shown on the model page and rank no domain. A model the operator rated
+    with the overall score keeps that score for every domain when it gains one of them; a score of an area that
+    does rank a domain makes it a model that lacks the score of the other."""
+    rivals = [
+        ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=97),
+        ModelInfo(id="writer", provider="openai", performance_score=96, price_out=25, scores={"coding": 90, "writing": 93}),
+    ]
+
+    def chain(domain: str, scores: dict[str, float]) -> list[str]:
+        fast = ModelInfo(id="fast", provider="openai", performance_score=95, price_out=30, scores=scores)
+        router = ModelRouter(ModelCatalog([*rivals, fast]), {"anthropic", "openai"}, "claude-opus-5", "quality_first")
+        return router.select(ModelRequirement(domain=domain), 97).candidates
+
+    for shown in ({}, {"speed": 90}, {"creativity": 9}, {"creativity": 9, "speed": 90}):
+        assert chain("docs", shown) == ["fast", "writer"]  # its overall 95 against the writing 93
+        assert chain("code", shown) == ["fast", "writer"]
+        assert chain("general", shown) == ["writer", "fast"]  # overall 96 against overall 95
+    # rated for code alone, its 95 is held at the writing 93 of "writer", and the cheaper of the two leads
+    assert chain("docs", {"coding": 99, "speed": 90}) == ["writer", "fast"]
+    assert chain("code", {"coding": 99, "speed": 90}) == ["fast", "writer"]
+
+
 def test_the_packaged_claude_models_rank_for_code_as_they_rank_overall():
     """claude-sonnet-4-6 has no coding score. Its overall score of 80 does not put it ahead of claude-sonnet-5
     (coding 79, overall 85): with the Anthropic provider alone an agent of the domains code and test gets the
