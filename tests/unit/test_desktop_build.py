@@ -21,9 +21,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+from src import build_info
+from src.build_info import DEBUG, RELEASE
 from src.desktop import build
 from src.desktop.controller import AppController
 from src.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
+from src.resources import BUILD_INFO, HISTORY
 from src.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,7 +77,7 @@ def test_plan_collects_an_installed_sdk_as_modules_only():
 
 def test_a_release_build_is_optimized_and_leaves_the_debugger_out():
     cmd, _, missing = build.plan(build.parse_args([]), platform="win32", find_spec=_everything)
-    assert build.parse_args([]).build_type == build.RELEASE  # the default: a file for users
+    assert build.parse_args([]).build_type == RELEASE  # the default: a file for users
     assert _collected(cmd, "--optimize") == ["1"] and "--windowed" in cmd
     # excluded by name: the debugger may be installed on the build machine (the dev extra has it)
     assert {"debugpy", "src.desktop.debugger"} <= set(_collected(cmd, "--exclude-module"))
@@ -83,7 +86,7 @@ def test_a_release_build_is_optimized_and_leaves_the_debugger_out():
 
 
 def test_a_debug_build_carries_the_debugger_and_keeps_the_console():
-    args = build.parse_args(["--build-type", build.DEBUG])
+    args = build.parse_args(["--build-type", DEBUG])
     cmd, _, missing = build.plan(args, platform="win32", find_spec=_everything)
     assert _collected(cmd, "--optimize") == ["0"] and "--windowed" not in cmd
     assert "debugpy" in _collected(cmd, "--collect-all")
@@ -93,7 +96,7 @@ def test_a_debug_build_carries_the_debugger_and_keeps_the_console():
 
 
 def test_a_debug_build_without_the_debugger_fails(capsys):
-    assert build.main(["--build-type", build.DEBUG], find_spec=_nothing) == 2
+    assert build.main(["--build-type", DEBUG], find_spec=_nothing) == 2
     assert "required module(s) not installed: debugpy" in capsys.readouterr().err
 
 
@@ -198,7 +201,7 @@ def test_the_workflow_offers_the_build_types_of_the_build_script():
     # YAML 1.1 reads the key `on` as true
     choice = workflow[True]["workflow_dispatch"]["inputs"]["build_type"]
     assert choice["type"] == "choice" and tuple(choice["options"]) == build.BUILD_TYPES
-    assert choice["default"] == build.RELEASE
+    assert choice["default"] == RELEASE
     job = workflow["jobs"]["build"]
     assert job["env"]["BUILD_TYPE"] == BUILD_TYPE  # a tag push has no inputs and builds Release
     assert BUILD_TYPE in workflow["concurrency"]["group"]
@@ -256,3 +259,23 @@ def test_release_workflow_run_title_carries_the_project_version():
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert workflow["run-name"] == ("build-${{ github.ref_name }}-" + BUILD_TYPE
                                     + f"-{version}-${{{{ github.run_number }}}}")
+
+
+def test_the_build_records_which_build_the_executable_is(tmp_path):
+    args = build.parse_args(["--build-number", "18", "--build-branch", "dev", "--build-commit", "abc123",
+                             "--build-type", DEBUG])
+    record = build.build_record(args)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert (record.version, record.number, record.branch, record.commit) == (version, 18, "dev", "abc123")
+    assert record.build_type == DEBUG and record.target == build_info.target() and record.built_at
+    # a build made outside the workflow has no number (such a file looks for no newer build) and reads the branch
+    # and the commit from the checkout
+    local = build.build_record(build.parse_args([]))
+    assert local.number is None and local.build_type == RELEASE
+
+    options = build.generated_data(args, '{"versions": []}', tmp_path / "generated")
+    written = {path.name: path.read_text(encoding="utf-8") for path in (tmp_path / "generated").iterdir()}
+    assert build_info.parse(written[BUILD_INFO]).number == 18 and written[HISTORY] == '{"versions": []}'
+    # each file is added to the package's resources, where the program reads it
+    assert options == ["--add-data", f"{tmp_path / 'generated' / BUILD_INFO}{os.pathsep}src/resources",
+                       "--add-data", f"{tmp_path / 'generated' / HISTORY}{os.pathsep}src/resources"]

@@ -26,20 +26,37 @@ turns the note into a failure (the release workflow requires ``claude_agent_sdk`
 ``claude`` CLI (``claude_agent_sdk/_bundled``, about 230 MB) is not packaged: the provider runs the
 ``claude`` CLI installed on the machine, exactly like a source installation.
 
+The build records in the executable which build it is (``src/build_info.py``: the version of ``pyproject.toml``,
+the build type, the platform, and what ``--build-number``, ``--build-branch`` and ``--build-commit`` name; the
+branch and the commit default to those of the checkout) and the changes of every version (``src/desktop/history.py``).
+The running program compares its record with the builds of the workflow to find a newer one. The list of changes
+is also written beside the executable (``adw-desktop-history.json``): the workflow publishes it, so a program can
+show the changes of a build before it downloads the executable.
+
 Options: ``--build-type``, ``--windowed`` (Windows/macOS: no console window; default of a Release build when
-pywebview is importable), ``--console`` (keep the console), ``--name``, ``--require``.
+pywebview is importable), ``--console`` (keep the console), ``--name``, ``--require``, ``--build-number``,
+``--build-branch``, ``--build-commit``.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
+import os
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
+from src.build_info import DEBUG, RELEASE, BuildInfo, target
+from src.clock import utc_now
+from src.desktop.history import HISTORY_FILE, build_history, dump
 
 # The same table the desktop status reports (`optional_sdks`), so the release smoke test checks exactly what
 # this module collected.
 from src.llm.optional import OPTIONAL_SDKS, FindSpec, installed
+from src.resources import BUILD_INFO, HISTORY
 
 # the checkout this module belongs to (src/desktop/build.py): PyInstaller finds the package in it and the build
 # and dist directories are created in it
@@ -52,8 +69,6 @@ _ENTRY_SCRIPT = Path(__file__).with_name("__main__.py")
 # imports; the exclusion keeps `--collect-submodules`, which collects this module too, from freezing it.
 _EXCLUDED_MODULES = ("tkinter", "PyInstaller")
 
-RELEASE = "Release"
-DEBUG = "Debug"
 BUILD_TYPES = (RELEASE, DEBUG)
 # PyInstaller's --optimize. Level 2 would also remove the docstrings, which a dependency may read at runtime.
 _OPTIMIZE_LEVEL = {RELEASE: "1", DEBUG: "0"}
@@ -63,6 +78,9 @@ _DEBUG_ONLY_MODULES = (_DEBUGGER, f"{_PACKAGE}.desktop.debugger")
 # Standard library modules the debugger imports. PyInstaller does not find them itself: debugpy loads its own copy
 # of pydevd from data files, whose imports are not analysed.
 _DEBUGGER_IMPORTS = ("code", "trace", "xml.dom.minidom", "xmlrpc.server")
+# where the build writes the files it adds to the package: the record of the build and the list of changes
+_GENERATED = _ROOT / "build/generated"
+_RESOURCES = f"{_PACKAGE}/resources"  # the directory of the executable that holds the packaged files
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -75,7 +93,43 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dist", default=str(_ROOT / "dist"))
     parser.add_argument("--require", action="append", default=[], metavar="MODULE",
                         help="fail when this optional module is not installed (e.g. claude_agent_sdk)")
+    parser.add_argument("--build-number", type=int, metavar="N",
+                        help="run number of the build workflow; a file without one looks for no newer build")
+    parser.add_argument("--build-branch", metavar="NAME", help="branch the file is built from (default: of the checkout)")
+    parser.add_argument("--build-commit", metavar="SHA", help="commit the file is built from (default: of the checkout)")
     return parser.parse_args(argv)
+
+
+def _checkout(*args: str) -> str:
+    """What git answers about the checkout; empty when it cannot be asked (no git, no repository)."""
+    try:
+        done = subprocess.run(["git", "-C", str(_ROOT), *args], capture_output=True, check=True, text=True,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    return done.stdout.strip()
+
+
+def build_record(args: argparse.Namespace) -> BuildInfo:
+    """What the executable records about its build."""
+    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    return BuildInfo(
+        version=project["version"], number=args.build_number,
+        branch=args.build_branch or _checkout("rev-parse", "--abbrev-ref", "HEAD"),
+        commit=args.build_commit or _checkout("rev-parse", "HEAD"),
+        build_type=args.build_type, target=target(), built_at=utc_now())
+
+
+def generated_data(args: argparse.Namespace, history: str, directory: Path = _GENERATED) -> list[str]:
+    """Write the record of the build and the list of changes ``history`` into ``directory`` and return the
+    PyInstaller options that add them to the package's resources."""
+    directory.mkdir(parents=True, exist_ok=True)
+    options = []
+    for name, text in ((BUILD_INFO, json.dumps(build_record(args).as_dict(), indent=1)), (HISTORY, history)):
+        (directory / name).write_text(text, encoding="utf-8")
+        # SOURCE and DEST are separated by os.pathsep (PyInstaller: --add-data)
+        options += ["--add-data", f"{directory / name}{os.pathsep}{_RESOURCES}"]
+    return options
 
 
 def plan(args: argparse.Namespace, *, platform: str = sys.platform,
@@ -143,8 +197,11 @@ def main(argv: list[str] | None = None, *, find_spec: FindSpec = importlib.util.
         print("PyInstaller is not installed: uv sync --extra build", file=sys.stderr)
         return 2
 
+    history = dump(build_history(_ROOT))
+    cmd += generated_data(args, history)
     print("pyinstaller", " ".join(cmd), flush=True)
     pyinstaller.run(cmd)
+    (Path(args.dist) / HISTORY_FILE).write_text(history, encoding="utf-8")
     suffix = ".exe" if sys.platform == "win32" else ""
     print(f"built {Path(args.dist) / (args.name + suffix)}")
     return 0
