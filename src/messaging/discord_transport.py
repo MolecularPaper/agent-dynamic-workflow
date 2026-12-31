@@ -2,7 +2,7 @@
 
 Layout (all names configurable in ``DiscordConfig``), inside one category per project:
     <category>            named by ``category`` (default: the project name)
-      #adw-control        slash commands (/adw run|answer|cancel|status|resume)
+      #adw-control        slash commands (/adw run|answer|cancel|status|resume), notices of the program
       #adw-org            one thread per run for HR ↔ Director organization messages
       adw-runs (forum)    one post per run for Director ↔ Division messages
       #adw-dept-<dept>    one thread per department work order for everything below a Division
@@ -51,6 +51,7 @@ from src.problems import (
 log = logging.getLogger(__name__)
 _ACK_EMOJI = "✅"
 _WEBHOOK_NAME = "adw"  # the webhook this bot creates in a channel and posts through
+_NOTICE_NAME = "ADW"  # the sender shown for a notice of the program itself (``notify``)
 _THREAD_SEPARATOR = " · "  # between the run id and the rest of a thread name
 _ORG_THREAD = "org"  # follows the run id in the name of a run's organization thread
 _KIND_ORG = "org"  # Destination.kind
@@ -395,6 +396,15 @@ class DiscordMessenger(Messenger):
             self._cache.setdefault(env.run, []).append(stored)
         self._channel_of[env.id] = thread.id
         return str(sent.id)
+
+    async def notify(self, text: str) -> None:
+        """Post ``text`` in the control channel through its webhook (the bot needs no permission to send in the
+        channel). The text is no envelope, so ``_ingest`` ignores its echo."""
+        await self._ready.wait()
+        webhook = await self._webhook_for(await self._channel(self.cfg.control_channel))
+        await self._limiter.acquire(str(webhook.id))
+        await webhook.send(content=text[:_REPLY_LIMIT], username=_NOTICE_NAME, wait=True,
+                           allowed_mentions=discord.AllowedMentions.none())
 
     async def ack(self, run: str, env_id: str) -> None:
         for msg in self._cache.get(run, []):
