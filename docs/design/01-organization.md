@@ -65,8 +65,10 @@
 
 ## 6. 성능 서열 규칙(`src/llm/router.py`)
 
-- `performance_score`는 운영자가 카탈로그에 기록하는 순위 값이다.
-  벤치마크 결과가 아니다.
+- `performance_score`는 카탈로그에 기록하는 모델의 종합 점수다.
+  서열 규칙은 종합 점수만 비교한다.
+  분야 점수(`scores`)는 서열 규칙에 사용하지 않고, 서열 규칙을 통과한 후보의 순위를 정할 때 사용한다(04 문서 3절).
+  패키지 카탈로그의 값을 정한 방법은 04 문서 3절에 있으며, 운영자는 운영자 카탈로그(`.adw/models.yaml`)에서 값을 변경할 수 있다.
 - 적용 규칙
   - Management 모델은 kind가 `anthropic` 또는 `claude_code`인 프로바이더의 모델이어야 한다.
     프로바이더 이름이 아니라 `models.providers.<name>.kind`로 판정하므로, 이름이 `anthropic`이어도 `kind: openai_compat`이면 `ModelRouter` 생성 단계에서 `SetupError`로 거부한다.
