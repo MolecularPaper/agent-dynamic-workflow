@@ -284,6 +284,16 @@ async def test_org_and_models_endpoints(repo):
         models = (await s.client.get("/api/models")).json()
         assert models["management_model"] == "claude-opus-5-5"
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
+        assert all(m["scores"] == {} for m in models["models"])  # the catalog of these tests has no score by area
+
+
+def test_the_model_rows_carry_the_scores_by_area_a_model_has():
+    rows = {r["id"]: r for r in data.catalog_rows(ModelCatalog.load(), {"anthropic"})}
+    fable, sonnet = rows["claude-fable-5-2"], rows["claude-sonnet-4-6"]
+    assert fable["score"] == 100 and set(fable["scores"]) == {"coding", "writing", "creativity", "speed"}
+    assert all(0 <= value <= 100 for value in fable["scores"].values())
+    assert "coding" not in sonnet["scores"] and sonnet["scores"]["writing"] == 78  # an area without a value
+    assert rows["gpt-6.2-sol"]["available"] is False and rows["gpt-6.2-sol"]["price_in"] == 2.0
 
 
 def _teams(org: dict) -> list[str]:

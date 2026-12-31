@@ -264,7 +264,8 @@ def catalog_rows(catalog: ModelCatalog, available: set[str]) -> list[dict[str, A
     rows = []
     for m in catalog.all():
         rows.append({"id": m.id, "provider": m.provider, "available": m.provider in available,
-                     "score": m.performance_score, "price_in": m.price_in, "price_out": m.price_out,
+                     "score": m.performance_score, "scores": dict(m.scores),
+                     "price_in": m.price_in, "price_out": m.price_out,
                      "context": m.context, "tool_calling": m.tool_calling, "vision": m.vision,
                      "supports_effort": m.supports_effort, "domains": list(m.domains)})
     return sorted(rows, key=lambda r: (-(r["score"] or 0), r["id"]))
