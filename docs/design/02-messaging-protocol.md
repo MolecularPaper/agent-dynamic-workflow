@@ -110,6 +110,18 @@ calc.py 구현
   에이전트가 작성한 제목이 답장에 포함되므로 답장의 멘션은 알림을 보내지 않도록 설정한다(`allowed_mentions`).
   명령을 입력할 채널로 `#adw-control`을 카테고리에 만든다.
   slash command에는 privileged intent가 필요 없다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055)).
+- 프로그램 알림: `Messenger.notify`는 프로그램이 운영자에게 알리는 글을 게시한다.
+  이 글은 봉투가 아니다.
+  에이전트에게 전달되지 않고 run의 메시지 이력에 기록되지 않는다.
+  Discord에서는 `DiscordMessenger.notify`가 프로젝트 카테고리의 `#adw-control` 채널(`messenger.discord.control_channel`)에 채널 webhook으로 게시한다.
+  webhook으로 게시하므로 봇에 채널의 메시지 보내기 권한을 추가할 필요가 없다.
+  봇은 이미 Manage Webhooks 권한을 사용한다(09 문서 2절).
+  발신자 이름은 `ADW`이고, 글은 1,990자까지만 보내며, 멘션은 알림을 보내지 않도록 설정한다(`allowed_mentions`).
+  런타임은 봉투로 해석되지 않는 글을 무시하므로(`_ingest`), 자신이 게시한 이 글을 수신해도 처리하지 않는다.
+  `file` 메신저와 `memory` 메신저에는 운영자가 명령을 입력하는 자리가 없으므로 `notify`가 아무것도 게시하지 않는다.
+  이 알림을 사용하는 기능은 프로그램 업데이트의 시작과 결과 알림이다(09 문서 8절의 '프로그램 업데이트')(사용자 요청, 2026-12-31).
+  검증: `tests/unit/test_messaging.py`의 `test_a_notice_of_the_program_is_posted_in_the_control_channel`이 Discord를 대신하는 객체로 게시 내용을 확인한다.
+  실제 Discord 서버에서는 게시를 확인하지 않았다.
 - 화자 표시: 채널 webhook의 `username`/`avatar_url` 오버라이드로 에이전트별 이름을 표시한다(출처: 비공식 자료 [discord-webhook.com](https://discord-webhook.com/en/blog/discord-webhook-username-avatar/)).
   에이전트가 동적으로 생성되므로 에이전트마다 봇 계정을 만들 수 없기 때문이다.
 - 본문 읽기: webhook 메시지와 사용자 메시지의 본문을 읽기 위해 MESSAGE_CONTENT privileged intent를 켠다(출처: [Discord Message Content Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055), [discord.py Intents 문서](https://discordpy.readthedocs.io/en/latest/intents.html)).
