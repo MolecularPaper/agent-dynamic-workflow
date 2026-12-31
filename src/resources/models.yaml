@@ -6,6 +6,8 @@
 #   agent unless the agent's domain has a score by area.
 # scores: scores by area (0-100), each of them optional. `coding` ranks the candidates of the domains code and
 #   test, `writing` those of docs; `creativity` and `speed` are shown on the dashboard's model page only.
+#   A model with scores but none in the area of the domain is ranked by its performance_score, held at the
+#   area score of the candidates whose performance_score is at least as high.
 # Prices: USD per 1M tokens (input / output). Cache writes default to 1.25x and cache reads to 0.1x
 # of the input price unless price_cache_write / price_cache_read are given.
 # Entries with performance_score: null are ignored by the router until an operator scores them. Models that are
@@ -21,7 +23,8 @@
 # gpt-6.1-terra and gpt-6-luna carry tool_calling: false, which keeps the router from them: their model pages
 # say "Tool calling requires the Responses API" and "Chat Completions supports function calling only with
 # reasoning_effort set to none", and the openai provider sends its tools over Chat Completions without an
-# effort. No call was made to confirm it. An entry of another provider does not inherit the flag.
+# effort. No call was made to confirm it. An operator's entry of another provider, or one with a
+# performance_score of its own, does not inherit the flag.
 #
 # Gemini entries (IDs, prices, context) follow https://aistudio.google.com/docs/pricing and the model pages
 # below https://aistudio.google.com/docs/models (read 2026-12-31). gemini-4-carbon and gemini-4-neon have no
