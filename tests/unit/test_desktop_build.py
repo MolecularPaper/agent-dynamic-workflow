@@ -25,6 +25,8 @@ from src import build_info
 from src.build_info import DEBUG, RELEASE
 from src.desktop import build
 from src.desktop.controller import AppController
+from src.desktop.history import HISTORY_FILE
+from src.desktop.update_source import DEBUG_SUFFIX, HISTORY_ARTIFACT, artifact_name
 from src.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
 from src.resources import BUILD_INFO, HISTORY
 from src.secrets import SecretStore
@@ -279,3 +281,38 @@ def test_the_build_records_which_build_the_executable_is(tmp_path):
     # each file is added to the package's resources, where the program reads it
     assert options == ["--add-data", f"{tmp_path / 'generated' / BUILD_INFO}{os.pathsep}src/resources",
                        "--add-data", f"{tmp_path / 'generated' / HISTORY}{os.pathsep}src/resources"]
+
+
+def test_the_workflow_records_the_build_and_publishes_what_an_update_downloads():
+    """A running program finds a newer build by the run number its file records, and downloads the artifact named
+    after its platform and build type and the list of changes: the workflow must write and name them so."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["build"]
+    steps = {step["name"].split(" (")[0]: step for step in job["steps"]}
+    assert steps["Checkout repository"]["with"]["fetch-depth"] == 0  # the list of changes is read from the history
+    built = steps["Build the executable"]
+    assert built["shell"] == "bash"
+    for option in ('--build-number "$GITHUB_RUN_NUMBER"', '--build-branch "$GITHUB_REF_NAME"',
+                   '--build-commit "$GITHUB_SHA"'):
+        assert option in built["run"]
+    # one target for each runner, named as the built file names its own platform
+    targets = {leg["os"]: leg["target"] for leg in job["strategy"]["matrix"]["include"]}
+    assert targets == {"windows-latest": build_info.target("win32", "AMD64"),
+                       "macos-latest": build_info.target("darwin", "arm64"),
+                       "ubuntu-22.04": build_info.target("linux", "x86_64"),
+                       "ubuntu-22.04" + ARM64_RUNNER_SUFFIX: build_info.target("linux", "aarch64")}
+    assert set(targets) == set(job["strategy"]["matrix"]["os"])
+    smoke = steps["Smoke test"]
+    assert smoke["env"]["TARGET"] == "${{ matrix.target }}"
+    assert '--build-info build-info.json' in smoke["run"]
+    assert '\\"number\\": *$GITHUB_RUN_NUMBER' in smoke["run"] and '\\"target\\": *\\"$TARGET\\"' in smoke["run"]
+    # the names the program asks for (src/desktop/update_source.py)
+    for build_type, suffix in ((RELEASE, ""), (DEBUG, DEBUG_SUFFIX)):
+        program = build_info.BuildInfo(version="1", number=1, branch="dev", commit="c", build_type=build_type,
+                                       target="linux-x64", built_at="")
+        assert artifact_name(program) == f"adw-desktop-linux-x64{suffix}"
+    assert steps["Upload artifact"]["with"]["name"] == (
+        "adw-desktop-${{ matrix.target }}${{ env.BUILD_TYPE == 'Debug' && '" + DEBUG_SUFFIX + "' || '' }}")
+    changes = steps["Upload the list of changes"]
+    assert changes["with"]["name"] == HISTORY_ARTIFACT and changes["with"]["path"] == f"dist/{HISTORY_FILE}"
+    assert changes["if"] == "matrix.target == 'linux-x64'"  # once for a run

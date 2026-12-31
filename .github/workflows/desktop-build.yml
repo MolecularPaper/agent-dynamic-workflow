@@ -12,6 +12,10 @@
 # build fails (--require) instead of producing a file that refuses that provider at runtime start.
 # Two build types (src/desktop/build.py): Release, the optimized file for users, and Debug, the file a debugger can
 # attach to. A manual run chooses one; a version tag builds Release.
+# Each file records which build it is (run number, branch, commit, build type, platform) and the changes of every
+# version up to it. A running program looks for a successful run of this workflow on its own branch with a higher run
+# number and downloads the artifact named after its platform (src/desktop/update_source.py), so the artifact names
+# adw-desktop-<target>[-debug] and adw-desktop-history are read by the programs already in use.
 # Runs on demand and for version tags; the files are workflow artifacts (no code signing, see 09-operations §8).
 name: Desktop build
 # The run title is build-<branch or tag>-<build type>-<version>-<run number>. run-name is evaluated before any job
@@ -48,12 +52,25 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-22.04, ubuntu-22.04-arm]
+        include:
+          # the platform a runner builds for, as src/build_info.py names it; the smoke test compares it with what the
+          # built file says of itself
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-latest
+            target: macos-arm64
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: ubuntu-22.04-arm
+            target: linux-arm64
     env:
       UV_PYTHON: "3.12"
       BUILD_TYPE: ${{ inputs.build_type || 'Release' }}  # a tag push has no inputs
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the whole history: the build reads the merged pull requests of every version from it
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -67,13 +84,28 @@ jobs:
         run: uv sync --frozen --extra desktop --extra build --extra claude-code ${{ env.BUILD_TYPE == 'Debug' && '--extra debug' || '' }}
 
       - name: Build the executable
-        run: uv run --frozen python -m src.desktop.build --build-type ${{ env.BUILD_TYPE }} --require claude_agent_sdk
+        shell: bash
+        # the run number, the branch (or tag) and the commit come from the runner's environment, not from an
+        # expression: a branch name is text someone chose
+        run: |
+          uv run --frozen python -m src.desktop.build --build-type ${{ env.BUILD_TYPE }} --require claude_agent_sdk \
+            --build-number "$GITHUB_RUN_NUMBER" --build-branch "$GITHUB_REF_NAME" --build-commit "$GITHUB_SHA"
 
       - name: Smoke test (browser mode, no window)
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           exe=dist/adw-desktop; [ "$RUNNER_OS" = "Windows" ] && exe=dist/adw-desktop.exe
+          # The file says which build it is, into a file: an update starts a downloaded file this way before it
+          # replaces the running one, and a file without a console has no standard output. The run number is what a
+          # running program compares, the target names the artifact it downloads.
+          "$exe" --build-info build-info.json
+          for i in $(seq 1 30); do [ -s build-info.json ] && break; sleep 1; done
+          cat build-info.json
+          grep -q "\"number\": *$GITHUB_RUN_NUMBER[,}]" build-info.json || { echo "the executable does not say that it is build $GITHUB_RUN_NUMBER" >&2; exit 1; }
+          grep -q "\"target\": *\"$TARGET\"" build-info.json || { echo "the executable is not built for $TARGET" >&2; exit 1; }
           # A Debug file is started with its debugger: it serves the status only after the debugger listens. A
           # Release file does not know the option.
           debug=false; debug_option=""
@@ -120,6 +152,16 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: adw-desktop-${{ matrix.os }}${{ env.BUILD_TYPE == 'Debug' && '-debug' || '' }}
+          name: adw-desktop-${{ matrix.target }}${{ env.BUILD_TYPE == 'Debug' && '-debug' || '' }}
           path: out/*
+          if-no-files-found: error
+
+      # The changes of every version, as the files of this run list them: a running program shows what a newer build
+      # adds before the operator approves the update. Every leg writes the same list; one uploads it.
+      - name: Upload the list of changes
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: adw-desktop-history
+          path: dist/adw-desktop-history.json
           if-no-files-found: error
