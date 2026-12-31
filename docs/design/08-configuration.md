@@ -10,7 +10,8 @@
 | `AGENTS.md`, `.adw/rules/` | 대상 프로젝트(선택) | 프로젝트 규칙이다. 모든 에이전트 프롬프트에 주입한다(`rules.paths`). |
 | `.adw/worktree/`(`git.worktree_root`로 변경 가능) | 대상 프로젝트(커밋하지 않음) | Worker worktree다. 런타임이 이 디렉터리에 `.gitignore`를 생성하여 git 추적에서 제외한다(05 문서 2절). |
 | `$ADW_HOME/secrets.yaml`(기본 `~/.adw/secrets.yaml`) | 사용자 홈(저장소 밖, 소유자 전용 권한 0600) | 대시보드의 'API 키·토큰'에서 저장한 값이다. 데스크톱 프로그램이 시작할 때(설정을 읽기 전)와 값을 저장할 때마다 같은 이름의 환경 변수로 내보낸다(`src/secrets.py`, `desktop/app.py`, `desktop/controller.py::export_secrets`). |
-| `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 프로그램이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부, 운영자가 선택한 화면 언어다. |
+| `$ADW_HOME/desktop.json` | 사용자 홈 | 데스크톱 프로그램이 마지막으로 연 프로젝트, 실행 방식, 자동 시작 여부, 운영자가 선택한 화면 언어, 새 빌드 자동 확인 여부(`update_check`)다. `update_check`의 기본값은 `true`이며, 이 키가 없는 이전 버전의 파일을 읽으면 `true`로 처리한다. |
+| `$ADW_HOME/updates/` | 사용자 홈 | 프로그램 업데이트가 내려받은 아티팩트와 인계 티켓 파일을 두는 임시 디렉터리다. 프로그램이 시작할 때 내용을 삭제한다(09 문서 8절). |
 | `$ADW_HOME/codex/` | 사용자 홈(소유자 전용 권한 0700) | `codex` 프로바이더가 `codex app-server`를 시작하는 실행 디렉터리다. ADW는 이 디렉터리에 파일을 저장하지 않는다. 이유는 04 문서 2절의 'Codex thread의 격리' 항목에 있다. |
 | `$ADW_HOME/antigravity/` | 사용자 홈(소유자 전용 권한 0700) | `antigravity` 프로바이더가 세션마다 세션 디렉터리를 생성하고 세션이 끝나면 삭제하는 디렉터리다. 세션 디렉터리에는 에이전트 정의, MCP 서버 설정, 설정 파일이 있다. 이유는 04 문서 2절의 'Antigravity 세션의 격리' 항목에 있다. |
 
@@ -93,9 +94,11 @@
 | `ANTHROPIC_API_KEY` | Claude(Management 필수)에 사용한다. `claude_code`를 쓰면 필요 없다. |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, 사용자 정의(`DEEPSEEK_API_KEY` 등) | 하위 계층 프로바이더에 사용한다. |
 | `DISCORD_BOT_TOKEN` | Discord 봇에 사용한다. |
-| `GITHUB_TOKEN` | GitHub PR 생성에 사용한다. |
+| `GITHUB_TOKEN` | GitHub PR 생성에 사용한다. `ADW_UPDATE_TOKEN`이 없으면 프로그램 업데이트가 새 빌드를 조회하고 다운로드하는 데에도 사용한다. |
 | `GITLAB_TOKEN` | GitLab MR 생성(`api` 범위)에 사용한다. |
-| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`)이다. 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json`, Codex CLI의 실행 디렉터리(`codex`), Antigravity CLI의 세션 디렉터리(`antigravity`)를 둔다. |
+| `ADW_UPDATE_TOKEN` | 프로그램 업데이트가 ADW 저장소(`MolecularPaper/agent-dynamic-workflow`)의 새 빌드를 조회하고 다운로드하는 데 사용하는 GitHub 토큰이다. 이 저장소의 Actions 읽기 권한이 필요하다. 없으면 `GITHUB_TOKEN`을 사용한다(09 문서 8절). |
+| `ADW_UPDATE_API` | 개발 전용이다. 프로그램 업데이트가 GitHub API 대신 요청을 보낼 서버의 주소다. 소스에서 실행한 프로그램과 Debug 빌드만 읽고 Release 빌드는 읽지 않는다. |
+| `ADW_HOME` | ADW 사용자 홈(기본값 `~/.adw`)이다. 메시지 이력 파일(`ledger/<project>`), `secrets.yaml`, `desktop.json`, 프로그램 업데이트의 임시 디렉터리(`updates`), Codex CLI의 실행 디렉터리(`codex`), Antigravity CLI의 세션 디렉터리(`antigravity`)를 둔다. |
 | `ADW_TEST_CHROMIUM` | 개발 전용이다. 브라우저 테스트가 쓸 Chromium 실행 파일 경로다. |
 | `ADW_REQUIRE_BROWSER` | 개발 전용이다. 설정하면 브라우저 테스트가 Chromium을 못 띄울 때 skip 대신 실패한다(CLAUDE.md '검증'의 브라우저 테스트 명령이 설정한다). |
 
@@ -116,7 +119,8 @@
   - 저장한 값은 다음 런타임 시작부터 적용된다.
     데스크톱 프로그램에서는 '재시작' 버튼으로 곧바로 적용한다.
 - 비밀값(API 키, 봇 토큰, PR 토큰)은 설정 파일에 쓰지 않는다.
-  같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`)만 나열하고(`src.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`).
+  같은 화면의 'API 키·토큰'은 설정이 참조하는 환경 변수 이름(프로바이더의 `api_key_env`, `messenger.discord.token_env`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `ADW_UPDATE_TOKEN`)만 나열하고(`src.secrets.secret_names`), 값은 `$ADW_HOME/secrets.yaml`에 저장한 뒤 이 프로세스의 환경 변수로 내보낸다(`POST /api/secrets`).
+  `ADW_UPDATE_TOKEN`은 설정과 관계없이 항상 나열한다.
   이름은 대문자·숫자·`_`이고 `KEY`·`TOKEN`·`SECRET`·`PASSWORD` 중 하나를 포함해야 한다.
   설정 API로 프로바이더의 `api_key_env`를 `LD_PRELOAD`나 `PATH`로 바꿔도 저장할 수 없다.
   이 네 단어는 `tools/shell.py::scrubbed_env`가 Worker 명령과 docker의 환경에서 제거하는 단어이므로(`shell.py`가 같은 상수를 임포트한다), 저장된 값이 그 프로세스에 전달되지 않는다.
