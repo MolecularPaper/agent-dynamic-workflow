@@ -6,7 +6,7 @@ Rules:
 - Department agents must score below every Management model in use.
 - Team agents must score below their Department Manager's model (the department head).
 - These limits compare the overall score (``performance_score``). Among the models a limit leaves, the score
-  of the required domain's area ranks the candidates where the catalog has one (``ModelInfo.score_for``).
+  of the required domain's area ranks the candidates where the catalog has one (``_ranking_scores``).
 """
 
 from __future__ import annotations
@@ -42,6 +42,22 @@ _PROVIDER_BLOCK = "provider:"  # prefix of the ``blocked`` key that takes a whol
 
 class NoEligibleModel(ValueError):
     pass
+
+
+def _ranking_scores(models: list[ModelInfo], domain: str) -> dict[str, float]:
+    """The score, by model id, that ranks each of ``models`` for work of ``domain`` (``ModelInfo.score_for``).
+    A model that has scores by area but none in the area of the domain falls back on its overall score, which is
+    on another scale. It is held at the area score of every model that scores at least as high overall, so a
+    value the catalog lacks does not put it ahead of a model that is rated higher. A model without scores by
+    area keeps its overall score: it is the operator's rating for every domain."""
+    rated = [(m.performance_score or 0.0, score) for m in models if (score := m.area_score(domain)) is not None]
+    scores = {}
+    for m in models:
+        own = m.score_for(domain)
+        if m.scores and m.area_score(domain) is None:
+            own = min([own, *(score for overall, score in rated if overall >= own)])
+        scores[m.id] = own
+    return scores
 
 
 @dataclass
@@ -159,9 +175,11 @@ class ModelRouter:
 
     def _rank(self, models: list[ModelInfo], req: ModelRequirement) -> list[ModelInfo]:
         """``models`` in the order of preference for ``req``. They are compared by the score of the required
-        domain (``ModelInfo.score_for``); which of them may serve the tier was settled by the overall score."""
+        domain (``_ranking_scores``); which of them may serve the tier was settled by the overall score."""
+        scores = _ranking_scores(models, req.domain)
+
         def score(m: ModelInfo) -> float:
-            return m.score_for(req.domain)
+            return scores[m.id]
 
         floor = _QUALITY_FLOOR[req.quality]
         good = [m for m in models if score(m) >= floor] or models

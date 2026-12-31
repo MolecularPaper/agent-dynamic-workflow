@@ -56,10 +56,14 @@ class ModelInfo(BaseModel):
             return {}
         return {area: score for area, score in value.items() if score is not None} if isinstance(value, dict) else value
 
+    def area_score(self, domain: str) -> float | None:
+        """The model's score in the area that rates work of ``domain``; None where it has none."""
+        return self.scores.get(_AREA_OF_DOMAIN.get(domain))
+
     def score_for(self, domain: str) -> float:
-        """The score that ranks the model for work of ``domain``: that of the domain's area where the model has
+        """The score that rates the model for work of ``domain``: that of the domain's area where the model has
         one, the overall score otherwise."""
-        score = self.scores.get(_AREA_OF_DOMAIN.get(domain))
+        score = self.area_score(domain)
         return score if score is not None else self.performance_score or 0.0
 
     def cost(self, input_tokens: int, output_tokens: int, cache_write_tokens: int = 0,

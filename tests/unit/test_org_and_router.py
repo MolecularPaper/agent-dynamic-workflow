@@ -155,6 +155,47 @@ def test_router_ranks_the_candidates_by_the_score_of_the_required_area():
         assert other.select(ModelRequirement(domain="docs", quality="high"), 90).model == "writer"
 
 
+def test_a_model_without_the_score_of_the_required_area_does_not_pass_one_that_scores_higher_overall():
+    """The overall score and the scores of an area are on different scales. A model that has scores by area but
+    none in the required one is held at the area score of the candidates that score at least as high overall; a
+    model the operator rated with the overall score alone keeps that score for every domain."""
+    models = [
+        ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=95),
+        ModelInfo(id="newer", provider="openai", performance_score=85, price_out=10, scores={"coding": 79, "writing": 86}),
+        ModelInfo(id="older", provider="openai", performance_score=80, price_out=15, scores={"writing": 78}),
+        ModelInfo(id="small", provider="openai", performance_score=70, price_out=5, scores={"coding": 70, "writing": 67}),
+    ]
+
+    def chain(strategy: str, ceiling: float = 90, quality: str = "low", extra: tuple[ModelInfo, ...] = ()) -> list[str]:
+        router = ModelRouter(ModelCatalog([*models, *extra]), {"anthropic", "openai"}, "claude-opus-5", strategy)
+        return router.select(ModelRequirement(domain="code", quality=quality), ceiling).candidates
+
+    # "older" has no coding score: its overall 80 is held at the 79 of "newer", and the cheaper of the two leads
+    assert chain("quality_first") == ["newer", "older", "small"]
+    assert chain("balanced", quality="high") == ["newer", "older"]  # at 79 it still passes the floor of "high"
+    # no candidate scores higher overall below this ceiling, so nothing holds its 80 back
+    assert chain("quality_first", ceiling=85) == ["older", "small"]
+    assert chain("balanced", ceiling=85, quality="high") == ["older"]
+    rated = ModelInfo(id="rated", provider="openai", performance_score=82, price_out=12)  # no scores by area
+    assert chain("quality_first", extra=(rated,)) == ["rated", "newer", "older"]
+
+
+def test_the_packaged_claude_models_rank_for_code_as_they_rank_overall():
+    """claude-sonnet-4-6 has no coding score. Its overall score of 80 does not put it ahead of claude-sonnet-5
+    (coding 79, overall 85): with the Anthropic provider alone an agent of the domains code and test gets the
+    models an agent of any domain gets, as it did before the catalog had scores by area."""
+    catalog = ModelCatalog.load()
+    for strategy in ("quality_first", "balanced", "cost_efficient"):
+        router = ModelRouter(catalog, {"anthropic"}, "claude-opus-5-5", strategy)
+        for quality in ("low", "medium", "high"):
+            general = router.select(ModelRequirement(quality=quality), 95).candidates
+            for domain in ("code", "test"):
+                assert router.select(ModelRequirement(domain=domain, quality=quality), 95).candidates == general
+    router = ModelRouter(catalog, {"anthropic"}, "claude-opus-5-5", "quality_first")
+    assert router.select(ModelRequirement(domain="code"), 95).candidates == ["claude-sonnet-5", "claude-sonnet-4-6",
+                                                                              "claude-haiku-4-5"]
+
+
 def test_the_hierarchy_is_checked_by_the_overall_score_whatever_the_scores_by_area_are():
     cat = ModelCatalog([
         ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=95),
