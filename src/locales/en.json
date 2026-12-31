@@ -147,6 +147,15 @@
       "bad_value": "The value contains a control character such as a line break, or is longer than {{limit}} characters. Copy the value again and enter it.",
       "unreadable": "{{path}}: {{reason}} Edit or delete the file, then try again.",
       "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
+    },
+    "update": {
+      "no_token": "No GitHub token is saved, so the builds cannot be read. Save {{first}} or {{second}} in 'API keys & tokens' of the settings.",
+      "token_refused": "GitHub refused the token (HTTP {{status}}). Save a token that can read the Actions of the repository {{repository}} in 'API keys & tokens' of the settings.",
+      "bad_answer": "GitHub answered with an unexpected status (HTTP {{status}}). Try again in a moment.",
+      "unreachable": "GitHub could not be reached ({{detail}}). Check the network connection of this PC, then try again.",
+      "unexpected_file": "The build on GitHub does not hold a file this program can use. Run the build again on GitHub, then check again.",
+      "digest_mismatch": "The downloaded file differs from the file GitHub built. Try the update again.",
+      "not_saved": "The new file could not be saved in the folder {{folder}}. Check that the folder can be written and has free space, then try again."
     }
   },
   "results": {
