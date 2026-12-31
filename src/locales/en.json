@@ -157,7 +157,7 @@
     "runtime_stopped": "runtime stopped",
     "runtime_restarting": "runtime restarting",
     "language_changed": "changed to {{name}}",
-    "models_added": "added {{count}} models to {{path}}: set performance_score, prices and context there, then restart the runtime",
+    "models_added": "added {{count}} models to {{path}}: set performance_score, prices and context there for the models shown as 'Unscored', then restart the runtime to use the added models",
     "no_models_added": "no models were added to {{path}}",
     "config_saved": "{{path}} saved",
     "secrets_file_moved": "moved the unreadable file to {{path}}",
