@@ -125,6 +125,53 @@ def test_router_strategies_and_filters():
         ModelRouter(cat, {"anthropic"}, "claude-opus-5").select(req, 95)
 
 
+def test_router_ranks_the_candidates_by_the_score_of_the_required_area():
+    """``coding`` ranks for the domains code and test and ``writing`` for docs; the overall score ranks for the
+    other domains and for a model without the area, and it alone decides which models a tier may use."""
+    cat = ModelCatalog([
+        ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=95),
+        ModelInfo(id="coder", provider="openai", performance_score=80, scores={"coding": 93, "writing": 60}),
+        ModelInfo(id="writer", provider="openai", performance_score=82, scores={"coding": 61, "writing": 96}),
+        ModelInfo(id="plain", provider="openai", performance_score=81),
+        ModelInfo(id="top", provider="openai", performance_score=94, scores={"coding": 50, "writing": 50}),
+    ])
+    router = ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5", "quality_first")
+
+    def chain(domain: str, ceiling: float = 90, quality: str = "low") -> list[str]:
+        return router.select(ModelRequirement(domain=domain, quality=quality), ceiling).candidates
+
+    assert chain("general") == chain("analysis") == ["writer", "plain", "coder"]  # 82, 81, 80
+    assert chain("code") == chain("test") == ["coder", "plain", "writer"]  # 93, 81 (no area: overall), 61
+    assert chain("docs") == ["writer", "plain", "coder"]  # 96, 81, 60
+    # the ceiling compares the overall score: the coding score of "coder" above it does not shut that model
+    # out, and the area scores of "top" below it do not let that model in
+    assert "top" not in chain("code") and "top" not in chain("docs", ceiling=94)
+    assert "top" in [m.id for m in router.eligible(ModelRequirement(domain="code"), 95)]
+    # the quality floor is that of the required area: "high" keeps a model of 75 or more
+    assert chain("docs", quality="high") == ["writer", "plain"] and chain("code", quality="high") == ["coder", "plain"]
+    for strategy in ("balanced", "cost_efficient"):  # equal prices: the score decides in every strategy
+        other = ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5", strategy)
+        assert other.select(ModelRequirement(domain="code", quality="high"), 90).model == "coder"
+        assert other.select(ModelRequirement(domain="docs", quality="high"), 90).model == "writer"
+
+
+def test_the_hierarchy_is_checked_by_the_overall_score_whatever_the_scores_by_area_are():
+    cat = ModelCatalog([
+        ModelInfo(id="claude-opus-5", provider="anthropic", performance_score=95),
+        ModelInfo(id="lead", provider="openai", performance_score=90, scores={"coding": 70, "writing": 70}),
+        ModelInfo(id="member", provider="openai", performance_score=80, scores={"coding": 99, "writing": 99}),
+    ])
+    router = ModelRouter(cat, {"anthropic", "openai"}, "claude-opus-5", "quality_first")
+    org = default_registry()
+    org.add_team("develop", "core", "Core", "python")
+    org.add_worker("develop", "core", "alice", "Alice", "dev")
+    router.assign(org)
+    assert router.validate_hierarchy(org) == []
+    dev = org.department("develop")
+    assert dev.manager.model == "lead"  # the highest overall score below Management
+    assert {a.model for team in dev.teams for a in [team.leader, *team.workers]} == {"member"}
+
+
 def test_dag_validation_and_ready():
     assert validate_dag({"W1": [], "W2": ["W1"]}) is None
     assert "cycle" in validate_dag({"a": ["b"], "b": ["a"]})

@@ -5,6 +5,8 @@ Rules:
   configured Claude management model.
 - Department agents must score below every Management model in use.
 - Team agents must score below their Department Manager's model (the department head).
+- These limits compare the overall score (``performance_score``). Among the models a limit leaves, the score
+  of the required domain's area ranks the candidates where the catalog has one (``ModelInfo.score_for``).
 """
 
 from __future__ import annotations
@@ -156,15 +158,20 @@ class ModelRouter:
         return out
 
     def _rank(self, models: list[ModelInfo], req: ModelRequirement) -> list[ModelInfo]:
+        """``models`` in the order of preference for ``req``. They are compared by the score of the required
+        domain (``ModelInfo.score_for``); which of them may serve the tier was settled by the overall score."""
+        def score(m: ModelInfo) -> float:
+            return m.score_for(req.domain)
+
         floor = _QUALITY_FLOOR[req.quality]
-        good = [m for m in models if (m.performance_score or 0) >= floor] or models
+        good = [m for m in models if score(m) >= floor] or models
         if self.strategy == "quality_first":
-            return sorted(good, key=lambda m: (-(m.performance_score or 0), m.price_out))
+            return sorted(good, key=lambda m: (-score(m), m.price_out))
         if self.strategy == "cost_efficient":
-            return sorted(good, key=lambda m: (m.price_in + m.price_out, -(m.performance_score or 0)))
+            return sorted(good, key=lambda m: (m.price_in + m.price_out, -score(m)))
         # balanced: score per blended dollar, but prefer quality for "high"
         weight = _BALANCED_EXPONENT.get(req.quality, 1.0)
-        return sorted(good, key=lambda m: -((m.performance_score or 0) ** weight) / (1 + m.price_in + m.price_out))
+        return sorted(good, key=lambda m: -(score(m) ** weight) / (1 + m.price_in + m.price_out))
 
     def select(self, req: ModelRequirement, ceiling: float, *, above: float | None = None,
                usable_only: bool = False) -> Selection:
