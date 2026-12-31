@@ -144,16 +144,18 @@ def test_an_unscored_entry_of_an_earlier_sync_stays_unscored_when_the_packaged_c
     assert add_discovered_models(path, {"codex": ["gpt-6.2-sol"]}, {"anthropic", "codex"}) == []  # the operator's
 
 
-def test_a_model_the_operator_scored_keeps_calling_tools_when_the_packaged_catalog_gains_its_id(tmp_path):
+def test_a_model_the_operator_registered_keeps_calling_tools_when_the_packaged_catalog_gains_its_id(tmp_path, caplog):
     """Before the packaged catalog listed gpt-6.1-terra and gpt-6-luna, an operator scored the entries the sync
-    wrote for ``openai`` and the router assigned the two: an entry without ``tool_calling`` had the default,
-    true. The packaged ``tool_calling: false`` of the ids does not take such a file's models out of the routing."""
+    wrote for ``openai`` and the router assigned the two, with or without prices: an entry without
+    ``tool_calling`` had the default, true. The packaged ``tool_calling: false`` of the ids does not take such a
+    file's models out of the routing; a warning tells what the packaged catalog says of them."""
     path = tmp_path / "models.yaml"
     path.write_text(yaml.safe_dump({"models": [
         {"id": "gpt-6.1-terra", "provider": "openai", "performance_score": 90, "price_in": 1.0, "price_out": 5.0},
-        {"id": "gpt-6-luna", "provider": "openai", "performance_score": 80, "price_in": 0.1, "price_out": 0.5},
+        {"id": "gpt-6-luna", "provider": "openai", "performance_score": 80},  # routed to at $0 by that version
     ]}), encoding="utf-8")
-    catalog = ModelCatalog.load(path)
+    with caplog.at_level("WARNING", logger="src.llm.catalog"):
+        catalog = ModelCatalog.load(path)
     assert catalog.get("gpt-6.1-terra").tool_calling and catalog.get("gpt-6-luna").tool_calling
     assert not ModelCatalog.load().get("gpt-6.1-terra").tool_calling  # without the file the packaged flag stands
     router = ModelRouter(catalog, {"anthropic", "openai"}, "claude-opus-5-5", "quality_first")
@@ -161,6 +163,28 @@ def test_a_model_the_operator_scored_keeps_calling_tools_when_the_packaged_catal
         assert router.select(ModelRequirement(domain=domain), 91, above=89).candidates == ["gpt-6.1-terra"]
         assert router.select(ModelRequirement(domain=domain), 81, above=79).candidates == ["gpt-6-luna",
                                                                                            "claude-sonnet-4-6"]
+    warned = [r.getMessage() for r in caplog.records if "tool_calling: false" in r.getMessage()]
+    assert len(warned) == 2 and "gpt-6.1-terra" in warned[0] and "gpt-6-luna" in warned[1]
+
+
+def test_an_entry_that_only_changes_the_score_of_a_packaged_model_keeps_its_tool_calling(tmp_path, caplog):
+    """An entry without a provider was not valid before the packaged catalog listed its id, so it can only
+    refine the packaged model: a new overall score does not turn the packaged ``tool_calling: false`` over."""
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"models": [
+        {"id": "gpt-6.1-terra", "performance_score": 94},
+        {"id": "gpt-6-luna", "provider": "openai", "performance_score": 88, "tool_calling": False},
+        {"id": "gpt-6.2-sol", "provider": "openai", "performance_score": 94},  # packaged: calls tools
+    ]}), encoding="utf-8")
+    with caplog.at_level("WARNING", logger="src.llm.catalog"):
+        catalog = ModelCatalog.load(path)
+    terra = catalog.get("gpt-6.1-terra")
+    assert (terra.provider, terra.performance_score, terra.tool_calling, terra.scores) == ("openai", 94, False, {})
+    assert not catalog.get("gpt-6-luna").tool_calling and catalog.get("gpt-6.2-sol").tool_calling
+    router = ModelRouter(catalog, {"anthropic", "openai"}, "claude-opus-5-5", "quality_first")
+    eligible = {m.id for m in router.eligible(ModelRequirement(), 96)}
+    assert "gpt-6.2-sol" in eligible and not {"gpt-6.1-terra", "gpt-6-luna"} & eligible
+    assert not [r for r in caplog.records if "tool_calling" in r.getMessage()]  # nothing was turned over
 
 
 def test_an_entry_of_another_provider_keeps_calling_tools_with_a_model_the_packaged_provider_cannot(tmp_path):

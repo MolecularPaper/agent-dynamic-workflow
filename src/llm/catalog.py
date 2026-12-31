@@ -93,12 +93,17 @@ class ModelCatalog:
                     if not isinstance(m, dict):
                         raise SetupError(t(_SHAPE, path=extra_path, key=_MODELS_KEY))
                     existing = catalog._models.get(str(m.get("id", "")))
-                    if existing is not None:
-                        m = _refined(existing, m)
-                    info = ModelInfo.model_validate(m)
+                    info = ModelInfo.model_validate(m if existing is None else _refined(existing, m))
                     if existing is None and info.price_in == 0 and info.price_out == 0 and info.performance_score is not None:
                         log.warning("%s: model %s has a performance_score but no prices: its turns will cost $0 "
                                     "in the ledger and the budget check", extra_path, info.id)
+                    if (existing is not None and not existing.tool_calling and info.tool_calling
+                            and "tool_calling" not in m and info.provider == existing.provider
+                            and info.performance_score is not None):  # see ``_refined``
+                        log.warning("%s: model %s stays in the routing as its entry names a provider and a "
+                                    "performance_score, but the packaged catalog says provider %s cannot call tools "
+                                    "with it: add tool_calling: false to the entry to keep the router from it",
+                                    extra_path, info.id, info.provider)
                     catalog.add(info)
             except (yaml.YAMLError, ValidationError, AttributeError, TypeError) as exc:
                 raise SetupError(f"{extra_path}: {explain_read_failure(exc)}") from exc
@@ -132,13 +137,15 @@ def _refined(packaged: ModelInfo, entry: dict[str, Any]) -> dict[str, Any]:
     packaged values do not carry over:
     - ``scores`` to an entry with a ``performance_score``: the operator's score ranks the model for every
       domain, as it did before the catalog had scores by area.
-    - ``tool_calling`` to such an entry or to an entry of another provider. It tells what the API of the
-      packaged provider can do, and a model the operator scored was routed to before the packaged catalog
-      listed its id: an entry that leaves the flag out had the default, true.
+    - ``tool_calling`` to an entry of another provider, as it tells what the API of the packaged provider can
+      do, and to an entry that names its provider and a ``performance_score``. That is a model the operator
+      registered before the packaged catalog listed its id: it needed both, and leaving the flag out gave it
+      the default, true. An entry without a provider can only refine a packaged model, and inherits the flag.
     The areas an entry names replace the packaged ones one by one."""
     base = packaged.model_dump()
     scored = "performance_score" in entry  # the operator rated the model themselves
-    if scored or entry.get("provider", packaged.provider) != packaged.provider:
+    provider = entry.get("provider")
+    if provider is not None and (scored or provider != packaged.provider):
         del base["tool_calling"]
     if scored:
         del base["scores"]
