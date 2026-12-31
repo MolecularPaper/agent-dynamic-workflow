@@ -955,8 +955,24 @@
     },
     "columns": {
       "score": {
-        "label": "Score",
-        "tip": "The score that shows the model's performance."
+        "label": "Overall",
+        "tip": "The score that shows the model's overall performance."
+      },
+      "coding": {
+        "label": "Coding",
+        "tip": "The score that shows how well the model writes code."
+      },
+      "writing": {
+        "label": "Writing",
+        "tip": "The score that shows how well the model writes documents."
+      },
+      "creativity": {
+        "label": "Creativity",
+        "tip": "The score that shows how much creative expression the model's answers have."
+      },
+      "speed": {
+        "label": "Speed",
+        "tip": "The score that shows how fast the model generates answers."
       },
       "price_in": {
         "label": "Input $/MTok",

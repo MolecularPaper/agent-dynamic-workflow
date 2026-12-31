@@ -833,8 +833,13 @@
   }
 
   // ------------------------------------------------------------------ models: the catalog by provider
-  const MODEL_COLUMNS = [  // [label, tooltip] of the numeric columns
+  const MODEL_AREAS = ["coding", "writing", "creativity", "speed"];  // the scores by area a model may have
+  const MODEL_COLUMNS = [  // [label, tooltip] of the numeric columns: the overall score, one per area, the rest
     ["models.columns.score.label", "models.columns.score.tip"],
+    ["models.columns.coding.label", "models.columns.coding.tip"],
+    ["models.columns.writing.label", "models.columns.writing.tip"],
+    ["models.columns.creativity.label", "models.columns.creativity.tip"],
+    ["models.columns.speed.label", "models.columns.speed.tip"],
     ["models.columns.price_in.label", "models.columns.price_in.tip"],
     ["models.columns.price_out.label", "models.columns.price_out.tip"],
     ["models.columns.context.label", "models.columns.context.tip"],
@@ -866,6 +871,7 @@
         <table><thead><tr><th>${tx("common.model")}</th>${MODEL_COLUMNS.map(([label, text]) => `<th class="num"><span class="tip"${tip(tr(text))}>${tx(label)}</span></th>`).join("")}</tr></thead><tbody>` +
         rows.map((r) => `<tr><td><code${tip([[r.tool_calling ? tr("models.features.tools") : "", r.vision ? tr("models.features.vision") : "", r.supports_effort ? tr("models.features.effort") : ""].filter(Boolean).join(", "), tr("models.domains", { domains: r.domains.join(", ") })].filter(Boolean).join("\n"))}>${esc(r.id)}</code></td>
           <td class="num">${r.score ?? `<span class="muted tip"${tip(tr("models.unscored_tip"))}>${tx("models.unscored")}</span>`}</td>
+          ${MODEL_AREAS.map((a) => `<td class="num">${r.scores[a] ?? ""}</td>`).join("")}
           <td class="num">${r.price_in}</td><td class="num">${r.price_out}</td><td class="num">${num(r.context)}</td></tr>`).join("") + "</tbody></table></section>";
     }).join("");
     return `<div class="toolbar"><button id="models-check" class="${S.modelBusy === "modelCheck" ? "busy" : ""}" ${busy}${tip(tr("models.check.tip"))}>${tx("models.check.title")}</button>
