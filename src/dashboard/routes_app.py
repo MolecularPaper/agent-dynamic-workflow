@@ -1,6 +1,6 @@
 """Panel of the desktop application: ``/api/app/*`` reports the state of the application and passes the
 operator's choices (project folder, runtime start, stop and restart, folder picker, the remedy of a diagnosed
-problem, the language of the program) to the ``AppController``.
+problem, the language of the program, the update of the program) to the ``AppController``.
 
 A server built around a runtime (the tests) has no controller: the status is derived from what the server
 serves, and the other routes answer 409.
@@ -18,6 +18,8 @@ from src.dashboard.jsonapi import error_text, json_object
 from src.dashboard.run_list import RunList
 from src.desktop.controller import OBSERVE, RUNNING, SERVE, STOPPED
 from src.i18n import language, languages, t
+
+_TOKEN = "token"  # the field of the request a new process of the program proves itself with
 
 
 class AppRoutes:
@@ -86,6 +88,53 @@ class AppRoutes:
         status = await self._controller().change_language(body.get("language"))
         name = next(item["name"] for item in status["languages"] if item["code"] == status["language"])
         return web.json_response({"result": t("results.language_changed", name=name), **status})
+
+    # ------------------------------------------------------------------ update of the program
+    async def update_check(self, request: web.Request) -> web.Response:
+        """Look for a newer build now."""
+        await json_object(request)
+        controller = self._controller()
+        found = await controller.updater.check()
+        result = t("results.update_found") if found is not None else t("results.update_none")
+        return web.json_response({"result": result, **controller.status()})
+
+    async def update_start(self, request: web.Request) -> web.Response:
+        await json_object(request)
+        controller = self._controller()
+        controller.updater.apply()
+        return web.json_response({"result": t("results.update_started"), **controller.status()})
+
+    async def update_cancel(self, request: web.Request) -> web.Response:
+        await json_object(request)
+        controller = self._controller()
+        await controller.updater.cancel()
+        return web.json_response({"result": t("results.update_cancelled"), **controller.status()})
+
+    async def update_switch(self, request: web.Request) -> web.Response:
+        """Do not wait for the turns that still run."""
+        await json_object(request)
+        controller = self._controller()
+        controller.updater.switch_now()
+        return web.json_response({"result": t("results.update_switching"), **controller.status()})
+
+    async def update_auto(self, request: web.Request) -> web.Response:
+        """``enabled``: look for newer builds from time to time."""
+        body = await json_object(request)
+        status = self._controller().set_update_check(body.get("enabled"))
+        result = t("results.update_auto_on") if status["update"]["auto"] else t("results.update_auto_off")
+        return web.json_response({"result": result, **status})
+
+    async def update_ready(self, request: web.Request) -> web.Response:
+        """The process an update started says that it is ready: it sends the value this process gave it. Asked
+        by that process, never by the page."""
+        body = await json_object(request)
+        if not self._controller().updater.ready(body.get(_TOKEN)):
+            raise web.HTTPForbidden(text=error_text(t("errors.update.not_expected")), content_type="application/json")
+        return web.json_response({})
+
+    async def app_history(self, request: web.Request) -> web.Response:
+        """The versions of the program with their changes, and the changes of the newer build."""
+        return web.json_response(await self._controller().updater.history())
 
     async def app_browse(self, request: web.Request) -> web.Response:
         return web.json_response(self._controller().browse(request.query.get("path")))

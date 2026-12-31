@@ -60,7 +60,8 @@
       "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again.",
       "bad_mode": "The run mode must be one of {{modes}}.",
       "open_project_first": "Open a project first.",
-      "unknown_language": "This language is not supported. Choose a language from the list in the settings."
+      "unknown_language": "This language is not supported. Choose a language from the list in the settings.",
+      "bad_update_check": "Send 'enabled' as true or false."
     },
     "folder": {
       "unreadable": "The folder cannot be checked ({{path}}). {{reason}}",
@@ -155,7 +156,16 @@
       "unreachable": "GitHub could not be reached ({{detail}}). Check the network connection of this PC, then try again.",
       "unexpected_file": "The build on GitHub does not hold a file this program can use. Run the build again on GitHub, then check again.",
       "digest_mismatch": "The downloaded file differs from the file GitHub built. Try the update again.",
-      "not_saved": "The new file could not be saved in the folder {{folder}}. Check that the folder can be written and has free space, then try again."
+      "not_saved": "The new file could not be saved in the folder {{folder}}. Check that the folder can be written and has free space, then try again.",
+      "unsupported": "This program cannot be updated. Only the program file made by the GitHub build can be updated.",
+      "in_progress": "An update is already in progress.",
+      "no_candidate": "No newer build was found. Press 'Check now' first.",
+      "not_cancellable": "The update cannot be cancelled now. It is already switching to the new build, or no update is in progress.",
+      "not_waiting": "The update is not waiting for turns to end, so it cannot switch now.",
+      "not_startable": "The downloaded build does not start on this PC, or it is not the build that was asked for. The program keeps running the current build.",
+      "not_started": "The new build did not become ready, so the program went back to the previous build. Check the log file, then try again.",
+      "unexpected": "The update stopped because of an error inside the program ({{kind}}). The program keeps running the current build.",
+      "not_expected": "No update is waiting for this request."
     }
   },
   "results": {
@@ -172,7 +182,14 @@
     "secrets_file_moved": "moved the unreadable file to {{path}}",
     "secrets_file_readable": "the file is readable; nothing was moved",
     "secret_removed": "{{name}} removed",
-    "secret_saved": "{{name}} saved"
+    "secret_saved": "{{name}} saved",
+    "update_found": "a newer build was found",
+    "update_none": "this is the newest build",
+    "update_started": "the update started",
+    "update_cancelled": "the update was cancelled",
+    "update_switching": "switching to the new build",
+    "update_auto_on": "automatic check turned on",
+    "update_auto_off": "automatic check turned off"
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",
@@ -1118,5 +1135,13 @@
     "restart_runtime": "Restart runtime",
     "save_secret": "Save {{name}}",
     "delete_secret": "Delete {{name}}"
+  },
+  "update": {
+    "notices": {
+      "started": "ADW is being updated. New build: {{build}}",
+      "finished": "The ADW update is finished. Current build: {{build}}",
+      "failed": "The ADW update was not applied. ADW keeps running the previous build.",
+      "cancelled": "The ADW update was cancelled."
+    }
   }
 }

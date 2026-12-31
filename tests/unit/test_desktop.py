@@ -675,7 +675,7 @@ async def test_browser_mode_stops_the_runtime_and_the_server_on_sigterm(monkeypa
         async def shutdown(self) -> None:
             stopped.append("runtime")
 
-    async def start_all(controller, port):
+    async def start_all(controller, port, ticket=None):
         return "http://127.0.0.1:1/"
 
     monkeypatch.setattr(app, "start_all", start_all)
@@ -716,3 +716,35 @@ async def test_a_token_typed_into_the_name_field_is_refused_without_being_shown(
         # the same value sent as the name of a secret is not echoed either
         res = await d.client.post("/api/secrets", json={"name": token, "value": "x"})
         assert res.status_code == 400 and token not in res.text and "DISCORD_BOT_TOKEN" in res.json()["error"]
+
+
+def test_the_program_says_which_build_it_is(tmp_path, monkeypatch, capsys):
+    """``--build-info`` is how an update asks a downloaded file which build it is before it replaces anything. An
+    executable without a console has no standard output, so the answer can go to a file."""
+    from src.build_info import RELEASE, BuildInfo
+    from src.desktop import app
+
+    assert app.main(["--build-info"]) == 0
+    assert json.loads(capsys.readouterr().out) is None  # run from the sources: no build was recorded
+    build = BuildInfo(version="0.9.0", number=18, branch="dev", commit="abc", build_type=RELEASE, target="linux-x64",
+                      built_at="2026-12-31T00:00:00+00:00")
+    monkeypatch.setattr(app, "recorded", lambda: build)
+    answer = tmp_path / "answer.json"
+    assert app.main(["--build-info", str(answer)]) == 0
+    assert json.loads(answer.read_text()) == build.as_dict() and capsys.readouterr().out == ""
+    assert app.main(["--build-info"]) == 0
+    assert json.loads(capsys.readouterr().out)["number"] == 18
+
+
+def test_a_program_that_replaces_another_is_started_as_that_one_was(tmp_path, capsys):
+    from src.desktop import app
+
+    options = app._launch_options
+    assert options(SimpleNamespace(verbose=False), windowed=True) == []
+    assert options(SimpleNamespace(verbose=True), windowed=True) == ["--verbose"]
+    # without a window the page that is open follows the new process: no second browser tab
+    assert options(SimpleNamespace(verbose=False), windowed=False) == ["--browser", "--no-open"]
+    assert options(SimpleNamespace(verbose=True), windowed=False) == ["--browser", "--no-open", "--verbose"]
+    # the options the old process adds are options this program takes
+    assert app.main(["--browser", "--no-open", "--port", "0", "--handover", str(tmp_path / "gone.json")]) == 2
+    assert "--handover" in capsys.readouterr().err  # the ticket is not there: nothing is started
