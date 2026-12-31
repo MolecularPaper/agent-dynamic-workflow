@@ -23,8 +23,10 @@
 # gpt-6.1-terra and gpt-6-luna carry tool_calling: false, which keeps the router from them: their model pages
 # say "Tool calling requires the Responses API" and "Chat Completions supports function calling only with
 # reasoning_effort set to none", and the openai provider sends its tools over Chat Completions without an
-# effort. No call was made to confirm it. An operator's entry of another provider, or one with a
-# performance_score of its own, does not inherit the flag.
+# effort. No call was made to confirm it. An operator's entry does not inherit the flag when it names another
+# provider, or its provider and a performance_score: that is a model the operator registered before this
+# catalog listed its id, and a warning is logged when the catalog is read. An entry without a provider
+# inherits it, so a new performance_score alone does not put the two models into the routing.
 #
 # Gemini entries (IDs, prices, context) follow https://aistudio.google.com/docs/pricing and the model pages
 # below https://aistudio.google.com/docs/models (read 2026-12-31). gemini-4-carbon and gemini-4-neon have no
