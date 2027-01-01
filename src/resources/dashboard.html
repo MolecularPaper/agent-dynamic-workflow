@@ -1373,7 +1373,7 @@
     "app-update": () => { location.hash = "#/" + UPDATE_ROUTE; },
     "update-check": () => act(tr("update.check"), () => api("/api/app/update/check", {})),
     "update-start": () => act(tr("update.start"), () => api("/api/app/update/start", {})),
-    "update-cancel": () => act(tr("update.start"), () => api("/api/app/update/cancel", {})),
+    "update-cancel": () => act(tr("common.cancel"), () => api("/api/app/update/cancel", {})),
     // the turns that still run are ended: asked first
     "update-switch": async () => {
       if (await ask(tr("update.switch_confirm", { count: S.app.update.waiting }), tr("update.switch"), true)) act(tr("update.switch"), () => api("/api/app/update/switch", {}));
