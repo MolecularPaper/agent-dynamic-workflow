@@ -26,7 +26,7 @@ from src.messaging.file_transport import FileMessenger
 from src.messaging.memory_transport import InMemoryMessenger
 from src.secrets import SecretStore
 from tests.conftest import fake_catalog
-from tests.updates import NEW_FILE, OLD_FILE, Installed, Process, Source, build
+from tests.updates import NEW_FILE, OLD_FILE, Installed, Process, Source, build, candidate
 
 
 class _Messenger(InMemoryMessenger):
@@ -263,6 +263,30 @@ async def test_an_update_is_cancelled_while_it_waits_for_the_turns(tmp_path, mon
         assert p.updater.candidate is not None  # still offered
         with pytest.raises(ValueError, match="취소할 수 없습니다"):
             await p.updater.cancel()
+
+
+async def test_a_look_that_ends_during_an_update_leaves_the_build_that_is_applied(tmp_path, monkeypatch, repo):
+    async with _Program(tmp_path, monkeypatch, repo) as p:
+        await p.serve()
+        held = Version(version="0.8.0", changes=[Change(number=57, title="progress")])
+        p.source.versions = [Version(version="0.9.0", changes=[Change(number=60, title="live update", kind="feat")]), held]
+        await p.updater.check()
+        # build 19 appears; the look that finds it is still waiting for its answer when the update to build 18 begins
+        p.source.candidate = candidate(19)
+        p.source.versions = [Version(version="0.9.1", changes=[Change(number=61, title="next", kind="fix")]), held]
+        p.source.answer.clear()
+        look = asyncio.create_task(p.updater.check())
+        await _until(lambda: p.source.looked == 2, "the second look")
+        p.source.finish.clear()
+        p.updater.apply()
+        p.source.answer.set()
+        assert (await look).number == 18 and p.updater.phase == DOWNLOADING
+        shown = (await p.updater.history())["candidate"]
+        assert shown["number"] == 18 and shown["changes"] == [{"number": 60, "title": "live update", "kind": "feat"}]
+        await p.updater.cancel()
+        # the next look, with no update in progress, shows build 19 and what it adds
+        assert (await p.updater.check()).number == 19
+        assert (await p.updater.history())["candidate"]["changes"] == [{"number": 61, "title": "next", "kind": "fix"}]
 
 
 async def test_a_download_is_cancelled_and_a_file_that_is_another_build_is_refused(tmp_path, monkeypatch, repo):

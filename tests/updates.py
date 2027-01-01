@@ -35,12 +35,15 @@ class Source:
         self.versions: list[Version] | None = None
         self.error: UpdateError | None = None
         self.looked = 0
+        self.answer = asyncio.Event()  # a look ends when this is set
+        self.answer.set()
         self.downloading = asyncio.Event()  # set once a download began
         self.finish = asyncio.Event()  # a download ends when this is set
         self.finish.set()
 
     async def latest(self, build: BuildInfo) -> Candidate | None:
         self.looked += 1
+        await self.answer.wait()
         if self.error is not None:
             raise self.error
         return self.candidate
