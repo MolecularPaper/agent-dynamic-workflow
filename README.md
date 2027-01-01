@@ -16,6 +16,8 @@ AI 에이전트 조직(Director → Division → Department → Team)이 대상 
   - Management(Director, Division, HR)는 Claude로만 실행한다.
   - 하위 계층은 요구사항에 따라 가용 프로바이더(Anthropic, OpenAI 호환, Gemini)의 모델을 자동으로 선택한다.
   - 성능 서열 Management > Department > Team을 강제한다.
+  - 기본 카탈로그는 Anthropic, OpenAI, Gemini, Antigravity 모델의 가격, 종합 점수, 분야 점수(코딩, 문서 작성, 창의성, 응답 속도)를 등록한다.
+    코드와 문서 작업에 배정할 모델을 선택할 때는 해당 분야 점수로 후보의 순위를 정한다.
 - Git 계층 브랜치
   - 브랜치 구조: 작업용 → Department → Team → Worker
   - 통합 브랜치는 `git merge-tree` 기반으로 worktree 없이 병합한다.
@@ -85,7 +87,8 @@ Codex CLI를 설치하고 `codex login`으로 로그인한다.
 대상 프로젝트의 `.adw/config.yaml`에서 `models.providers`에 `kind: codex`인 프로바이더를 추가한다.
 추가로 설치할 extra는 없다.
 모델은 설정의 모델 화면에서 '프로바이더 모델 동기화'로 카탈로그에 추가한다.
-카탈로그에 점수와 가격을 입력해야 모델이 배정된다.
+기본 카탈로그에 있는 OpenAI 모델은 가격과 점수를 입력하지 않아도 배정된다.
+기본 카탈로그에 없는 모델은 카탈로그에 점수와 가격을 입력해야 배정된다.
 Codex의 모델은 Department 계층과 Team 계층에만 배정된다.
 관리 역할은 Claude만 사용하기 때문이다.
 자세한 내용은 [설정 문서 6절](docs/design/08-configuration.md)에 있다.
@@ -94,8 +97,9 @@ Antigravity CLI의 모델을 API 키 대신 Antigravity 로그인(Google 계정�
 Antigravity CLI를 설치하고 `agy login`으로 로그인한다.
 대상 프로젝트의 `.adw/config.yaml`에서 `models.providers`에 `kind: antigravity`인 프로바이더를 추가한다.
 추가로 설치할 extra는 없다.
-모델은 설정의 모델 화면에서 '프로바이더 모델 동기화'로 카탈로그에 추가한다.
-카탈로그에 점수와 가격을 입력해야 모델이 배정된다.
+프로바이더 이름을 `antigravity`로 정하면 기본 카탈로그에 있는 Antigravity 모델 8개가 동기화를 실행하지 않아도 배정된다.
+프로바이더 이름이 다르거나 기본 카탈로그에 없는 모델을 사용하려면 설정의 모델 화면에서 '프로바이더 모델 동기화'로 카탈로그에 추가한다.
+기본 카탈로그에 없는 모델은 카탈로그에 점수와 가격을 입력해야 배정된다.
 Antigravity의 모델은 Department 계층과 Team 계층에만 배정된다.
 관리 역할은 Claude만 사용하기 때문이다.
 사용량은 요금제의 주간 한도에서 차감되며 run 하나가 주간 한도를 모두 사용할 수 있다.

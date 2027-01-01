@@ -157,7 +157,7 @@
     "runtime_stopped": "런타임이 중지되었습니다.",
     "runtime_restarting": "런타임이 재시작 중입니다.",
     "language_changed": "화면 언어가 {{name}}로 변경되었습니다.",
-    "models_added": "파일 {{path}}에 모델 {{count}}개가 추가되었습니다. 해당 파일에서 performance_score, 가격, context 값을 입력한 뒤 런타임을 다시 시작해주세요.",
+    "models_added": "파일 {{path}}에 모델 {{count}}개가 추가되었습니다. 추가된 모델 가운데 표에 '미평가'로 표시되는 모델은 해당 파일에서 performance_score, 가격, context 값을 입력해주세요. 추가된 모델은 런타임을 다시 시작한 뒤에 사용할 수 있습니다.",
     "no_models_added": "파일 {{path}}에 새로 추가된 모델이 없습니다.",
     "config_saved": "설정 파일 {{path}}의 저장이 완료되었습니다.",
     "secrets_file_moved": "읽을 수 없는 비밀값 파일을 {{path}} 경로로 옮겼습니다.",
@@ -955,8 +955,24 @@
     },
     "columns": {
       "score": {
-        "label": "점수",
-        "tip": "모델의 성능을 나타내는 점수입니다."
+        "label": "종합",
+        "tip": "모델의 전체 성능을 나타내는 점수입니다."
+      },
+      "coding": {
+        "label": "코딩",
+        "tip": "모델의 코드 작성 능력을 나타내는 점수입니다."
+      },
+      "writing": {
+        "label": "문서 작성",
+        "tip": "모델의 문서 작성 능력을 나타내는 점수입니다."
+      },
+      "creativity": {
+        "label": "창의성",
+        "tip": "모델의 답변에 창의적인 표현이 나타나는 정도를 나타내는 점수입니다."
+      },
+      "speed": {
+        "label": "응답 속도",
+        "tip": "모델이 답변을 생성하는 속도를 나타내는 점수입니다."
       },
       "price_in": {
         "label": "입력 $/MTok",

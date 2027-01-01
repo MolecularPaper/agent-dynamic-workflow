@@ -144,20 +144,71 @@
 
 ## 3. 모델 카탈로그와 라우터
 
-- 카탈로그: `src/resources/models.yaml`(Anthropic 모델).
+- 카탈로그: `src/resources/models.yaml`이며 프로바이더 4개의 모델 23개를 등록한다.
+  프로바이더별 개수는 `anthropic` 7개, `openai` 4개, `gemini` 4개, `antigravity` 8개다.
   프로젝트의 `.adw/models.yaml`로 확장한다.
-  - 가격(USD/MTok): Fable 5.2 8/40, Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처: [Anthropic 가격 문서](https://platform.claude.com/docs/en/about-claude/pricing), 2026-12-21 조회)
-  - 타사 모델의 현재 정확한 라인업은 모른다.
-    따라서 기본 카탈로그에 포함하지 않는다.
-    대시보드 모델 화면의 '프로바이더 모델 동기화'(09 문서 7절)가 프로바이더의 models 목록 API에서 ID를 가져오고, 점수·가격·컨텍스트는 운영자가 입력한다.
+  - Anthropic 가격(USD/MTok, 입력/출력): Fable 5.2 8/40, Fable 5.1 10/50, Opus 5.5 4/20, Opus 5 5/25, Sonnet 5 2/10, Sonnet 4.6 3/15, Haiku 4.5 1/5(출처: [Anthropic 가격 문서](https://platform.claude.com/docs/en/about-claude/pricing), 2026-12-21 조회)
+  - OpenAI 가격(USD/MTok, 입력/출력): `gpt-6.3-astra` 8/40, `gpt-6.2-sol` 2/10, `gpt-6.1-terra` 1/5, `gpt-6-luna` 0.1/0.5(출처: [OpenAI 가격 문서](https://developers.openai.com/api/docs/pricing.md), 2026-12-31 조회).
+    입력이 272,000 토큰 이하인 요청의 가격이며, 입력이 그보다 긴 요청에는 카탈로그에 기록한 가격보다 높은 가격이 청구된다.
+  - `gpt-6.1-terra`와 `gpt-6-luna`는 `tool_calling: false`로 등록하므로 프로바이더 `openai`에서는 배정되지 않는다.
+    OpenAI의 모델 문서는 `gpt-6.1-terra`의 도구 호출에 Responses API가 필요하다고 적고, `gpt-6-luna`는 Chat Completions에서 `reasoning_effort`가 `none`일 때만 함수 호출을 지원한다고 적는다(출처: [OpenAI 모델 문서](https://developers.openai.com/api/docs/models), 2026-12-31 조회).
+    `openai` 프로바이더는 Chat Completions로 도구를 전달한다.
+    두 모델의 도구 호출 실패는 실제 호출로 확인하지 않았다.
+  - Gemini 가격(USD/MTok, 입력/출력): `gemini-4-carbon` 4/20, `gemini-4-neon` 3/15, `gemini-helium` 1.5/7.5, `gemini-3.5-flash-lite` 0.3/2.5(출처: [Gemini API 가격 문서](https://aistudio.google.com/docs/pricing), 2026-12-31 조회).
+    `gemini-4-carbon`과 `gemini-4-neon`은 무료 등급에서 사용할 수 없다.
+  - Antigravity 모델은 `agy models`가 출력한 ID 8개다(`agy` 1.6.3, 2026-12-23 확인).
+    ID는 `gemini-helium`과 `gemini-4-hydrogen`에 effort(`low`, `medium`, `high`, `xhigh`)를 붙인 형태다(예: `gemini-helium-high`).
+    가격과 컨텍스트는 Gemini API의 같은 모델 값(1.5/7.5)을 기록하며, 이 가격은 run의 추정 비용을 계산할 때 사용한다.
+  - 점수: `performance_score`는 종합 점수이고 `scores`는 분야 점수다.
+    분야는 `coding`(코딩), `writing`(문서 작성), `creativity`(창의성), `speed`(응답 속도) 4개이며 값의 범위는 0 이상 100 이하다.
+    측정값이 없는 분야는 적지 않는다.
+  - 점수의 산출: OpenAI, Gemini, Antigravity 모델의 종합 점수와 모든 모델의 분야 점수는 Artificial Analysis의 측정값을 환산한 값이다(출처: [Artificial Analysis](https://artificialanalysis.ai), 2026-12-31 조회).
+    Anthropic 모델의 종합 점수는 변경하지 않았다.
+    - 종합 점수: Intelligence Index v5.1.1을 Anthropic 모델의 종합 점수에 맞추어 환산하고 소수점 아래를 버린다.
+      지수가 55 이상이면 `96 + (지수 - 55) × 4 / 7`, 55 미만이면 `96 - (55 - 지수) × 11 / 31`이다.
+      `claude-opus-5-5`(지수 55)는 96, `claude-fable-5-2`(지수 62)는 100, `gpt-6-luna`(지수 24)는 85에 대응한다.
+      지수가 없는 `gemini-3.5-flash-lite`의 종합 점수는 코딩 환산값과 조정 전 문서 작성 환산값의 평균이다.
+    - `coding`: FrontierCode-AA 2.0과 Terminal-Bench 4.1의 값을 15:10으로 가중 평균한다.
+      이 값을 `claude-haiku-4-5`가 70, API 모델 15개의 최고값이 100이 되도록 선형으로 환산한다.
+    - `writing`: AA-Briefcase v1.1의 Elo를 `coding`과 같은 방법으로 환산한다.
+      환산한 값에서 Gemini 모델은 3점을 올리고 그 밖의 모델은 3점을 내리며, 최댓값은 100이다(사용자 결정, 2026-12-31).
+    - `creativity`: AA-PersonalityBench의 Imagination 지수(백분위)다.
+      답변에 창의적인 표현이 나타나는 정도이며, 작성한 결과물의 품질을 평가한 값이 아니다.
+    - `speed`: 초당 출력 토큰 수를 3으로 나눈 값이며 최댓값은 100이다.
+  - 운영자 카탈로그의 항목은 ID가 같은 패키지 카탈로그 항목 위에 병합되며, 항목에 적지 않은 필드에는 패키지 카탈로그의 값이 사용된다.
+    패키지 카탈로그의 값을 상속하지 않는 경우는 세 가지다.
+    - 항목의 프로바이더가 패키지 카탈로그의 프로바이더와 다르면 `tool_calling`을 상속하지 않는다.
+      `tool_calling`은 패키지 카탈로그에 등록한 프로바이더의 API가 지원하는 기능을 나타내기 때문이다.
+    - 항목에 `performance_score`를 적으면 패키지 카탈로그의 `scores`를 상속하지 않는다.
+      운영자가 점수를 입력한 이전 버전의 카탈로그 파일이 이전과 같은 순위로 모델을 배정하게 하기 위해서다.
+    - 항목에 `provider`와 `performance_score`를 함께 적으면 패키지 카탈로그의 `tool_calling`을 상속하지 않는다.
+      이 두 키를 함께 적은 항목은 패키지 카탈로그에 그 ID가 없던 이전 버전에서 운영자가 모델을 등록한 항목과 형태가 같다.
+      이전 버전에서는 패키지 카탈로그에 없는 ID의 항목에 `provider`를 반드시 적어야 했다.
+      이전 버전의 카탈로그 파일에서 `tool_calling`을 적지 않은 항목에는 기본값 `true`가 적용되었다.
+      이전 버전의 운영자 카탈로그에 프로바이더 `openai`로 등록하고 점수를 입력한 `gpt-6.1-terra`와 `gpt-6-luna`는 패키지 카탈로그의 `tool_calling: false`를 상속하지 않으므로 배정 대상으로 남는다.
+      이 조건으로 배정 대상에 남은 모델은 카탈로그를 읽을 때(`ModelCatalog.load`) 경고 로그에 기록된다.
+      그 모델을 배정에서 제외하려면 운영자 카탈로그의 항목에 `tool_calling: false`를 적는다.
+      `provider`를 적지 않고 `performance_score`만 적은 항목은 `tool_calling`을 상속하므로, 패키지 카탈로그에 있는 모델의 종합 점수만 변경하는 항목으로는 `tool_calling: false`인 모델이 배정 대상이 되지 않는다.
+    항목에 적은 `scores`는 분야별로 패키지 카탈로그의 값을 대체한다.
+  - 패키지 카탈로그에 없는 모델은 대시보드 모델 화면의 '프로바이더 모델 동기화'(09 문서 7절)로 운영자 카탈로그에 추가하며, 점수·가격·컨텍스트는 운영자가 입력한다.
     점수가 없는 모델은 선택에서 제외한다.
 - 선택 알고리즘(`ModelRouter.select`)
   1. API 키가 있는 프로바이더로 필터링한다.
   2. tool_calling, 컨텍스트, 비전, 도메인, 출력 단가 상한으로 필터링한다.
   3. 성능 서열 상한(ceiling) 미만 모델만 남긴다.
+     종합 점수로 비교한다.
   4. 품질 하한을 적용한다(low 0, medium 60, high 75).
   5. 전략에 따라 정렬한다: `cost_efficient`(가격 우선), `quality_first`(점수 우선), `balanced`(점수 대비 가격, high는 점수 가중).
   6. 상위 3개를 대체 후보 체인으로 반환한다.
+- 순위에 사용하는 점수: 선택 알고리즘의 4단계와 5단계는 요구사항의 도메인에 해당하는 분야 점수를 비교한다(사용자 결정, 2026-12-31).
+  도메인 `code`와 `test`에는 `coding`을, `docs`에는 `writing`을 사용한다.
+  도메인 `analysis`와 `general`, 그리고 해당 분야 점수가 없는 모델에는 종합 점수를 사용한다(`ModelInfo.score_for`).
+  `coding`과 `writing` 가운데 한 분야의 점수는 있고 요구사항의 도메인에 해당하는 분야의 점수는 없는 모델은, 종합 점수가 같거나 더 높은 후보의 해당 분야 점수보다 높게 평가하지 않는다(`_ranking_scores`).
+  분야 점수와 종합 점수는 산출 방법이 다르므로, 값이 없는 분야를 종합 점수로 대체한 모델이 종합 점수가 더 높은 후보보다 앞서지 않게 하기 위해서다.
+  `coding` 값이 없는 `claude-sonnet-4-6`(종합 점수 80)은 `claude-sonnet-5`(종합 점수 85, `coding` 79)가 후보에 있으면 도메인 `code`와 `test`에서 79로 비교한다.
+  `coding` 점수와 `writing` 점수가 모두 없는 모델에는 운영자가 입력한 종합 점수를 모든 도메인에서 그대로 사용한다.
+  `creativity` 점수나 `speed` 점수만 있는 모델에도 종합 점수를 그대로 사용한다.
+  `creativity`와 `speed`는 배정에 사용하지 않고 모델 화면에만 표시한다.
 - 요구사항 입력: Team·Worker 생성 제안서의 `leader_requirement`/`requirement`(`ModelRequirement`)가 "필요 요구사항에 따른 자동 선택"의 입력이 된다.
 
 ## 4. 도구와 권한(`src/tools/`)

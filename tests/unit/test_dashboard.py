@@ -284,6 +284,16 @@ async def test_org_and_models_endpoints(repo):
         models = (await s.client.get("/api/models")).json()
         assert models["management_model"] == "claude-opus-5-5"
         assert all(m["available"] for m in models["models"])  # the fake provider is always available
+        assert all(m["scores"] == {} for m in models["models"])  # the catalog of these tests has no score by area
+
+
+def test_the_model_rows_carry_the_scores_by_area_a_model_has():
+    rows = {r["id"]: r for r in data.catalog_rows(ModelCatalog.load(), {"anthropic"})}
+    fable, sonnet = rows["claude-fable-5-2"], rows["claude-sonnet-4-6"]
+    assert fable["score"] == 100 and set(fable["scores"]) == {"coding", "writing", "creativity", "speed"}
+    assert all(0 <= value <= 100 for value in fable["scores"].values())
+    assert "coding" not in sonnet["scores"] and sonnet["scores"]["writing"] == 78  # an area without a value
+    assert rows["gpt-6.2-sol"]["available"] is False and rows["gpt-6.2-sol"]["price_in"] == 2.0
 
 
 def _teams(org: dict) -> list[str]:
@@ -366,7 +376,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
     monkeypatch.setattr(routes_models, "_LIST_MODELS_TIMEOUT", 0.05)
 
     async def listed():
-        return ["claude-opus-5-5", "new-a", "new-b"]  # the first one is in the packaged catalog
+        return ["claude-opus-5-5", "new-a", "new-b"]  # the first one is in the packaged catalog, for this provider
 
     async def refused():
         raise LLMError("401 for key sk-must-not-appear")
@@ -376,7 +386,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
 
     path = repo / ".adw" / "models.yaml"
     async with _Server(repo) as s:
-        s.rt.executor.providers = {"fake": SimpleNamespace(list_models=listed),
+        s.rt.executor.providers = {"anthropic": SimpleNamespace(list_models=listed),
                                    "local": SimpleNamespace(list_models=refused),
                                    "slow": SimpleNamespace(list_models=silent),
                                    "code": ClaudeCodeProvider(sdk=SimpleNamespace())}
@@ -384,7 +394,7 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         res = await s.client.post("/api/models/sync", json={})
         body = res.json()
         assert res.status_code == 200 and body["path"] == str(path) and body["restart_required"] is True
-        assert body["added"] == [{"id": "new-a", "provider": "fake"}, {"id": "new-b", "provider": "fake"}]
+        assert body["added"] == [{"id": "new-a", "provider": "anthropic"}, {"id": "new-b", "provider": "anthropic"}]
         assert body["errors"] == {"local": "401 for key [redacted]", "slow": "0.05초 안에 응답하지 않았습니다",
                                   "code": "claude_code cannot list models; add them to the catalog by hand"}
         assert body["result"] == t("results.models_added", count=2, path=path)
@@ -401,6 +411,23 @@ async def test_model_sync_adds_what_the_providers_list_to_the_operator_catalog(r
         res = await s.client.post("/api/models/sync", json={})
         assert res.status_code == 400 and str(path) in res.json()["error"]
         assert path.read_text(encoding="utf-8") == "models: [unclosed\n"  # an unreadable file is left as it is
+
+
+async def test_model_sync_gives_a_login_provider_the_packaged_models_no_other_provider_serves(repo):
+    """The providers of the runtime decide: a packaged model whose own provider serves is left to it."""
+    async def listed():
+        return ["gpt-6.2-sol", "gemini-helium"]
+
+    async def none():
+        return []
+
+    path = repo / ".adw" / "models.yaml"
+    async with _Server(repo) as s:
+        s.rt.executor.providers = {"codex": SimpleNamespace(list_models=listed),
+                                   "gemini": SimpleNamespace(list_models=none)}
+        body = (await s.client.post("/api/models/sync", json={})).json()
+        assert body["added"] == [{"id": "gpt-6.2-sol", "provider": "codex"}] and body["restart_required"] is True
+        assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"models": [{"id": "gpt-6.2-sol", "provider": "codex"}]}
 
 
 async def test_model_sync_writes_the_catalog_file_the_configuration_names(repo):

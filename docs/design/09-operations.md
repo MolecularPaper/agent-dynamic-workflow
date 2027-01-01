@@ -336,18 +336,29 @@ Discord 메신저를 사용할 때 런타임을 다시 시작하면 실행 화�
   운영자는 항목이 어느 메뉴에 있는지 모를 때 설정 파일의 키 이름으로 찾을 수 있다.
 - 저장 거부: 검증에 실패하면 오류가 있는 항목의 메뉴로 이동하고, 메뉴 항목 옆에 오류 개수를 표시한다.
 
+모델 화면은 프로바이더마다 표 하나에 모델을 표시한다(`GET /api/models`).
+표의 열은 모델, 종합, 코딩, 문서 작성, 창의성, 응답 속도, 입력 $/MTok, 출력 $/MTok, 컨텍스트다.
+'종합'은 `performance_score`이고 '코딩', '문서 작성', '창의성', '응답 속도'는 분야 점수 `scores`의 `coding`, `writing`, `creativity`, `speed`이며, 값이 없는 분야의 칸은 비워 둔다.
+`GET /api/models` 응답의 모델 항목에서 종합 점수는 `score`, 분야 점수는 `scores`다.
+
 모델 화면의 두 버튼은 삭제한 CLI 명령 `adw models check`와 `adw models sync`의 기능이다(`src/dashboard/routes_models.py`).
 
 - 모델 배정 점검(`GET /api/models/check`): 실행 중인 런타임의 모델 라우터로 프로젝트 `HEAD`의 레지스트리(없으면 기본 조직)에 모델을 배정하고 성능 서열 위반을 확인한다(`src/dashboard/data.py::model_check`).
   응답은 사용 가능한 프로바이더(`available`), 배정 결과(`changes`), 위반 목록(`problems`), 배정할 수 없는 이유(`error`), 판정(`ok`)이다.
   배정 결과는 점검에만 사용하며 레지스트리에 저장하지 않는다.
   키를 저장한 직후에는 런타임을 재시작해야 그 프로바이더가 점검에 포함된다(08 문서 4절).
-- 프로바이더 모델 동기화(`POST /api/models/sync`): 실행 중인 런타임의 각 프로바이더에 모델 목록을 요청하고(프로바이더마다 30초 제한), 패키지 카탈로그와 운영자 카탈로그 파일(`models.catalog_path`, 기본 `.adw/models.yaml`)에 없는 ID를 `performance_score: null`로 그 파일에 추가한다(`src/llm/catalog.py::add_unscored_models`).
+- 프로바이더 모델 동기화(`POST /api/models/sync`): 실행 중인 런타임의 각 프로바이더에 모델 목록을 요청하고(프로바이더마다 30초 제한), 카탈로그가 배정할 수 없는 ID를 운영자 카탈로그 파일(`models.catalog_path`, 기본 `.adw/models.yaml`)에 추가한다(`src/llm/catalog.py::add_discovered_models`).
+  패키지 카탈로그와 운영자 카탈로그 파일에 모두 없는 ID는 `performance_score: null`로 추가한다.
+  패키지 카탈로그에 있는 ID는 패키지 카탈로그에 등록된 프로바이더가 런타임에 없을 때만 추가하며, ID와 목록을 보낸 프로바이더의 이름만 적는다.
+  이 항목의 가격과 점수에는 패키지 카탈로그의 값이 사용된다(04 문서 3절).
+  Codex 로그인 프로바이더가 프로바이더 `openai`로 등록된 모델을 사용하는 경우가 그 예다.
+  운영자 카탈로그 파일에 이미 있는 ID는 다시 기록하지 않는다.
   응답은 기록한 파일(`path`), 추가한 모델(`added`), 목록을 받지 못한 프로바이더와 이유(`errors`), 재시작 필요 여부(`restart_required`)이다.
   추가할 모델이 없으면 파일을 기록하지 않는다.
   목록을 기다리는 동안 런타임이 정지되었거나 다른 런타임으로 교체되었으면 파일을 기록하지 않고 409로 응답한다.
   파일을 다시 기록하면 손으로 적은 주석은 남지 않으므로 페이지가 실행 전에 확인을 받는다.
-  추가한 모델은 런타임을 재시작한 뒤 카탈로그에 미평가로 나타나며, 운영자가 점수와 가격을 입력해야 배정 대상이 된다(04 문서 3절).
+  추가한 모델은 런타임을 재시작한 뒤 카탈로그에 나타난다.
+  `performance_score: null`로 추가한 모델은 미평가로 나타나며, 운영자가 점수와 가격을 입력해야 배정 대상이 된다(04 문서 3절).
   모델 목록은 Anthropic과 OpenAI 호환 프로바이더의 models 목록 API, Codex 프로바이더의 `codex app-server`(`model/list`), Antigravity 프로바이더의 `agy models` 명령으로 조회하며 LLM 추론은 호출하지 않는다.
   Gemini 프로바이더는 목록 조회를 구현하지 않아 빈 목록을 반환하고 Claude Code 프로바이더는 목록을 제공할 수 없다는 오류로 `errors`에 보고된다(`src/llm/base.py`의 `list_models`).
 

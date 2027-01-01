@@ -399,6 +399,36 @@ async def test_model_screen_checks_the_assignment_and_adds_listed_models_to_the_
     assert await page.locator("#models-sync-result").count() == 0
 
 
+async def test_model_screen_shows_the_overall_score_and_the_scores_by_area(page, desktop):
+    """The model table has a column for the overall score and one for each area; a cell of an area the model has no
+    score in is empty, and every column title explains itself in a tooltip."""
+    await page.goto(desktop.url)
+    await page.wait_for_selector("#open-form")
+    await open_project(page, desktop.alpha)
+    await page.select_option("#rt-mode", "observe")
+    await page.click("#rt-start")
+    await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
+    await page.click("a[href='#/models']")
+    await page.wait_for_selector("#models-check")
+
+    titles = page.locator("#main section.grp").first.locator("thead th")
+    assert await titles.all_inner_texts() == [
+        "모델", "종합", "코딩", "문서 작성", "창의성", "응답 속도", "입력 $/MTok", "출력 $/MTok", "컨텍스트"]
+    await titles.nth(2).locator(".tip").hover()
+    await page.wait_for_selector("#tipbox:not([hidden]):has-text('코드 작성 능력')")
+
+    async def cells(model: str) -> list[str]:
+        return await page.locator(f"#main tr:has(code:text-is('{model}')) td.num").all_inner_texts()
+
+    catalog = desktop.server.rt.catalog
+    for model in ("gemini-helium", "claude-sonnet-4-6"):  # the second one has no coding score
+        info = catalog.get(model)
+        areas = [format(info.scores[a], "g") if a in info.scores else ""
+                 for a in ("coding", "writing", "creativity", "speed")]
+        assert (await cells(model))[:5] == [format(info.performance_score, "g"), *areas]
+    assert (await cells("claude-sonnet-4-6"))[1] == ""
+
+
 async def test_every_corner_is_square_and_the_background_follows_the_color_scheme(page, desktop):
     """No element has rounded corners, on the picker, a settings form and a popup; the page is white in the light
     scheme and black in the dark one (the operating system's choice, prefers-color-scheme)."""
