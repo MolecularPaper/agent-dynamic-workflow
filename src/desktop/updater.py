@@ -296,8 +296,8 @@ class Updater:
             exchanged = True
             self._token = handover.new_token()
             port = controller.server.port
-            ticket = handover.Ticket(token=self._token, port=port, mode=mode, runs=runs, announce=announced,
-                                     number=self.build.number).write(self._folder)
+            ticket = handover.Ticket(token=self._token, port=port, mode=mode, runs=runs,
+                                     announce=announced).write(self._folder)
             child = self._launch(executable, controller.launch_options, ticket, port)
             if not await self._child_ready(child):
                 code = child.poll()  # the only trace of why, when the new process has no console

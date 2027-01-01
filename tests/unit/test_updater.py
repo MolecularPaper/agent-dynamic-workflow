@@ -180,7 +180,7 @@ async def test_the_program_is_handed_over_to_the_newbuild(tmp_path, monkeypatch,
         executable, options, ticket_path, launched_port = p.launched[0]
         assert (executable, options, launched_port) == (p.executable, ["--browser", "--no-open"], port)
         ticket = Ticket.take(ticket_path)
-        assert (ticket.port, ticket.mode, ticket.runs, ticket.announce, ticket.number) == (port, "serve", ["r1"], True, 17)
+        assert (ticket.port, ticket.mode, ticket.runs, ticket.announce) == (port, "serve", ["r1"], True)
         with pytest.raises(ValueError, match="취소할 수 없습니다"):
             await p.updater.cancel()
         saved = p.ctl.state_path.read_bytes()

@@ -75,7 +75,6 @@ class Ticket:
     mode: str | None  # the mode of the runtime the old process ran; None: it ran none
     runs: list[str]  # the unfinished runs the old process worked on
     announce: bool  # the operator's messenger was told that the update started: tell it that it finished
-    number: int | None  # the build number of the old process
 
     def write(self, folder: Path) -> Path:
         """Save the ticket as a file only this user can read, and return its path."""
@@ -92,8 +91,7 @@ class Ticket:
             data = json.loads(path.read_text(encoding="utf-8"))
             path.unlink(missing_ok=True)
             ticket = Ticket(token=str(data["token"]), port=int(data["port"]), mode=data["mode"],
-                            runs=[str(run) for run in data["runs"]], announce=bool(data["announce"]),
-                            number=data["number"])
+                            runs=[str(run) for run in data["runs"]], announce=bool(data["announce"]))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SetupError(f"{HANDOVER_OPTION}: {path} is not a handover ticket ({type(exc).__name__})") from exc
         return ticket

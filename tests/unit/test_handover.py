@@ -19,8 +19,7 @@ from src.desktop import handover
 from src.desktop.handover import READY_PATH, Ticket
 from src.errors import SetupError, UpdateError
 
-_TICKET = Ticket(token="value-only-the-two-processes-know", port=8765, mode="serve", runs=["r1", "r2"], announce=True,
-                 number=17)
+_TICKET = Ticket(token="value-only-the-two-processes-know", port=8765, mode="serve", runs=["r1", "r2"], announce=True)
 
 
 def test_a_ticket_is_a_private_file_that_is_read_once(tmp_path):
@@ -33,11 +32,12 @@ def test_a_ticket_is_a_private_file_that_is_read_once(tmp_path):
     with pytest.raises(SetupError, match="--handover"):
         Ticket.take(path)  # gone
     other = tmp_path / "other.json"
-    for text in ("", "[]", "{}", json.dumps({"token": "x", "port": "not a port", "mode": None, "runs": [], "announce": False,
-                                             "number": None})):
+    for text in ("", "[]", "{}", json.dumps({"token": "x", "port": "not a port", "mode": None, "runs": [], "announce": False})):
         other.write_text(text)
         with pytest.raises(SetupError):
             Ticket.take(other)
+    other.write_text(json.dumps({**_TICKET.__dict__, "number": 17}))  # an item this build does not read is passed over
+    assert Ticket.take(other) == _TICKET
     assert handover.new_token() != handover.new_token()
 
 
