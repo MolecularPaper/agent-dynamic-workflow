@@ -102,7 +102,8 @@ async def test_a_newer_build_is_offered_and_its_update_is_followed(page, desktop
     assert await page.inner_text("#nav a.active .chip") == "다운로드"
     assert await page.is_disabled("#update-check") and await page.locator("#update-start").count() == 0
     await page.click("#update-cancel")
-    await page.wait_for_selector(".msg.ok:has-text('업데이트가 취소되었습니다.')")
+    # the report is named after the button that was pressed
+    await page.wait_for_selector(".msg.ok:has-text('취소: 업데이트가 취소되었습니다.')")
     await page.wait_for_selector("#update-start")
     assert installed.launched == [] and await page.locator(".pane .todo").count() == 0
 
