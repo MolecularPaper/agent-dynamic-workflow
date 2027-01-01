@@ -151,15 +151,15 @@ class Updater:
                 return self.candidate
             try:
                 found = await self._source.latest(self.build)
+                changes = self.changes
                 if found is not None and (self.candidate is None or found.number != self.candidate.number):
-                    self.changes = await self._changes_of(found)
+                    changes = await self._changes_of(found)
             except UpdateError as exc:
                 self.error = str(exc)
                 raise
-            if self.phase == IDLE:
+            if self.phase == IDLE:  # an update that began meanwhile keeps its build and the changes of that build
                 self.candidate, self.error, self.checked_at = found, None, utc_now()
-                if found is None:
-                    self.changes = None
+                self.changes = None if found is None else changes
             return self.candidate
 
     async def _changes_of(self, candidate: Candidate) -> list[Change] | None:
