@@ -123,7 +123,10 @@ class FakeGitHub:
 
     async def _download(self, request: web.Request) -> web.Response:
         self.api_tokens.append(request.headers.get("Authorization"))
-        raise web.HTTPFound(f"{self.base}/storage/{request.match_info['artifact']}")
+        # The id in the request only selects one of the addresses this server serves; its text is not part of the
+        # redirect.
+        stored = {str(artifact): f"{self.base}/storage/{artifact}" for artifact in self.files}
+        raise web.HTTPFound(stored[request.match_info["artifact"]])
 
     async def _storage(self, request: web.Request) -> web.Response:
         self.storage_tokens.append(request.headers.get("Authorization"))
