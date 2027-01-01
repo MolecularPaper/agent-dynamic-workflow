@@ -970,7 +970,9 @@
   function renderUpdate() {
     const a = S.app, u = a.update, h = S.history; if (!u || !h) return "";
     const c = h.candidate && u.candidate && h.candidate.number === u.candidate.number ? h.candidate : null;
-    const versions = h.versions, chosen = S.version || (c ? NEW_BUILD : versions.length ? versionKey(versions[0]) : "");
+    const versions = h.versions, fallback = c ? NEW_BUILD : versions.length ? versionKey(versions[0]) : "";
+    // an entry the list no longer holds (the newer build, once the update to it ended): the first entry is shown
+    const chosen = (S.version === NEW_BUILD ? !!c : versions.some((v) => versionKey(v) === S.version)) ? S.version : fallback;
     const item = (key, title, sub) => `<a class="item${chosen === key ? " active" : ""}" href="#/${UPDATE_ROUTE}/${encodeURIComponent(key)}"><span class="ttl">${esc(title)}</span><span class="sub">${sub}</span></a>`;
     const checkTip = [tr(u.supported ? "update.check_tip" : "update.unsupported_tip"), u.checked_at ? tr("update.checked_tip", { time: when(u.checked_at) }) : ""].filter(Boolean).join("\n");
     const side = `<aside class="side"><div class="row"><span class="sum grow${a.build ? " tip" : ""}"${tip(buildTip(a.build))}>${tx("update.current", { build: buildLabel(a) })}</span></div>
