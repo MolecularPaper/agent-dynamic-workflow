@@ -115,6 +115,22 @@ async def test_a_newer_build_is_offered_and_its_update_is_followed(page, desktop
     await page.wait_for_selector("#update-start")
 
 
+async def test_an_entry_that_left_the_list_gives_way_to_the_first_one(page, desktop, installed):
+    """The address still names the newer build when that build is gone (the update to it ended, or it was withdrawn):
+    the screen shows the first entry of the list, not an empty pane."""
+    await installed.updater.check()
+    await page.goto(desktop.url + "#/update/new")
+    await page.wait_for_function("document.querySelector('.pane h2')?.textContent === '새 빌드: 0.9.0-18'")
+    installed.source.candidate = None
+    await page.click("#update-check")
+    await page.wait_for_function("document.querySelector('.pane h2')?.textContent === '0.8.0 이후'")
+    assert await page.evaluate("location.hash") == "#/update/new"
+    assert await _texts(page, ".side .list .item.active .ttl") == ["0.8.0 이후"]
+    await page.goto(desktop.url + "#/update/9.9.9")  # a version the list does not hold
+    await page.wait_for_function("document.querySelector('.side .list .item.active .ttl')?.textContent === '0.8.0 이후'")
+    assert await page.inner_text(".pane h2") == "0.8.0 이후"
+
+
 async def test_the_turns_that_run_are_ended_only_after_a_question(page, desktop, installed):
     """While an update waits for the turns that run, the screen says how many and offers to go on without them."""
     asked: list[str] = []
