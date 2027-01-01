@@ -4,7 +4,7 @@ and the operations the dashboard's app panel offers (choose a project, start or 
 The controller builds the runtime with ``init_project``, ``build_messenger`` and ``build_app``, the code
 paths of every ADW process, so a project set up in the app holds nothing but the files in its ``.adw``
 directory. The controller's only file is ``$ADW_HOME/desktop.json`` (the last project, whether to start the
-runtime at launch, and the language of the program).
+runtime at launch, the language of the program, and whether to look for newer builds).
 """
 
 from __future__ import annotations
@@ -14,13 +14,14 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from src.config import CONFIG_PATH, AdwConfig
 from src.desktop.remedies import Remedies
 from src.desktop.system_locale import system_locales
+from src.desktop.updater import Updater
 from src.diagnosis import AT_CHECK, AT_START, describe_unnamed, diagnose
 from src.errors import SetupError
 from src.explain import explain_read_failure
@@ -31,6 +32,7 @@ from src.preflight import login_warning, start_errors
 from src.project import init_project, is_git_root
 from src.secrets import SecretStore, load_config
 from src.tools.shell import ProgramRunner, run_program
+from src.version import package_version
 
 log = logging.getLogger(__name__)
 SERVE = "serve"  # mode: agents run in this process
@@ -42,6 +44,7 @@ RUNNING = "running"
 _STOPPING = "stopping"
 _ERROR = "error"
 _UNEXPECTED = "errors.setup.unexpected"  # a start failure that is not a SetupError
+_NOTICE_TIMEOUT = 15  # seconds a notice to the operator's messenger may take
 WINDOW_TITLE = "app.title"  # the title of the application's window
 
 
@@ -59,20 +62,29 @@ def _directory(path: Path) -> Path:
 class AppController:
     def __init__(self, *, state_path: Path | None = None, secrets: SecretStore | None = None,
                  messenger_factory: Callable[[AdwConfig, str], Any] | None = None,
-                 programs: ProgramRunner = run_program, remedies: Remedies | None = None):
+                 programs: ProgramRunner = run_program, remedies: Remedies | None = None,
+                 updater: Updater | None = None):
         """``programs`` runs the programs of this machine the application asks (the ``claude`` CLI);
-        ``remedies`` carries out what the operator picks for a problem (default: with ``programs``)."""
+        ``remedies`` carries out what the operator picks for a problem (default: with ``programs``);
+        ``updater`` looks for newer builds of the program and applies one (default: of this executable)."""
         self.state_path = state_path or adw_home() / "desktop.json"
         self.secrets = secrets or SecretStore()
         self._messenger_factory = messenger_factory or self._discord_messenger
         self._programs = programs
         self.remedies = remedies or Remedies(self, programs=programs)
+        self.updater = updater or Updater(self)
         self.project: Path | None = None
         self.auto_start = True
+        self.update_check = True  # look for a newer build from time to time
         self.mode = SERVE
         self._language: str | None = None  # the language the operator chose; None: the language of this computer
         self.server: Any = None  # DashboardServer, attached by the app
         self.window: Any = None  # pywebview window, for the native folder dialog
+        # What the app sets for an update of the program: the options a new process of this program is started
+        # with, and how to end this process. ``handed_over``: a new process serves in the place of this one.
+        self.launch_options: list[str] = []
+        self.quit: Callable[[], None] = lambda: None
+        self.handed_over = False
         self.runtime: Any = None
         self.messenger: Any = None
         # A reusable transport (memory, file) kept across runtime stop/start of the same project and messenger
@@ -89,6 +101,7 @@ class AppController:
         self.secrets_error: str | None = None  # the saved-secrets file cannot be read (shown in the panel)
         self.created: list[str] = []  # files init_project created for the current project
         self._task: asyncio.Task | None = None
+        self._notice: asyncio.Task | None = None  # ``announce_once_started``: referenced until it ends
         self._lock = asyncio.Lock()
         # Which optional provider SDKs this process (in an executable: this file) really imports, with their
         # dependencies. Probed once here, before the event loop runs: the import takes close to a second (more
@@ -110,6 +123,7 @@ class AppController:
         if isinstance(project, str) and is_git_root(Path(project)):
             self.project = Path(project)
         self.auto_start = bool(data.get("auto_start", True))
+        self.update_check = bool(data.get("update_check", True))  # a file of an earlier version has no such key
         if data.get("mode") in _MODES:
             self.mode = data["mode"]
         # Until the operator has chosen a language the program speaks the language of this computer, and English
@@ -122,8 +136,17 @@ class AppController:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps({"project": str(self.project) if self.project else None,
                                                "auto_start": self.auto_start, "mode": self.mode,
-                                               "language": self._language}, indent=1),
+                                               "language": self._language,
+                                               "update_check": self.update_check}, indent=1),
                                    encoding="utf-8")
+
+    def set_update_check(self, enabled: object) -> dict[str, Any]:
+        """Look for newer builds from time to time, or only when the operator asks; kept for the next launch."""
+        if not isinstance(enabled, bool):
+            raise ValueError(t("errors.api.bad_update_check"))
+        self.update_check = enabled
+        self.save_state()
+        return self.status()
 
     async def change_language(self, code: object) -> dict[str, Any]:
         """Show every text in the language ``code`` from now on and keep the choice for the next launch. A text
@@ -142,6 +165,7 @@ class AppController:
         if self.secrets_error:  # re-read: the panel message must go once the file is repaired or moved aside
             self.export_secrets()
         cfg_ok, cfg_error, config_exists = True, None, False
+        build = self.updater.build
         if self.project is not None:
             config_exists = (self.project / CONFIG_PATH).exists()
             try:
@@ -150,6 +174,8 @@ class AppController:
                 cfg_ok, cfg_error = False, str(exc)
         return {
             "desktop": True,
+            "version": package_version(), "build": build.as_dict() if build is not None else None,
+            "update": self.updater.status(),
             "language": language(), "languages": languages(),
             "project": str(self.project) if self.project else None,
             "config_exists": config_exists, "config_ok": cfg_ok, "config_error": cfg_error,
@@ -181,9 +207,9 @@ class AppController:
         root = _directory(Path(path).expanduser())
         if not is_git_root(root):
             raise ValueError(t("errors.folder.not_git", path=root))
-        if self.runtime is not None or self.state == _STARTING:
+        if self.runtime_wanted():
             await self.stop_runtime()
-        await self._drop_kept()
+        await self.drop_kept()
         self.project = root
         self.created = init_project(root)
         self.error = None
@@ -199,14 +225,26 @@ class AppController:
 
         return build_messenger(cfg, observe_only=mode != SERVE, project_root=self.project)
 
-    async def _drop_kept(self) -> None:
+    async def drop_kept(self) -> None:
+        """Close the transport that is kept for the next start of the runtime."""
         kept, self._kept = self._kept, None
         if kept is not None:
             await self._close_quietly(kept[1])
 
-    async def start_runtime(self, mode: str | None = None) -> dict[str, Any]:
+    def runtime_wanted(self) -> bool:
+        """Whether a runtime runs or is starting."""
+        return self.runtime is not None or self.state == _STARTING
+
+    async def started(self) -> bool:
+        """Wait for a start that is in progress; whether a runtime runs then."""
+        if self._task is not None and not self._task.done():
+            await asyncio.wait([self._task])
+        return self.runtime is not None
+
+    async def start_runtime(self, mode: str | None = None, *, resume: Iterable[str] = ()) -> dict[str, Any]:
         """Start the runtime in the background; the page polls ``status()`` until it is running or
-        failed (the Discord login alone can take many seconds)."""
+        failed (the Discord login alone can take many seconds). ``resume`` names the runs whose pending
+        messages a serving runtime re-dispatches once it started (``Runtime.start``)."""
         if mode is not None:
             if mode not in _MODES:
                 raise ValueError(t("errors.api.bad_mode", modes=", ".join(_MODES)))
@@ -217,10 +255,10 @@ class AppController:
             if self.runtime is not None or self.state == _STARTING:
                 return self.status()
             self.state, self.error, self.problems = _STARTING, None, []
-            self._task = asyncio.create_task(self._start())
+            self._task = asyncio.create_task(self._start(tuple(resume)))
         return self.status()
 
-    async def _start(self) -> None:
+    async def _start(self, resume: tuple[str, ...] = ()) -> None:
         from src.agents.factory import build_app
 
         assert self.project is not None
@@ -245,12 +283,12 @@ class AppController:
             if kept is not None and kept[0] == key and getattr(kept[1], "reusable", False):
                 messenger = kept[1]  # same project, mode and messenger settings: keep the transport and its history
             else:
-                await self._drop_kept()
+                await self.drop_kept()
                 messenger = self._messenger_factory(cfg, self.mode)
             self._kept, self._messenger_key = None, key
             runtime = build_app(self.project, messenger, cfg, serve=self.mode == SERVE)
             if self.mode == SERVE:
-                await runtime.start()
+                await runtime.start(resume=resume)
             else:
                 await messenger.observe()
         except asyncio.CancelledError:  # stop_runtime() during a slow Discord login: no client task left behind
@@ -285,6 +323,27 @@ class AppController:
     def serving(self) -> bool:
         """Whether agents run in this process (a runtime in serve mode)."""
         return self.runtime is not None and self.mode == SERVE
+
+    async def announce(self, text: str) -> bool:
+        """Tell the operator ``text`` in the messenger of a serving runtime (``Messenger.notify``); False when
+        no runtime serves or the messenger did not take it. A failure is logged, never raised: what the notice
+        reports goes on without it."""
+        if not self.serving():
+            return False
+        try:
+            await asyncio.wait_for(self.messenger.notify(text), _NOTICE_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("notice to the messenger failed (%s): %s", type(exc).__name__, exc)
+            return False
+        return True
+
+    def announce_once_started(self, text: str) -> None:
+        """Tell the operator ``text`` when the start that is in progress ends with a serving runtime."""
+        async def tell() -> None:
+            if await self.started():
+                await self.announce(text)
+
+        self._notice = asyncio.create_task(tell())
 
     def discord_token(self) -> str | None:
         """The saved bot token of the project's Discord settings; None without a project or a token."""
@@ -346,9 +405,12 @@ class AppController:
         return await self.start_runtime()
 
     async def shutdown(self) -> None:
-        self.auto_start = self.runtime is not None or self.state == _STARTING
+        await self.updater.close()
+        if self.handed_over:  # the new process owns the runtime and the state file from here on
+            return
+        self.auto_start = self.runtime_wanted()
         await self.stop_runtime()
-        await self._drop_kept()
+        await self.drop_kept()
         self.save_state()
 
     # ------------------------------------------------------------------ folders

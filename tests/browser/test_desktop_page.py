@@ -125,12 +125,12 @@ async def test_the_menu_appears_with_a_project_and_runtime_screens_while_a_runti
     assert "열려 있는 프로젝트가 없습니다" not in await page.inner_text("body")
     await open_project(page, desktop.alpha)
     await page.wait_for_function("location.hash === '#/settings'")
-    assert await page.locator("#nav a").all_inner_texts() == ["설정"]
+    assert await page.locator("#nav a").all_inner_texts() == ["설정", "업데이트"]
 
     await page.select_option("#rt-mode", "observe")
     await page.click("#rt-start")
     await page.wait_for_function("location.hash === '#/runs'", timeout=15000)
-    assert await page.locator("#nav a").all_inner_texts() == ["실행", "조직", "모델", "설정"]
+    assert await page.locator("#nav a").all_inner_texts() == ["실행", "조직", "모델", "설정", "업데이트"]
     await page.evaluate("() => { location.hash = '#/overview'; }")
     await page.wait_for_function("location.hash === '#/runs'")
     await page.click("a[href='#/org']")
@@ -139,7 +139,7 @@ async def test_the_menu_appears_with_a_project_and_runtime_screens_while_a_runti
     await desktop.ctl.stop_runtime()  # stopped while the org screen is open: the next poll shows the settings
     await page.wait_for_selector("#rt-start", timeout=15000)
     await page.wait_for_function("location.hash === '#/settings'")
-    assert await page.locator("#nav a").all_inner_texts() == ["설정"]
+    assert await page.locator("#nav a").all_inner_texts() == ["설정", "업데이트"]
 
 
 async def test_settings_menu_shows_one_entry_and_the_search_every_matching_field(page, desktop):
@@ -277,7 +277,7 @@ async def test_the_language_chosen_in_the_settings_applies_at_once_and_is_kept(p
 
     await page.select_option("#app-language", "en")
     await page.wait_for_selector(".msg.ok:has-text('Language: changed to English')")
-    assert await page.locator("#nav a").all_inner_texts() == ["Settings"]
+    assert await page.locator("#nav a").all_inner_texts() == ["Settings", "Update"]
     assert await page.inner_text(".side a.active") == "Language" and await page.inner_text("#rt-start") == "Start"
     assert await page.title() == "ADW Admin Dashboard" and await page.evaluate("document.documentElement.lang") == "en"
     assert await page.input_value("#app-language") == "en" and '"language": "en"' in state.read_text(encoding="utf-8")
@@ -293,7 +293,7 @@ async def test_the_language_chosen_in_the_settings_applies_at_once_and_is_kept(p
 
     await page.reload()  # a new page load asks the program for its language
     await page.wait_for_selector("#settings-save")
-    assert await page.locator("#nav a").all_inner_texts() == ["Settings"]
+    assert await page.locator("#nav a").all_inner_texts() == ["Settings", "Update"]
     await open_project(page, desktop.alpha)  # and another project does not change it
     await page.wait_for_selector(".msg.ok:has-text('was newly created.')")
     assert await page.inner_text("#settings-save") == "Save"
@@ -301,7 +301,7 @@ async def test_the_language_chosen_in_the_settings_applies_at_once_and_is_kept(p
     await open_settings(page, "language", "#app-language")
     await page.select_option("#app-language", "ko")
     await page.wait_for_selector(".msg.ok:has-text('언어: 화면 언어가 한국어로 변경되었습니다.')")
-    assert await page.locator("#nav a").all_inner_texts() == ["설정"] and '"language": "ko"' in state.read_text(encoding="utf-8")
+    assert await page.locator("#nav a").all_inner_texts() == ["설정", "업데이트"] and '"language": "ko"' in state.read_text(encoding="utf-8")
 
 
 async def test_unsaved_settings_edits_do_not_carry_over_to_another_project(page, desktop):

@@ -21,9 +21,14 @@ from pathlib import Path
 import pytest
 import yaml
 
+from src import build_info
+from src.build_info import DEBUG, RELEASE
 from src.desktop import build
 from src.desktop.controller import AppController
+from src.desktop.history import HISTORY_FILE
+from src.desktop.update_source import DEBUG_SUFFIX, HISTORY_ARTIFACT, artifact_name
 from src.llm.optional import OPTIONAL_SDKS, importable, installed, installed_sdks
+from src.resources import BUILD_INFO, HISTORY
 from src.secrets import SecretStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,7 +79,7 @@ def test_plan_collects_an_installed_sdk_as_modules_only():
 
 def test_a_release_build_is_optimized_and_leaves_the_debugger_out():
     cmd, _, missing = build.plan(build.parse_args([]), platform="win32", find_spec=_everything)
-    assert build.parse_args([]).build_type == build.RELEASE  # the default: a file for users
+    assert build.parse_args([]).build_type == RELEASE  # the default: a file for users
     assert _collected(cmd, "--optimize") == ["1"] and "--windowed" in cmd
     # excluded by name: the debugger may be installed on the build machine (the dev extra has it)
     assert {"debugpy", "src.desktop.debugger"} <= set(_collected(cmd, "--exclude-module"))
@@ -83,7 +88,7 @@ def test_a_release_build_is_optimized_and_leaves_the_debugger_out():
 
 
 def test_a_debug_build_carries_the_debugger_and_keeps_the_console():
-    args = build.parse_args(["--build-type", build.DEBUG])
+    args = build.parse_args(["--build-type", DEBUG])
     cmd, _, missing = build.plan(args, platform="win32", find_spec=_everything)
     assert _collected(cmd, "--optimize") == ["0"] and "--windowed" not in cmd
     assert "debugpy" in _collected(cmd, "--collect-all")
@@ -93,7 +98,7 @@ def test_a_debug_build_carries_the_debugger_and_keeps_the_console():
 
 
 def test_a_debug_build_without_the_debugger_fails(capsys):
-    assert build.main(["--build-type", build.DEBUG], find_spec=_nothing) == 2
+    assert build.main(["--build-type", DEBUG], find_spec=_nothing) == 2
     assert "required module(s) not installed: debugpy" in capsys.readouterr().err
 
 
@@ -198,7 +203,7 @@ def test_the_workflow_offers_the_build_types_of_the_build_script():
     # YAML 1.1 reads the key `on` as true
     choice = workflow[True]["workflow_dispatch"]["inputs"]["build_type"]
     assert choice["type"] == "choice" and tuple(choice["options"]) == build.BUILD_TYPES
-    assert choice["default"] == build.RELEASE
+    assert choice["default"] == RELEASE
     job = workflow["jobs"]["build"]
     assert job["env"]["BUILD_TYPE"] == BUILD_TYPE  # a tag push has no inputs and builds Release
     assert BUILD_TYPE in workflow["concurrency"]["group"]
@@ -256,3 +261,58 @@ def test_release_workflow_run_title_carries_the_project_version():
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert workflow["run-name"] == ("build-${{ github.ref_name }}-" + BUILD_TYPE
                                     + f"-{version}-${{{{ github.run_number }}}}")
+
+
+def test_the_build_records_which_build_the_executable_is(tmp_path):
+    args = build.parse_args(["--build-number", "18", "--build-branch", "dev", "--build-commit", "abc123",
+                             "--build-type", DEBUG])
+    record = build.build_record(args)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert (record.version, record.number, record.branch, record.commit) == (version, 18, "dev", "abc123")
+    assert record.build_type == DEBUG and record.target == build_info.target() and record.built_at
+    # a build made outside the workflow has no number (such a file looks for no newer build) and reads the branch
+    # and the commit from the checkout
+    local = build.build_record(build.parse_args([]))
+    assert local.number is None and local.build_type == RELEASE
+
+    options = build.generated_data(args, '{"versions": []}', tmp_path / "generated")
+    written = {path.name: path.read_text(encoding="utf-8") for path in (tmp_path / "generated").iterdir()}
+    assert build_info.parse(written[BUILD_INFO]).number == 18 and written[HISTORY] == '{"versions": []}'
+    # each file is added to the package's resources, where the program reads it
+    assert options == ["--add-data", f"{tmp_path / 'generated' / BUILD_INFO}{os.pathsep}src/resources",
+                       "--add-data", f"{tmp_path / 'generated' / HISTORY}{os.pathsep}src/resources"]
+
+
+def test_the_workflow_records_the_build_and_publishes_what_an_update_downloads():
+    """A running program finds a newer build by the run number its file records, and downloads the artifact named
+    after its platform and build type and the list of changes: the workflow must write and name them so."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["build"]
+    steps = {step["name"].split(" (")[0]: step for step in job["steps"]}
+    assert steps["Checkout repository"]["with"]["fetch-depth"] == 0  # the list of changes is read from the history
+    built = steps["Build the executable"]
+    assert built["shell"] == "bash"
+    for option in ('--build-number "$GITHUB_RUN_NUMBER"', '--build-branch "$GITHUB_REF_NAME"',
+                   '--build-commit "$GITHUB_SHA"'):
+        assert option in built["run"]
+    # one target for each runner, named as the built file names its own platform
+    targets = {leg["os"]: leg["target"] for leg in job["strategy"]["matrix"]["include"]}
+    assert targets == {"windows-latest": build_info.target("win32", "AMD64"),
+                       "macos-latest": build_info.target("darwin", "arm64"),
+                       "ubuntu-22.04": build_info.target("linux", "x86_64"),
+                       "ubuntu-22.04" + ARM64_RUNNER_SUFFIX: build_info.target("linux", "aarch64")}
+    assert set(targets) == set(job["strategy"]["matrix"]["os"])
+    smoke = steps["Smoke test"]
+    assert smoke["env"]["TARGET"] == "${{ matrix.target }}"
+    assert '--build-info build-info.json' in smoke["run"]
+    assert '\\"number\\": *$GITHUB_RUN_NUMBER' in smoke["run"] and '\\"target\\": *\\"$TARGET\\"' in smoke["run"]
+    # the names the program asks for (src/desktop/update_source.py)
+    for build_type, suffix in ((RELEASE, ""), (DEBUG, DEBUG_SUFFIX)):
+        program = build_info.BuildInfo(version="1", number=1, branch="dev", commit="c", build_type=build_type,
+                                       target="linux-x64", built_at="")
+        assert artifact_name(program) == f"adw-desktop-linux-x64{suffix}"
+    assert steps["Upload artifact"]["with"]["name"] == (
+        "adw-desktop-${{ matrix.target }}${{ env.BUILD_TYPE == 'Debug' && '" + DEBUG_SUFFIX + "' || '' }}")
+    changes = steps["Upload the list of changes"]
+    assert changes["with"]["name"] == HISTORY_ARTIFACT and changes["with"]["path"] == f"dist/{HISTORY_FILE}"
+    assert changes["if"] == "matrix.target == 'linux-x64'"  # once for a run

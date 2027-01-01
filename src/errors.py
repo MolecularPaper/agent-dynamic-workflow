@@ -10,6 +10,11 @@ class SetupError(RuntimeError):
         self.problem = problem
 
 
+class UpdateError(SetupError):
+    """A newer build of the program could not be looked for, downloaded or started. The message is shown to the
+    operator: it says why and what to do."""
+
+
 class RunDeletionRefused(RuntimeError):
     """A run cannot be deleted as things stand. The message is shown to the operator: it says why and what to do
     before deleting again."""

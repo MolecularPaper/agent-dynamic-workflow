@@ -184,9 +184,10 @@ E2E 시나리오는 스크립트 모델, InMemory 메신저, 실제 git 저장�
 
 기본 주소는 `http://127.0.0.1:8765/`이다.
 포트는 `adw-desktop --port <번호>`로 지정하며(0은 빈 포트), 지정한 포트를 사용할 수 없으면 빈 포트를 선택한다.
-프로젝트를 열기 전에는 저장소 경로 입력란과 폴더 탐색만 있는 열기 화면을 표시하며, 상단 막대와 메뉴를 표시하지 않는다.
+프로젝트를 열기 전에는 저장소 경로 입력란, 폴더 탐색, '업데이트' 버튼만 있는 열기 화면을 표시하며, 상단 막대와 메뉴를 표시하지 않는다.
+'업데이트' 버튼은 업데이트 화면(8절의 '프로그램 업데이트')을 연다.
 프로젝트를 열면 상단 막대에 프로젝트 이름, 메뉴, 런타임 상태, 런타임 조작 버튼을 표시한다.
-화면은 실행(run 목록, 새 run 시작, 선택한 run의 상세), 조직(레지스트리의 부문, 부서, 팀과 에이전트), 모델(프로바이더별 카탈로그와 키 유무, 모델 배정 점검, 프로바이더 모델 동기화), 설정(설정 폼과 API 키·토큰)으로 구성되며 5초마다 갱신된다.
+화면은 실행(run 목록, 새 run 시작, 선택한 run의 상세), 조직(레지스트리의 부문, 부서, 팀과 에이전트), 모델(프로바이더별 카탈로그와 키 유무, 모델 배정 점검, 프로바이더 모델 동기화), 설정(설정 폼과 API 키·토큰), 업데이트(업데이트 이력, 새 빌드의 변경 내용, 프로그램 업데이트의 진행 상태)로 구성되며 5초마다 갱신된다.
 run 상세는 조치가 필요한 문제('조치 필요'), 열린 질문과 답변 폼, 재전달할 메시지를 맨 위에 두고, 나머지 정보는 보고, 작업 항목(진행도 요약, 작업 항목 트리, 브랜치·worktree), 메시지(타임라인), 사용량(에이전트별), 기록(오류, 에스컬레이션, 검토 한도 중재, Director 메모), 지시사항(서식을 적용한 지시사항 전체), 문서(상태 문서, run의 조직) 탭으로 나눈다.
 
 '작업 항목' 탭의 첫 항목은 진행도 요약이다(사용자 결정, 2026-12-27).
@@ -230,6 +231,9 @@ Discord 메신저를 사용할 때 런타임을 다시 시작하면 실행 화�
   이 세 화면은 런타임의 데이터만 표시하기 때문이다.
   주소에 화면이 없거나 표시하지 않는 화면이면 런타임이 실행 중일 때는 실행 화면을, 아니면 설정 화면을 표시하고 주소를 그 화면으로 바꾼다.
   페이지에서 런타임을 시작하면 시작이 끝난 뒤 실행 화면으로 이동한다.
+  '업데이트' 메뉴는 런타임이 실행 중이 아니어도 표시한다.
+  프로젝트를 열기 전에 열기 화면의 '업데이트' 버튼으로 업데이트 화면을 열면, 상단 막대에 '프로젝트'와 '업데이트' 두 항목만 표시한다.
+  '프로젝트'를 누르면 열기 화면으로 돌아간다.
 - 정보량: 화면에는 현재 필요한 정보와 운영자가 선택한 정보만 표시한다.
   세부 정보는 툴팁, 팝업, 탭으로 옮기고, 상태는 색과 점멸로 표시한다.
   같은 대상을 다루는 버튼과 값은 한 묶음으로 모은다(상단 막대의 런타임 상태와 조작 버튼, run 상세의 PR·재전달·취소 버튼).
@@ -516,6 +520,9 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `/api/app/status`, `/api/app/browse` | GET | 데스크톱 컨트롤러 | 동작 |
 | `/api/app/project`, `/api/app/runtime/start`·`stop`·`restart`, `/api/app/pick-folder` | POST | 데스크톱 컨트롤러 | 동작 |
 | `/api/app/fix` | POST | 데스크톱 컨트롤러의 조치 실행. 본문은 조치의 `id`와 선택 항목 `run`, `code`다. `run`은 run 목록에 있는 ID만 받는다(형식이 잘못되면 400, 목록에 없으면 404). 조치가 실패하면 400과 이유 문장을 돌려준다 | 동작(런타임이 필요한 조치는 400) |
+| `/api/app/history` | GET | 실행 파일에 포함된 업데이트 이력이며, 소스에서 실행한 프로그램은 저장소의 git 이력이다. 새 빌드가 있으면 그 빌드의 변경 내용도 함께 응답한다. | 동작 |
+| `/api/app/update/check`·`start`·`cancel`·`switch`·`auto` | POST | 데스크톱 프로그램의 업데이터다. 요청별 동작은 8절의 '프로그램 업데이트'에 있다. | 동작 |
+| `/api/app/update/ready` | POST | 데스크톱 프로그램의 업데이터다. 업데이트로 시작된 새 프로세스가 보내는 준비 신호이며 페이지는 사용하지 않는다. | 동작 |
 
 `GET /api/runs/{run}`의 `message_count`는 run의 전체 메시지 수이고, `messages`는 최신 메시지의 목록이다.
 `messages`에 담는 메시지 수는 요청 인자 `message_limit`으로 0부터 200까지 지정하며, 지정하지 않으면 200개다.
@@ -547,6 +554,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 빌드 | `src/desktop/build.py`(`python -m src.desktop.build`), 진입 스크립트 `src/desktop/__main__.py` | PyInstaller one-file 빌드(출처: [PyInstaller 사용 설명서](https://pyinstaller.org/en/stable/usage.html)). ADW 전체 모듈(`--collect-submodules src`: LLM 프로바이더 어댑터는 `build_providers`에서 지연 임포트되므로 정적 분석으로는 수집되지 않는다)과 패키지 데이터(`--collect-data src`: `resources/*.yaml`, `dashboard.html`, `agents/prompts/*.md`, `locales/*.json`), pywebview가 설치되어 있으면 그 라이브러리(`--collect-all webview`)를 담는다. Windows·macOS에서 `pywebview`가 있으면 Release 빌드만 콘솔 창 없이(`--windowed`) 빌드한다. 선택 프로바이더 SDK(`claude-agent-sdk`, `google-genai`, 표는 `src/llm/optional.py`)는 빌드 환경에 설치된 것만 모듈 단위로 명시 수집(`--collect-submodules`)하며, 빠진 것은 빌드 로그에 안내로 남기고 `--require <module>`이면 빌드를 실패시킨다. 실행 파일의 `/api/app/status`는 `optional_sdks`로 자신이 임포트할 수 있는 SDK를 보고한다. `claude-agent-sdk`에 묶인 약 230 MB의 `claude` CLI 사본(`_bundled/`)은 담지 않고 기기에 설치된 `claude` CLI를 쓴다. `--collect-submodules src`가 `build.py`도 수집하므로 PyInstaller 자체는 `--exclude-module PyInstaller`로 제외한다 |
 | 디버거 | `src/desktop/debugger.py` | `--debug-port`로 지정한 포트에서 디버거 클라이언트(VS Code 등)의 연결을 받는다(`debugpy` 사용, `debug` extra 필요). 디버그 어댑터를 프로그램과 같은 프로세스에서 실행하는데, `debugpy`의 기본 방식은 `sys.executable`로 별도의 Python 프로세스를 실행하지만 실행 파일에서는 `sys.executable`이 `adw-desktop` 자신이기 때문이다. Release 빌드는 이 모듈과 `debugpy`를 제외한다. |
 | 하위 프로세스의 콘솔 창 | `src/desktop/console.py`의 `hide_child_consoles`(`app.py`의 `main`이 시작할 때 호출) | Windows에서 콘솔이 없는 프로그램이 콘솔 프로그램을 실행하면 그 프로그램의 콘솔 창이 새로 생기고 프로그램이 끝나면 닫힌다(출처: [subprocess, Hiding the window of a child process on Windows](https://docs.python.org/3/library/subprocess.html#subprocess-hide-window)). `--windowed`로 빌드한 실행 파일은 콘솔이 없어 `git`, `claude` CLI, `docker`, Worker의 명령을 실행할 때마다 창이 표시되므로, 시작할 때 `subprocess.Popen`의 `creationflags` 기본값에 `CREATE_NO_WINDOW`를 추가한다. 실행 지점마다 플래그를 전달하지 않는 이유는 `claude-agent-sdk`가 `claude` CLI를 직접 실행하고(`anyio.open_process`) 호출자의 플래그를 받지 않기 때문이다. asyncio와 anyio도 `subprocess.Popen`의 하위 클래스(`asyncio.windows_utils.Popen`)로 프로세스를 생성하므로 기본값 하나가 모든 실행 지점에 적용된다. Windows가 아닌 운영체제에서는 아무것도 변경하지 않는다 |
+| 프로그램 업데이트 | `src/desktop/updater.py`, `src/desktop/update_source.py`, `src/desktop/handover.py`, `src/desktop/history.py`, `src/build_info.py`, `dashboard/routes_app.py`의 `/api/app/update/*`와 `/api/app/history` | 실행 중인 프로그램을 종료하지 않고 GitHub의 Desktop build 워크플로가 만든 새 빌드로 교체한다. `updater.py`는 새 빌드의 확인과 업데이트의 진행을, `update_source.py`는 GitHub에서의 빌드 조회와 다운로드와 검증을, `handover.py`는 실행 파일의 교체와 새 프로세스의 시작과 복구를, `history.py`는 업데이트 이력을, `build_info.py`는 실행 파일에 기록된 빌드 식별 정보를 담당한다. 동작은 이 절의 '프로그램 업데이트'에 있다. |
 
 ### 실행 방식
 
@@ -565,6 +573,8 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | `--no-open` | 브라우저를 열지 않고 주소만 출력한다. 창을 사용하지 않을 때(`--browser` 또는 창을 열 수 없는 환경) 적용된다 |
 | `--verbose`, `-v` | 표준 오류의 로그 수준을 WARNING에서 INFO로 낮춘다 |
 | `--debug-port <번호>` | 디버거의 연결을 받을 루프백 포트이며 0은 빈 포트다. 지정하지 않으면 디버거를 시작하지 않는다. Release 실행 파일에는 이 옵션이 없다. |
+| `--build-info [<파일>]` | 빌드 식별 정보(버전, 빌드 번호, 브랜치, 커밋, 빌드 타입, 대상, 빌드 시각)를 JSON으로 표준 출력에 출력하고 종료 코드 0으로 끝난다. 파일을 지정하면 표준 출력 대신 그 파일에 기록한다. 소스에서 실행한 프로그램은 `null`을 출력한다. 대시보드 서버와 창은 시작하지 않는다. 콘솔이 없는 Windows 실행 파일은 표준 출력이 없으므로 파일을 지정한다. |
+| `--handover <티켓 파일>` | 프로그램 업데이트가 새 프로세스를 시작할 때 전달하는 내부 옵션이다. 운영자는 사용하지 않으며 도움말에 표시하지 않는다. |
 
 첫 실행 절차(모두 화면에서): ① 프로젝트 폴더 선택(창에서는 OS 폴더 대화상자, 브라우저에서는 페이지의 폴더 탐색기) → `.adw/config.yaml`과 조직 레지스트리 생성 ② 설정 화면에서 Discord 서버 ID·채널 이름·프로바이더 입력 후 저장 ③ 같은 화면의 'API 키·토큰'에 봇 토큰과 LLM 키 저장 ④ 상단 막대에서 런타임 시작(에이전트 실행 또는 관찰 전용).
 이후 실행부터는 마지막 프로젝트로 자동 시작한다.
@@ -583,7 +593,7 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 | 디버거(`debugpy`) | 제외 | 포함(빌드 환경에 `debug` extra 설치 필요) |
 | Windows와 macOS의 콘솔 창 | 없음 | 있음(로그와 오류 표시) |
 | `/api/app/status`의 `debug` | `false` | `true` |
-| 워크플로가 올리는 파일과 아티팩트의 이름 | 빌드 타입 표시 없음(예 `adw-desktop.exe`) | 끝에 `-debug` 추가(예 `adw-desktop-debug.exe`) |
+| 워크플로가 올리는 파일과 아티팩트의 이름 | 빌드 타입 표시 없음(파일 예 `adw-desktop.exe`, 아티팩트 `adw-desktop-<대상>` 예 `adw-desktop-windows-x64`) | 끝에 `-debug` 추가(파일 예 `adw-desktop-debug.exe`, 아티팩트 `adw-desktop-<대상>-debug` 예 `adw-desktop-windows-x64-debug`) |
 
 수준 1은 Python의 `-O` 옵션과 같은 최적화다(출처: [Python 명령줄 문서](https://docs.python.org/3/using/cmdline.html#cmdoption-O)).
 이 최적화는 기계어를 생성하지 않으며, 실행 속도의 차이는 측정하지 않았다.
@@ -612,6 +622,230 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
 - 지정한 포트를 사용할 수 없으면 오류를 출력하고 종료 코드 2로 끝난다.
 - git, `claude` CLI, Worker의 명령 같은 하위 프로세스는 디버깅 대상이 아니다.
 - 소스 설치에서도 `uv sync --extra desktop --extra debug`로 설치하면 `uv run adw-desktop --debug-port 5678`로 같은 디버거를 사용할 수 있다.
+
+### 프로그램 업데이트
+
+2026-12-31 사용자 요청: "무중단 업데이트 기능을 추가해줘. (앱 실행 상태에서 업데이트) Github 빌드 -> 프로그램 업데이트 알림 -> 사용자 승인 -> 프로그램 무중단 업데이트.".
+
+프로그램 업데이트는 실행 중인 프로그램을 종료하지 않고 GitHub의 Desktop build 워크플로(`.github/workflows/desktop-build.yml`)가 만든 새 빌드로 교체한다.
+대시보드의 주소(포트)는 업데이트 전후에 같고, 끝나지 않은 run은 새 프로세스가 재개한다.
+구현 위치는 `src/desktop/updater.py`(`Updater`: 새 빌드 확인과 업데이트의 진행), `src/desktop/update_source.py`(`BuildSource`: GitHub에서 새 빌드 조회, 다운로드, 검증), `src/desktop/handover.py`(실행 파일 교체, 새 프로세스 시작, 준비 신호, 복구), `src/desktop/history.py`(업데이트 이력), `src/build_info.py`(`BuildInfo`: 빌드 식별 정보)이다.
+
+#### 조건
+
+- 업데이트는 Desktop build 워크플로가 만든 실행 파일에서만 동작한다.
+  이 실행 파일에는 빌드 번호가 기록되어 있다.
+- 소스에서 실행한 프로그램(`uv run adw-desktop`)과 빌드 번호 없이 로컬에서 빌드한 실행 파일은 업데이트를 지원하지 않는다.
+  이 경우 업데이트 화면은 업데이트 이력만 표시하고 '지금 확인' 버튼과 '자동 확인'은 비활성 상태다.
+- 빌드 스크립트(`python -m src.desktop.build`)의 옵션 `--build-number`, `--build-branch`, `--build-commit`이 빌드 번호, 브랜치, 커밋을 실행 파일에 기록한다.
+  워크플로는 러너의 환경 변수 `GITHUB_RUN_NUMBER`, `GITHUB_REF_NAME`, `GITHUB_SHA`의 값을 전달한다.
+  `--build-branch`와 `--build-commit`을 생략하면 빌드하는 저장소의 현재 브랜치와 커밋을 기록한다.
+- 기록되는 빌드 식별 정보(`BuildInfo`)의 항목은 버전(`version`), 빌드 번호(`number`), 브랜치(`branch`), 커밋(`commit`), 빌드 타입(`build_type`), 대상(`target`), 빌드 시각(`built_at`)이다.
+- 실행 파일은 `adw-desktop --build-info [<파일>]`로 이 정보를 JSON으로 출력하거나 파일에 기록한다.
+  `/api/app/status`의 `build`도 같은 정보다(소스에서 실행한 프로그램은 `null`).
+- 버전이 같아도 빌드 번호는 워크플로를 실행할 때마다 증가한다.
+  그래서 새 빌드의 판정에는 버전이 아니라 빌드 번호를 사용한다.
+
+#### 흐름
+
+| 단계 | 하는 일 |
+| --- | --- |
+| 확인 | 10분마다(자동 확인) 또는 운영자가 '지금 확인'을 누를 때 GitHub에서 새 빌드를 조회한다. 새 빌드가 있으면 메뉴의 '업데이트' 옆에 '새 빌드'를 표시한다. 조회만 하고 다운로드하지 않는다. |
+| 운영자 승인 | 운영자가 업데이트 화면에서 새 빌드의 변경 내용을 확인하고 '업데이트'를 누른다. |
+| 다운로드 | 새 빌드의 아티팩트를 `$ADW_HOME/updates/<빌드 번호>/`에 내려받는다. |
+| 검증 | 내려받은 파일의 SHA-256을 GitHub API가 알려 준 값과 비교하고, 파일을 `--build-info`로 실행하여 요청한 빌드인지 확인한다. |
+| 턴 대기 | 진행 중인 턴이 끝날 때까지 기다린다. 그동안 새 턴을 시작하지 않는다. |
+| 전환 | 런타임을 중지하고, 실행 파일을 교체하고, 새 프로세스를 시작한다. 새 프로세스가 준비되면 이전 프로세스가 종료되고 새 프로세스가 같은 포트에서 대시보드를 제공하며 run을 재개한다. |
+
+- 운영자는 다운로드, 검증, 턴 대기 단계에서 '취소'로 업데이트를 취소할 수 있다.
+  전환 단계에서는 취소할 수 없다.
+- 진행 단계는 `/api/app/status`의 `update.phase`로 보고한다.
+  값은 `idle`, `downloading`, `verifying`, `waiting`, `switching`이다.
+
+#### 새 빌드의 판정
+
+- 조회하는 저장소(`MolecularPaper/agent-dynamic-workflow`)와 워크플로(`desktop-build.yml`)는 코드의 상수다.
+  페이지나 API 요청으로 다른 저장소를 지정할 수 없다.
+- `BuildSource.latest`가 새 빌드로 판정하는 대상은 다음 조건을 모두 충족하는 워크플로 실행 가운데 실행 번호가 가장 큰 것이다: 성공한 실행이다, 프로그램을 빌드한 브랜치와 같은 브랜치의 실행이다, 실행 번호가 프로그램의 빌드 번호보다 크다, 프로그램의 대상과 빌드 타입에 해당하는 아티팩트가 있고 만료되지 않았다.
+- 아티팩트의 이름은 `adw-desktop-<대상>`이고 Debug 빌드는 끝에 `-debug`가 붙는다(예: `adw-desktop-windows-x64`, `adw-desktop-linux-arm64-debug`).
+- 같은 브랜치의 빌드만 대상으로 하는 이유는 다른 브랜치의 빌드가 다른 작업의 코드이기 때문이다(사용자 결정, 2026-12-31).
+- 브랜치의 최근 성공 실행 30개를 조회하고, 그 가운데 실행 번호가 큰 순서로 5개까지 아티팩트 목록을 조회한다.
+  5개까지 조회하는 이유는 다른 빌드 타입으로 실행한 워크플로에는 이 프로그램의 아티팩트가 없기 때문이다.
+- 새 빌드의 버전은 워크플로 실행의 제목(`build-<브랜치>-<빌드 타입>-<버전>-<빌드 번호>`)에서 읽는다.
+- 아티팩트는 GitHub가 보존 기간이 지나면 삭제한다.
+  이 저장소의 아티팩트는 생성 90일 뒤에 만료된다(이 저장소의 아티팩트 API 응답의 `expires_at`으로 확인, 2026-12-31).
+  만료된 빌드는 새 빌드로 표시하지 않는다.
+- 새 빌드 조회에는 GitHub의 워크플로 실행 목록 API를 사용한다(출처: [GitHub REST API, Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs), 2026-12-31 확인).
+  아티팩트 목록 조회와 다운로드에는 GitHub의 아티팩트 API를 사용한다(출처: [GitHub REST API, Workflow artifacts](https://docs.github.com/en/rest/actions/artifacts), 2026-12-31 확인).
+
+#### 토큰
+
+- 저장소가 private이므로 빌드 조회와 아티팩트 다운로드에 GitHub 토큰이 필요하다.
+- 환경 변수 `ADW_UPDATE_TOKEN`의 값을 사용하고, 없으면 `GITHUB_TOKEN`의 값을 사용한다(사용자 결정, 2026-12-31).
+  두 값은 설정 화면의 'API 키·토큰'에서 저장한다.
+- `ADW_UPDATE_TOKEN`을 따로 둔 이유는 `GITHUB_TOKEN`이 대상 프로젝트의 PR 생성에 사용하는 토큰이어서 ADW 저장소를 읽는 권한이 없을 수 있기 때문이다.
+- 필요한 권한은 fine-grained 토큰의 경우 이 저장소의 Actions 읽기 권한이고, classic 토큰의 경우 `repo` 범위다(출처: [GitHub REST API, Workflow artifacts](https://docs.github.com/en/rest/actions/artifacts), 2026-12-31 확인).
+- 토큰은 GitHub API(`https://api.github.com`)에 보내는 요청에만 포함한다.
+  아티팩트 다운로드 요청에 GitHub API는 파일이 있는 저장 장소의 주소로 리다이렉트하며, 프로그램은 그 주소에 토큰 없이 요청한다.
+- 토큰이 없거나 GitHub가 토큰을 거부하면(HTTP 401, 403, 404) 업데이트 화면에 원인과 조치를 적은 오류 문장을 표시한다.
+  오류 문장과 로그에 토큰의 값을 적지 않는다.
+
+#### 다운로드와 검증
+
+- 내려받은 아티팩트의 SHA-256을 GitHub API가 아티팩트 목록에서 알려 준 `digest`와 비교하고, 다르면 업데이트를 중지한다.
+- 아티팩트의 크기와 압축을 해제한 실행 파일의 크기가 600 MiB를 초과하면 업데이트를 중지한다(실행 파일은 약 40 MB다).
+- 아티팩트는 zip 파일이다.
+  Windows는 zip 안의 `.exe` 파일 하나를, 그 밖의 운영체제는 zip 안의 `tar.gz` 파일에서 `adw-desktop` 파일 하나를 추출한다.
+  파일이 여러 개이거나 이름이 다르면 업데이트를 중지한다.
+- 추출한 파일을 `--build-info <파일>` 옵션으로 실행하여 그 파일이 보고하는 빌드 번호, 대상, 빌드 타입, 브랜치가 요청한 빌드와 같은지 확인한다.
+  이 실행으로 파일이 이 PC에서 시작되는지도 함께 확인한다.
+  실행 제한 시간은 120초다.
+- 확인한 파일을 실행 파일과 같은 폴더에 `<실행 파일 이름>.new`로 옮긴다.
+  같은 폴더에 두는 이유는 전환할 때 이름 변경만으로 교체하기 위해서다.
+- 검증에 실패하면 실행 중인 프로그램과 실행 파일은 변경되지 않는다.
+
+#### 턴 대기
+
+- 에이전트 실행 방식의 런타임이 실행 중이면 진행 중인 턴이 모두 끝날 때까지 기다린 뒤 전환한다(사용자 결정, 2026-12-31).
+- 기다리는 동안 런타임은 새 핸들러를 시작하지 않는다(`Runtime.hold`).
+  그동안 도착한 메시지는 ack되지 않은 채 남아 새 프로세스가 처리한다.
+- 화면은 진행 중인 턴의 개수를 표시한다(`/api/app/status`의 `update.waiting`).
+- '지금 전환'을 누르면 확인 대화상자를 표시한 뒤 턴이 끝나기를 기다리지 않고 전환한다.
+  진행 중인 턴은 중단되고, 그 턴의 메시지는 새 프로세스가 처음부터 다시 처리한다.
+- '취소'를 누르면 업데이트를 취소하고 런타임이 보류한 메시지의 처리를 다시 시작한다(`Runtime.release`).
+- 런타임이 실행 중이 아니거나 관찰 전용 방식이면 기다리지 않고 전환한다.
+
+#### 전환
+
+1. 이전 프로세스가 끝나지 않은 run의 목록을 수집하고(`Runtime.unfinished_runs`) 런타임을 중지한다.
+2. 프로젝트, 실행 방식, 화면 언어를 `$ADW_HOME/desktop.json`에 저장한다.
+   새 프로세스가 이 파일을 읽는다.
+3. 실행 파일의 이름을 `<실행 파일 이름>.old`로 변경하고, `<실행 파일 이름>.new`의 이름을 실행 파일의 이름으로 변경한다(`handover.exchange`).
+4. 티켓 파일을 `$ADW_HOME/updates/`에 소유자 전용 권한(0600)으로 기록한다.
+   티켓의 항목은 일회용 값, 포트, 실행 방식, 재개할 run의 목록, 메신저에 시작을 알렸는지 여부다.
+5. 새 실행 파일을 새 프로세스로 시작한다.
+   전달하는 옵션은 이전 프로세스의 표시 방식(창 또는 `--browser --no-open`), `--verbose` 여부, `--port <이전 프로세스의 포트>`, `--handover <티켓 파일>`이다.
+   `--handover`는 프로그램이 업데이트할 때만 사용하는 내부 옵션이며 도움말에 표시하지 않는다.
+6. 새 프로세스가 티켓 파일을 읽고 삭제한 뒤, 이전 프로세스의 `POST /api/app/update/ready`에 일회용 값을 보낸다(준비 신호).
+7. 이전 프로세스는 값이 티켓에 기록한 값과 같으면 대시보드 서버를 닫고 종료한다.
+   값이 다르면 403으로 응답하고 계속 실행한다.
+   일회용 값은 한 번만 받는다.
+8. 새 프로세스가 같은 포트에서 대시보드를 제공한다.
+   포트를 사용할 수 있을 때까지 0.02초 간격으로 다시 시도하고, 15초 안에 사용할 수 없으면 빈 포트를 선택한다.
+9. 새 프로세스가 티켓의 실행 방식으로 런타임을 시작하고 티켓의 run을 재개한다(`Runtime.start(resume=...)`, 06 문서 3절).
+10. 열려 있는 페이지는 `/api/app/status`의 `build`가 변경된 것을 확인하면 페이지를 다시 읽고 "프로그램이 <빌드> 빌드로 업데이트되었습니다."를 표시한다.
+
+- 실행 중인 실행 파일은 지원하는 모든 운영체제에서 이름을 변경할 수 있지만 덮어쓸 수는 없다.
+  그래서 교체와 복구를 모두 같은 폴더 안의 이름 변경으로 한다.
+- PyInstaller로 만든 실행 파일이 자기 실행 파일을 독립된 프로그램으로 다시 실행하려면 환경 변수 `PYINSTALLER_RESET_ENVIRONMENT=1`을 지정해야 한다(출처: [PyInstaller, Common Issues and Pitfalls](https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html), 2026-12-31 확인).
+  새 프로세스는 이 변수와 함께 시작한다.
+- 새 프로세스는 자신의 프로세스 그룹으로 시작한다.
+  이전 프로세스를 끝내는 터미널의 Ctrl+C나 창 닫기가 새 프로세스를 끝내지 않게 하기 위해서다.
+- 창으로 실행한 프로그램은 이전 창이 닫히고 새 프로세스가 새 창을 연다.
+  브라우저로 실행한 프로그램은 열려 있는 탭이 같은 주소에서 계속 동작한다.
+- `<실행 파일 이름>.old`는 업데이트가 끝난 뒤에도 삭제하지 않는다.
+  운영자가 새 빌드에 문제가 있을 때 이 파일의 이름을 변경하여 이전 빌드로 실행할 수 있다.
+  다음 업데이트가 이 파일을 대체한다.
+- `desktop.json`에 저장하지 않는 실행 옵션 `--debug-port`는 새 프로세스에 전달하지 않는다.
+
+#### 복구
+
+- 새 프로세스가 60초 안에 준비 신호를 보내지 않거나 그 전에 종료되면 이전 프로세스가 업데이트를 되돌린다.
+- 되돌리는 순서는 다음과 같다: 새 프로세스와 그 프로세스가 시작한 하위 프로세스를 종료한다, 실행 파일을 `<실행 파일 이름>.old`의 파일로 되돌린다(`handover.restore`), 티켓 파일을 삭제한다, 런타임을 이전의 실행 방식으로 다시 시작하고 run을 재개한다.
+- 하위 프로세스까지 종료하는 이유는 단일 실행 파일이 프로그램을 자신의 하위 프로세스에서 실행하므로 부모 프로세스만 종료하면 프로그램이 남기 때문이다.
+- Windows는 프로세스가 종료된 직후에 실행 파일을 해제하지 않을 수 있으므로 파일을 되돌리는 작업을 0.25초 간격으로 20회까지 시도한다.
+- 업데이트 화면에 "새 빌드가 준비되지 않아 프로그램이 이전 빌드로 되돌아갔습니다."로 시작하는 오류 문장을 표시하고, 로그에 새 프로세스의 종료 코드 또는 시간 초과를 기록한다.
+- 이전 프로세스의 대시보드 서버는 준비 신호를 받을 때까지 닫지 않으므로 복구하는 동안에도 대시보드는 응답한다.
+- 프로그램을 종료하면(창 닫기, SIGTERM) 진행 중인 업데이트를 취소하고, 전환 단계였으면 실행 파일을 되돌린 뒤 종료한다.
+
+#### Discord 알림
+
+- 에이전트 실행 방식의 런타임이 실행 중일 때 운영자가 '업데이트'를 누르면 메신저에 알림을 게시한다(`Messenger.notify`, 02 문서 5절).
+- Discord 메신저는 프로젝트 카테고리의 `#adw-control` 채널에 게시한다.
+  `file`과 `memory` 메신저는 게시하지 않는다.
+- 알림은 다음 네 가지다.
+
+| 시점 | 문구 |
+| --- | --- |
+| 업데이트 시작 | ADW를 새 <빌드> 빌드로 업데이트하는 중입니다. |
+| 완료(새 프로세스의 런타임이 시작된 뒤 새 프로세스가 게시) | ADW 업데이트가 완료되었습니다. 현재 빌드는 <빌드>입니다. |
+| 실패 | ADW 업데이트가 적용되지 않았습니다. ADW는 이전 빌드로 계속 실행됩니다. |
+| 취소 | ADW 업데이트가 취소되었습니다. |
+
+- `<빌드>`는 `<버전>-<빌드 번호>` 형식이다(예: `0.9.0-18`).
+- 시작 알림은 사용자가 요청한 것이고(사용자 요청, 2026-12-31: "업데이트를 실행할 시 Discord에 업데이트중 이라는 메세지를 보내줘."), 결과(완료, 실패, 취소) 알림은 함께 추가한 것이다(사용자 결정, 2026-12-31).
+- 알림의 게시에 실패하면(15초 제한) 로그에 기록하고 업데이트는 계속한다.
+  시작 알림을 게시하지 못했으면 결과 알림도 게시하지 않는다.
+- 알림의 언어는 프로그램의 화면 언어다.
+
+#### 업데이트 이력
+
+- 업데이트 화면은 모든 버전의 업데이트 이력을 표시한다.
+  사이드바에 버전 이름을, 본문에 그 버전의 변경 내용을 표시한다.
+  사용자 요청의 원문은 "모든 버전별 업데이트 이력을 표시해줘. 사이드바에 버전명, 본문은 업데이트 내용으로."이다(사용자 요청, 2026-12-31).
+- 업데이트 이력은 빌드할 때 git 이력에서 추출한다(사용자 결정, 2026-12-31).
+  따로 작성하는 변경 기록 파일은 없다.
+- 변경 하나는 `dev`에 병합된 PR 하나이며, 병합 커밋(`Merge pull request #<번호> from <소유자>/<브랜치>`)의 본문 첫 줄에서 PR 번호와 제목을 읽는다.
+- 버전의 경계는 `pyproject.toml`의 `version`을 변경한 커밋이다.
+  한 버전의 변경은 이전 버전을 지정한 커밋과 그 버전을 지정한 커밋 사이에 병합된 PR이다.
+- 마지막으로 버전을 지정한 커밋 뒤에 병합된 PR은 '<버전> 이후' 항목으로 표시한다.
+  버전을 올리지 않고 `dev`에서 빌드한 실행 파일에 해당한다.
+- 변경의 종류는 PR 제목의 type이고, 제목에 type이 없으면 브랜치 이름의 type이다.
+  화면은 `feat`을 '새 기능', `fix`를 '버그 수정', `perf`를 '성능 개선', 그 밖의 type을 '기타'로 묶어 표시한다.
+- 0.5.2 이하의 버전은 작업마다 PR을 만들지 않았으므로 git 이력에서 추출할 수 없다.
+  이 버전의 변경은 그 버전을 `main`에 병합한 PR의 제목이며 `src/resources/history_legacy.json`에 고정 목록으로 둔다.
+- 빌드 스크립트는 추출한 이력을 실행 파일에 포함하고 `dist/adw-desktop-history.json`으로도 기록한다.
+  워크플로는 이 파일을 아티팩트 `adw-desktop-history`로 올린다(Linux x64 job에서 한 번).
+- 프로그램은 새 빌드를 찾으면 그 실행의 `adw-desktop-history` 아티팩트(크기 한도 1 MiB)를 내려받아, 새 빌드의 이력에는 있고 실행 중인 빌드의 이력에는 없는 PR을 새 빌드의 변경 내용으로 표시한다.
+  운영자는 '업데이트'를 누르기 전에 변경 내용을 확인한다.
+- 워크플로의 checkout 단계는 git 이력 전체를 가져오도록 `fetch-depth: 0`을 지정한다.
+- 소스에서 실행한 프로그램은 실행한 저장소의 git 이력에서 추출한다.
+- PR 제목은 작성된 언어 그대로 표시한다.
+  화면 언어가 영어여도 한국어 제목은 한국어로 표시된다.
+
+#### 화면
+
+- 업데이트 화면은 메뉴의 '업데이트'로 연다.
+  메뉴에서의 위치는 '설정' 다음이다.
+  주소는 `#/update`이고 선택한 버전은 `#/update/<버전>`이다.
+- 프로젝트를 열기 전의 열기 화면에는 '업데이트' 버튼이 있다.
+  이 버튼으로 연 업데이트 화면의 상단 막대에는 '프로젝트'와 '업데이트' 두 항목만 표시한다.
+- 화면의 왼쪽(사이드바)의 구성은 위에서 아래로 현재 빌드(`<버전>-<빌드 번호>`, 툴팁에 브랜치·커밋·빌드 타입·빌드 시각), '지금 확인' 버튼, '자동 확인' 체크 상자, 버전 목록이다.
+  새 빌드가 있으면 버전 목록의 맨 위에 '새 빌드: <버전>-<빌드 번호>'를 표시한다.
+- 화면의 본문은 선택한 버전의 변경 내용을 종류별 제목 아래에 PR 제목과 PR 번호로 표시한다.
+- 새 빌드를 선택하면 본문에 '업데이트' 버튼을 표시한다.
+  업데이트가 진행 중이면 단계 네 개(다운로드, 검증, 턴 대기, 전환)와 현재 단계, 다운로드 비율, 진행 중인 턴의 개수를 표시하고, 단계에 따라 '취소'와 '지금 전환' 버튼을 표시한다.
+- 메뉴의 '업데이트' 옆에는 새 빌드가 있으면 '새 빌드'를, 업데이트가 진행 중이면 현재 단계의 이름을 표시한다.
+- '자동 확인'의 선택은 `$ADW_HOME/desktop.json`의 `update_check`에 저장한다.
+  기본값은 `true`(자동 확인 사용)다.
+  이 키가 없는 이전 버전의 파일을 읽으면 `true`로 처리한다(사용자 결정, 2026-12-31).
+- 업데이트가 진행 중인 동안 페이지는 상태를 1초마다 조회한다.
+  진행 중이 아닐 때의 조회 주기는 5초다.
+- `/api/app/status`의 응답에 `version`(프로그램의 버전), `build`(빌드 식별 정보), `update`(업데이트의 상태: `supported`, `auto`, `phase`, `candidate`, `error`, `checked_at`, `received`, `total`, `waiting`, `interval_seconds`)를 추가했다.
+  기존 항목은 변경하지 않았다.
+
+업데이트 화면이 사용하는 API는 다음과 같다.
+
+| 경로 | 메서드 | 설명 |
+| --- | --- | --- |
+| `/api/app/history` | GET | 업데이트 이력(`versions`)과 새 빌드의 변경 내용(`candidate`)을 반환한다. |
+| `/api/app/update/check` | POST | 새 빌드를 지금 조회한다. |
+| `/api/app/update/start` | POST | 찾은 새 빌드로 업데이트를 시작한다. |
+| `/api/app/update/cancel` | POST | 진행 중인 업데이트를 취소한다. |
+| `/api/app/update/switch` | POST | 턴이 끝나기를 기다리지 않고 전환한다. |
+| `/api/app/update/auto` | POST | 본문의 `enabled`(`true` 또는 `false`)로 자동 확인을 켜거나 끈다. |
+| `/api/app/update/ready` | POST | 새 프로세스의 준비 신호다. 본문의 `token`이 티켓의 일회용 값과 다르면 403으로 응답한다. 페이지는 사용하지 않는다. |
+
+표의 POST 요청은 대시보드의 다른 POST 요청과 같이 루프백 주소의 같은 출처에서 보낸 JSON 요청만 받는다(7절의 요청 검사).
+
+#### 관련 파일
+
+| 파일 | 위치 | 용도 |
+| --- | --- | --- |
+| `<실행 파일 이름>.new` | 실행 파일과 같은 폴더 | 검증을 마친 새 빌드의 파일이다. 전환할 때 실행 파일의 이름으로 변경된다. 업데이트가 취소되거나 실패하면 삭제한다. |
+| `<실행 파일 이름>.old` | 실행 파일과 같은 폴더 | 업데이트 전의 실행 파일이다. 삭제하지 않는다. |
+| `$ADW_HOME/updates/` | 사용자 홈 | 내려받은 아티팩트와 티켓 파일을 두는 임시 디렉터리다. 업데이트가 끝나면 그 업데이트의 파일을 삭제하고, 프로그램이 시작할 때 남아 있는 내용을 삭제한다. |
+| `$ADW_HOME/desktop.json`의 `update_check` | 사용자 홈 | 자동 확인 여부다. |
 
 ### 검증(이 환경, Linux x86_64, 2026-09-27)
 
@@ -706,6 +940,29 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   `/api/app/status`의 `debug` 값이 Release 파일에서 `false`, Debug 파일에서 `true`인 것을 확인했다.
 - VS Code에서의 연결과, Windows·macOS·ARM64의 Debug 파일이 중단점에서 정지하는지는 확인하지 않았다.
 
+### 검증(프로그램 업데이트, Linux x86_64, 2026-12-31)
+
+- 2026-12-31에 Linux x86_64에서 같은 소스로 빌드 번호만 17과 18로 다르게 지정한 Debug 실행 파일 2개를 빌드하고, GitHub API를 대신하는 로컬 서버로 업데이트를 실행했다.
+  환경은 Python 3.13.18, PyInstaller 6.22.3이다.
+- GitHub API를 대신하는 서버의 주소는 환경 변수 `ADW_UPDATE_API`로 지정했다.
+  이 변수는 소스에서 실행한 프로그램과 Debug 빌드만 읽고, Release 빌드는 읽지 않는다(`if __debug__:` 블록).
+- 빌드 17의 실행 파일을 `--browser --no-open --port 8791`로 실행하고 프로젝트를 열어 `messenger.type: file`, 관찰 전용 방식으로 런타임을 시작한 뒤 `/api/app/update/check`와 `/api/app/update/start`를 호출했다.
+- '업데이트' 요청부터 빌드 18이 같은 포트에서 응답하기까지 3.5초가 걸렸다.
+  그동안 `/api/app/status`를 0.01초 간격으로 조회했고 실패한 요청은 0건이다.
+  응답 사이의 가장 긴 간격은 0.47초이며, 이전 프로세스의 마지막 응답과 새 프로세스의 첫 응답 사이다.
+  새 프로세스가 포트를 넘겨받은 직후 런타임을 구성하는 동안 응답이 늦어진 것이다.
+- 전환 뒤 확인한 결과는 다음과 같다: 이전 프로세스가 종료 코드 0으로 종료되었다, 실행 파일이 빌드 18의 파일과 같다, `<실행 파일 이름>.old`가 빌드 17의 파일과 같다, `/api/app/status`의 `build.number`가 18이다, 런타임이 관찰 전용 방식으로 `running` 상태다, 같은 프로젝트가 열려 있다, `$ADW_HOME/updates/`가 비어 있다.
+- 로컬 서버의 기록에서 API 요청에는 `Authorization` 헤더가 있고 리다이렉트된 다운로드 요청에는 없는 것을 확인했다.
+- 복구 확인 1에서는 `--build-info`에는 응답하고 그 밖의 실행은 종료 코드 3으로 끝나는 파일을 빌드 19로 제공했다.
+  요청 0.4초 뒤에 업데이트 화면의 오류 문장이 보고되었고, 실행 파일은 빌드 18의 파일 그대로이며, `.new` 파일이 남지 않았고, 런타임이 다시 `running`이 되었다.
+  실패한 요청은 0건이다.
+- 복구 확인 2에서는 시작한 뒤 하위 프로세스 하나를 실행하고 준비 신호를 보내지 않는 파일을 빌드 20으로 제공했다.
+  60.9초 뒤에 복구되었고, 그 하위 프로세스도 종료된 것을 확인했다.
+  실패한 요청은 0건이다.
+- 자동 테스트는 다음과 같다: `tests/unit/test_build_info.py`(빌드 식별 정보), `tests/unit/test_update_history.py`(임시 git 저장소에서 이력 추출), `tests/unit/test_update_source.py`(GitHub API를 대신하는 서버로 새 빌드 판정, 토큰 전송 범위, SHA-256 불일치, 크기 한도, 압축 해제), `tests/unit/test_handover.py`(티켓, 파일 교체와 복구, 새 프로세스의 시작과 종료), `tests/unit/test_updater.py`(확인, 취소, 턴 대기, 전환, 복구, 알림, API, 이전 버전의 `desktop.json`), `tests/unit/test_runtime_hold.py`(턴 보류와 run 재개), `tests/browser/test_update_page.py`(업데이트 화면).
+- `tests/unit/test_updater.py`의 `test_both_ends_of_a_handover_in_one_process`는 컨트롤러 2개로 인계의 양쪽을 한 프로세스에서 실행하여, 에이전트 실행 방식과 `file` 메신저에서 새 쪽이 같은 포트, 같은 프로젝트, 메시지 이력의 잠금, run을 넘겨받는 것을 확인한다.
+- 확인하지 않은 항목은 다음과 같다: 에이전트 실행 방식에서의 실행 파일 단위 전환(LLM 키가 필요하다), 실제 GitHub API와 실제 아티팩트로 하는 업데이트, 실제 Discord 서버의 알림 게시, pywebview 창에서의 전환, Windows와 macOS에서의 파일 교체와 인계, 워크플로가 빌드 번호를 기록하고 새 이름의 아티팩트를 올리는지(워크플로를 실행해야 확인된다).
+
 ### 검증하지 못한 항목과 제약
 
 - Windows·macOS 빌드와 pywebview 창은 이 환경(Linux, GUI 없음)에서 실행할 수 없어 검증하지 못했다.
@@ -713,14 +970,18 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   Windows 창은 WebView2 런타임(Windows 11 기본 포함, Windows 10은 Edge와 함께 설치됨)을 쓰고 macOS는 시스템 WebKit을 쓴다(출처: [pywebview 설치 문서](https://pywebview.flowrl.com/guide/installation.html)).
   이 조건이 충족되지 않는 경우의 동작은 모른다.
 - Windows·macOS·Linux 실행 파일은 `.github/workflows/desktop-build.yml`이 각 운영체제 러너에서 빌드한다(`workflow_dispatch` 또는 `v*` 태그 push).
-  빌드 뒤 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<os>`로 올린다.
+  빌드 뒤 먼저 실행 파일을 `--build-info build-info.json`으로 실행해 그 파일이 워크플로의 실행 번호(`GITHUB_RUN_NUMBER`)와 job의 대상을 보고하는지 확인한다.
+  그다음 `--browser --no-open`으로 실행해 `/api/app/status`가 `frozen: true`와 `optional_sdks.claude_agent_sdk: true`(실행 파일이 `claude-agent-sdk`를 임포트할 수 있음)를 보고하는지 확인하고(프로세스가 먼저 종료되면 종료 코드와 출력을 로그에 남기고 실패), 워크플로 아티팩트 `adw-desktop-<대상>`으로 올린다.
+  대상은 `windows-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`다(사용자 결정, 2026-12-31).
+  실행 중인 프로그램이 자신의 대상 이름으로 아티팩트를 찾고, 러너 이미지를 변경해도 아티팩트의 이름이 변경되지 않도록 러너 이미지의 이름을 사용한 이전 이름 `adw-desktop-<os>`(예: `adw-desktop-ubuntu-22.04`)에서 변경했다.
+  또한 Linux x64 job은 업데이트 이력 파일을 아티팩트 `adw-desktop-history`로 올린다.
   빌드 타입은 같은 응답의 `debug` 값으로 확인하며, Debug 파일은 `--debug-port`를 지정하여 실행한다.
   Linux·macOS 파일은 실행 권한을 보존하기 위해 `tar.gz`로 묶고(`upload-artifact`는 유닉스 권한을 보존하지 않는다), macOS의 `--windowed` 빌드가 함께 만드는 `.app` 번들은 올리지 않는다.
   Windows·macOS 파일의 빌드와 스모크 테스트가 성공하는 것은 이 워크플로의 실행 결과로 확인했다(run 51897270972, 2026-12-26).
 - Linux 실행 파일은 x64와 ARM64 두 아키텍처로 빌드한다(사용자 요청, 2026-12-23).
   실행 파일은 빌드에 사용한 Python 인터프리터를 포함하므로 ARM64 파일은 GitHub의 ARM64 러너 `ubuntu-22.04-arm`에서 빌드한다(출처: [GitHub-hosted runners 문서](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), 2026-12-23 확인).
   이 러너는 private 저장소에서도 사용할 수 있다(출처: [GitHub changelog 2026-01-29](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)).
-  ARM64 파일은 아티팩트 `adw-desktop-ubuntu-22.04-arm`의 `adw-desktop-linux-arm64.tar.gz`이고, x64 파일은 아티팩트 `adw-desktop-ubuntu-22.04`의 `adw-desktop-linux.tar.gz`다.
+  ARM64 파일은 아티팩트 `adw-desktop-linux-arm64`의 `adw-desktop-linux-arm64.tar.gz`이고, x64 파일은 아티팩트 `adw-desktop-linux-x64`의 `adw-desktop-linux.tar.gz`다.
   작업 브랜치에서 워크플로를 실행하여 ARM64 job의 빌드, 스모크 테스트(`frozen: true`, `optional_sdks.claude_agent_sdk: true`), 아티팩트 업로드가 성공하는 것을 확인했다(run 51322671556, 커밋 `8073ad3`, 2026-12-23, 출처: 해당 run의 job 로그).
   ARM64 job의 빌드 환경은 Python 3.12.16, PyInstaller 6.22.3, `Linux-6.8.0-1077-azure-aarch64-with-glibc2.35`이고, `adw-desktop-linux-arm64.tar.gz`는 46,303,149 B이며 job 소요 시간은 59초다.
   같은 run의 x64 job은 `adw-desktop-linux.tar.gz`(47,467,260 B)를 77초에 생성했다.
@@ -747,6 +1008,20 @@ API 경로(라우트 표는 `src/dashboard/server.py`, 핸들러는 `src/dashboa
   소스 설치에서는 wheel의 `_bundled/claude.exe`가 먼저 잡혀 이 제약이 드러나지 않는다.
   Docker 샌드박스도 마찬가지로 Docker 설치가 필요하다.
 - 비밀값 파일은 평문이다(08 문서 4절).
+- Windows와 macOS에서는 프로그램 업데이트를 실행하지 않았다.
+  실행 중인 실행 파일의 이름 변경, 새 프로세스의 시작, 창의 교체가 그 운영체제에서 동작하는지 모른다.
+- 프로세스 감시자(systemd 같은 서비스 관리자, 컨테이너의 주 프로세스)가 프로그램을 실행하는 구성은 프로그램 업데이트의 대상이 아니다.
+  업데이트하면 감시자가 시작한 프로세스가 종료되고 프로그램은 새 프로세스로 계속 실행되기 때문이다.
+  이 구성에서는 실행 파일을 교체한 뒤 감시자로 다시 시작한다.
+- 터미널에서 실행한 프로그램을 업데이트하면 새 프로세스는 그 터미널의 Ctrl+C로 종료되지 않는다.
+  새 프로세스는 종료할 프로세스 ID를 출력한다.
+- `v*` 태그로 빌드한 실행 파일은 프로그램 업데이트에서 새 빌드를 찾지 못한다.
+  실행 파일에 브랜치 대신 태그 이름이 기록되고, 같은 태그로 워크플로가 다시 실행되지 않기 때문이다.
+- `memory` 메신저의 메시지 이력은 프로세스의 메모리에만 있으므로 프로그램 업데이트를 실행하면 사라진다.
+- 프로그램 업데이트가 실패하여 복구한 뒤에는 `<실행 파일 이름>.old`가 남지 않는다.
+  전환할 때 이 이름의 이전 파일을 대체하고, 복구할 때 이 파일을 실행 파일로 되돌리기 때문이다.
+- 프로그램을 2개 실행한 상태에서(다른 포트) 한 프로그램이 시작하면 `$ADW_HOME/updates/`를 비우므로, 다른 프로그램이 진행 중이던 업데이트 다운로드가 실패할 수 있다.
+  실패하면 업데이트를 다시 실행한다.
 
 ## 9. 무인 운영 점검표(서버·컨테이너, Discord 없이)
 

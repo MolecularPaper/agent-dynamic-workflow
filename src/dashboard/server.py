@@ -11,7 +11,9 @@ and the route table. The handlers are in the route groups:
 - ``routes_actions.py``: the actions ``POST /api/runs`` (start), ``/api/runs/refresh`` and
   ``/api/runs/{run}/answer|cancel|resume|redeliver|hide|unhide|delete``
 - ``routes_settings.py``: ``/api/settings`` and ``/api/secrets``
-- ``routes_app.py``: ``/api/app/*``, the desktop application's panel
+- ``routes_app.py``: ``/api/app/*``, the desktop application's panel: the project, the runtime, the language,
+  ``/api/app/history`` (the changes of every version) and the actions ``POST /api/app/update/check|start|cancel|
+  switch|auto`` of the update of the program (``/api/app/update/ready`` is asked by the new process of an update)
 
 A request passes the checks in ``guard.py`` before it reaches a handler, and ``jsonapi.py`` turns a handler's
 exception into a JSON error. The server can run without a runtime (the desktop app before a project is
@@ -36,6 +38,7 @@ from src.dashboard.routes_models import ModelRoutes
 from src.dashboard.routes_pages import PageRoutes
 from src.dashboard.routes_settings import SettingsRoutes
 from src.dashboard.run_list import RunList
+from src.desktop.handover import READY_PATH
 from src.errors import SetupError
 from src.i18n import t
 from src.secrets import SecretStore
@@ -121,6 +124,13 @@ class DashboardServer:
             web.post("/api/app/runtime/restart", panel.app_restart),
             web.post("/api/app/fix", panel.app_fix),
             web.post("/api/app/language", panel.app_language),
+            web.get("/api/app/history", panel.app_history),
+            web.post("/api/app/update/check", panel.update_check),
+            web.post("/api/app/update/start", panel.update_start),
+            web.post("/api/app/update/cancel", panel.update_cancel),
+            web.post("/api/app/update/switch", panel.update_switch),
+            web.post("/api/app/update/auto", panel.update_auto),
+            web.post(READY_PATH, panel.update_ready),
             web.get("/api/app/browse", panel.app_browse),
             web.post("/api/app/pick-folder", panel.app_pick_folder),
         ])

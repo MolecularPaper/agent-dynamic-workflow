@@ -348,3 +348,43 @@ def test_an_observe_only_messenger_registers_no_slash_commands():
     observer = DiscordMessenger(DiscordConfig(guild_id=1), category="demo", register_commands=False)
     assert observer.tree.get_commands() == [] and observer.register_commands is False
 
+
+
+async def test_a_notice_of_the_program_is_posted_in_the_control_channel():
+    """A notice (an update of the program began or ended) goes through the webhook of the control channel, so the
+    bot needs no permission to send there; it is no envelope, so no run takes it as a message."""
+    from src.messaging.discord_transport import DiscordMessenger
+
+    assert await InMemoryMessenger().notify("the program is being updated") is None  # a transport without such a place
+
+    sent: list[dict] = []
+
+    class Webhook:
+        id, name, user = 77, "adw", SimpleNamespace(id=5)
+
+        async def send(self, **message):
+            sent.append(message)
+
+    class Channel:
+        id = 10
+        created = 0
+
+        async def webhooks(self):
+            return [SimpleNamespace(id=76, name="adw", user=SimpleNamespace(id=6)), Webhook()]  # the first is another bot's
+
+        async def create_webhook(self, name):
+            Channel.created += 1
+            return Webhook()
+
+    messenger = DiscordMessenger(DiscordConfig(guild_id=1, control_channel="adw-control"), category="demo")
+    messenger.client._connection.user = SimpleNamespace(id=5)
+    messenger._channels["adw-control"] = Channel()  # type: ignore[assignment]
+    messenger._ready.set()
+    await messenger.notify("@everyone ADW is being updated " + "x" * 3000)
+    await messenger.notify("done")
+    assert Channel.created == 0 and messenger._trusted_webhooks == {77}  # the webhook this bot already has, found once
+    assert [m["username"] for m in sent] == ["ADW", "ADW"] and sent[1]["content"] == "done"
+    assert len(sent[0]["content"]) == 1990  # what one Discord message holds
+    mentions = sent[0]["allowed_mentions"]
+    assert (mentions.everyone, mentions.users, mentions.roles) == (False, False, False)  # the text pings nobody
+    assert decode(sent[1]["content"], {}) is None  # no run's history takes it

@@ -27,6 +27,7 @@ import contextvars
 import logging
 import math
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -126,6 +127,8 @@ class Runtime:
         self._budget_locks: dict[str, asyncio.Lock] = {}  # run -> one budget QUESTION at a time
         self._finished: dict[str, asyncio.Event] = {}
         self._deleted: set[str] = set()  # runs being deleted or deleted here: their messages are dropped
+        self._holding = False  # hold(): no handler is started
+        self._held: set[str] = set()  # runs with a message that was not started while holding
         self._stopped = False
         self.errors: list[str] = []
         if mirror is not None:
@@ -138,18 +141,23 @@ class Runtime:
         self._removal = RunRemoval(messenger=messenger, delivery=self.delivery, executor=executor, mirror=mirror)
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self) -> None:
+    async def start(self, resume: Iterable[str] = ()) -> None:
         """Connect the messenger and, with ``workflow.auto_resume`` on a transport with a local history,
         re-dispatch the pending messages of unfinished runs. On Discord a run's history is a scan of the whole
         guild, so a serving process there starts without it and the operator resumes a run with ``/adw resume``
-        or the run page's redelivery button."""
+        or the run page's redelivery button.
+
+        ``resume`` names the runs to re-dispatch on any transport: the ones a process that this one replaces was
+        working on (an update of the program, ``src/desktop/updater.py``)."""
         if self.mirror is not None:
             await self.mirror.restore()
         await self.messenger.start(self.on_message)
         if self.mirror is not None:
             await self.mirror.start()
+        resumed: list[str] = []
         if self.cfg.workflow.auto_resume and self.messenger.local_history:
-            await self._auto_resume()
+            resumed = await self._auto_resume()
+        await self._resume_runs(run for run in resume if run not in resumed)
 
     async def stop(self) -> None:
         self._stopped = True
@@ -179,6 +187,31 @@ class Runtime:
 
     async def wait_finished(self, run: str, timeout: float | None = None) -> None:
         await asyncio.wait_for(self.finished_event(run).wait(), timeout)
+
+    def hold(self) -> None:
+        """Start no more handlers; those that run go on to their end. A message that arrives or waits in a
+        mailbox stays unprocessed: ``release`` queues it again, and so does the resume of a later process."""
+        self._holding = True
+
+    async def release(self) -> None:
+        """End ``hold``: queue the messages that were not started meanwhile."""
+        self._holding = False
+        held, self._held = self._held, set()
+        for run in sorted(held):
+            await self.resume_pending(run)
+
+    def busy(self) -> int:
+        """How many handlers are running."""
+        return len(self._inflight)
+
+    async def unfinished_runs(self) -> list[str]:
+        """The runs this process worked on that have not ended: what a process that replaces it resumes."""
+        runs = []
+        for run in sorted(self._loaded | self._held):
+            view = await self.view(run)
+            if view.directive is not None and not view.finished:
+                runs.append(run)
+        return runs
 
     async def idle(self) -> None:
         """Wait until every mailbox is empty and no message is being processed."""
@@ -232,6 +265,9 @@ class Runtime:
             return  # e.g. a retry timer that fires after the run was deleted: its handler would start a turn
         if env.id in self._queued or env.id in self._inflight:
             return  # already waiting or running: the start-up resume, a pause reset and /adw resume may overlap
+        if self._holding:
+            self._held.add(env.run)
+            return
         self._queued[env.id] = env.run
         address = env.to
         if address not in self._queues:
@@ -243,6 +279,11 @@ class Runtime:
         while True:
             stored = await queue.get()
             env_id, run = stored.envelope.id, stored.envelope.run
+            if self._holding:  # queued before hold(): left unprocessed
+                self._queued.pop(env_id, None)
+                self._held.add(run)
+                queue.task_done()
+                continue
             self._inflight[env_id] = run
             self._queued.pop(env_id, None)
             # The handler runs as a task of its own so that a cancelled run can stop a turn in progress
@@ -365,11 +406,17 @@ class Runtime:
         await self.provider_pauses.resume_provider(provider)
 
     # ------------------------------------------------------------------ start-up resume
-    async def _auto_resume(self) -> None:
-        """Re-dispatch the pending messages of every unfinished run the messenger knows (a restarted process),
-        after re-arming the provider pauses their histories record."""
+    async def _auto_resume(self) -> list[str]:
+        """Re-dispatch the pending messages of every unfinished run the messenger knows (a restarted process);
+        returns the runs it looked at."""
         runs = (await self.messenger.list_runs())[-_AUTO_RESUME_MAX_RUNS:]
-        for run in reversed(runs):
+        await self._resume_runs(reversed(runs))
+        return runs
+
+    async def _resume_runs(self, runs: Iterable[str]) -> None:
+        """Re-dispatch the pending messages of each unfinished run of ``runs``, after re-arming the provider
+        pauses its history records."""
+        for run in runs:
             try:
                 view = await self.loaded_view(run)
                 if view.directive is None or view.finished:

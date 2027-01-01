@@ -60,7 +60,8 @@
       "unknown_run": "The run is not in the list ({{run}}). Refresh the list, then try again.",
       "bad_mode": "The run mode must be one of {{modes}}.",
       "open_project_first": "Open a project first.",
-      "unknown_language": "This language is not supported. Choose a language from the list in the settings."
+      "unknown_language": "This language is not supported. Choose a language from the list in the settings.",
+      "bad_update_check": "Send 'enabled' as true or false."
     },
     "folder": {
       "unreadable": "The folder cannot be checked ({{path}}). {{reason}}",
@@ -147,6 +148,24 @@
       "bad_value": "The value contains a control character such as a line break, or is longer than {{limit}} characters. Copy the value again and enter it.",
       "unreadable": "{{path}}: {{reason}} Edit or delete the file, then try again.",
       "not_a_mapping": "{{path}}: the file is not a list of 'name: value' lines. Edit or delete the file, then try again."
+    },
+    "update": {
+      "no_token": "No GitHub token is saved, so the builds cannot be read. Save {{first}} or {{second}} in 'API keys & tokens' of the settings.",
+      "token_refused": "GitHub refused the token (HTTP {{status}}). Save a token that can read the Actions of the repository {{repository}} in 'API keys & tokens' of the settings.",
+      "bad_answer": "GitHub answered with an unexpected status (HTTP {{status}}). Try again in a moment.",
+      "unreachable": "GitHub could not be reached ({{detail}}). Check the network connection of this PC, then try again.",
+      "unexpected_file": "The build on GitHub does not hold a file this program can use. Run the build again on GitHub, then check again.",
+      "digest_mismatch": "The downloaded file differs from the file GitHub built. Try the update again.",
+      "not_saved": "The new file could not be saved in the folder {{folder}}. Check that the folder can be written and has free space, then try again.",
+      "unsupported": "This program cannot be updated. Only the program file made by the GitHub build can be updated.",
+      "in_progress": "An update is already in progress.",
+      "no_candidate": "No newer build was found. Press 'Check now' first.",
+      "not_cancellable": "The update cannot be cancelled now. It is already switching to the new build, or no update is in progress.",
+      "not_waiting": "The update is not waiting for turns to end, so it cannot switch now.",
+      "not_startable": "The downloaded build does not start on this PC, or it is not the build that was asked for. The program keeps running the current build.",
+      "not_started": "The new build did not become ready, so the program went back to the previous build. Check the log file, then try again.",
+      "unexpected": "The update stopped because of an error inside the program ({{kind}}). The program keeps running the current build.",
+      "not_expected": "No update is waiting for this request."
     }
   },
   "results": {
@@ -163,7 +182,14 @@
     "secrets_file_moved": "moved the unreadable file to {{path}}",
     "secrets_file_readable": "the file is readable; nothing was moved",
     "secret_removed": "{{name}} removed",
-    "secret_saved": "{{name}} saved"
+    "secret_saved": "{{name}} saved",
+    "update_found": "a newer build was found",
+    "update_none": "this is the newest build",
+    "update_started": "the update started",
+    "update_cancelled": "the update was cancelled",
+    "update_switching": "switching to the new build",
+    "update_auto_on": "automatic check turned on",
+    "update_auto_off": "automatic check turned off"
   },
   "commands": {
     "started": "run `{{run}}` started on base `{{base}}`",
@@ -1040,7 +1066,8 @@
       "provider": "Provider {{name}}",
       "discord": "Discord bot",
       "github": "PR creation (GitHub)",
-      "gitlab": "MR creation (GitLab)"
+      "gitlab": "MR creation (GitLab)",
+      "update": "Program update"
     }
   },
   "markdown": {
@@ -1053,7 +1080,9 @@
     "runs": "Runs",
     "org": "Organization",
     "models": "Models",
-    "settings": "Settings"
+    "settings": "Settings",
+    "update": "Update",
+    "project": "Project"
   },
   "states": {
     "in_progress": {
@@ -1124,5 +1153,48 @@
     "restart_runtime": "Restart runtime",
     "save_secret": "Save {{name}}",
     "delete_secret": "Delete {{name}}"
+  },
+  "update": {
+    "current": "Current build {{build}}",
+    "build_tip": {
+      "branch": "Branch: {{branch}}",
+      "commit": "Commit: {{commit}}",
+      "type": "Build type: {{type}}",
+      "built": "Built: {{time}}"
+    },
+    "check": "Check now",
+    "check_tip": "Looks for a newer build.",
+    "checked_tip": "Last checked at {{time}}.",
+    "unsupported_tip": "Only the program file made by the GitHub build can be updated.",
+    "auto": "Check automatically",
+    "auto_tip": "Looks for a newer build every {{minutes}} minutes.",
+    "new": "New build",
+    "new_build": "New build {{build}}",
+    "after": "After {{version}}",
+    "start": "Update",
+    "start_tip": "Updates the program to this build while it keeps running.",
+    "switch": "Switch now",
+    "switch_tip": "Stops the turns in progress and switches to the new build.\nThe new build starts the stopped turns again.",
+    "switch_confirm": "Stop the {{count}} turns in progress and switch now?",
+    "turns_left": "{{count}} in progress",
+    "done": "The program was updated. Current build: {{build}}",
+    "phases": {
+      "downloading": "Download",
+      "verifying": "Verify",
+      "waiting": "Wait for turns",
+      "switching": "Switch"
+    },
+    "kinds": {
+      "feat": "New features",
+      "fix": "Bug fixes",
+      "perf": "Performance",
+      "other": "Other"
+    },
+    "notices": {
+      "started": "ADW is being updated. New build: {{build}}",
+      "finished": "The ADW update is finished. Current build: {{build}}",
+      "failed": "The ADW update was not applied. ADW keeps running the previous build.",
+      "cancelled": "The ADW update was cancelled."
+    }
   }
 }
